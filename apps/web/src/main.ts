@@ -1,3 +1,4 @@
+import { wireGoals } from './goals.ts';
 import { wireCanvasConnection } from './canvas.ts';
 import { wirePlanner } from './planner.ts';
 import { wireCalendarPreview } from './calendar.ts';
@@ -22,6 +23,7 @@ void showServiceState();
 const showCalendar = wireCalendarPreview();
 const showPlanner = wirePlanner();
 const showCanvas = wireCanvasConnection();
+const showGoals = wireGoals();
 
 async function ownerAccess() {
   const status = document.getElementById('owner-status');
@@ -38,6 +40,7 @@ async function ownerAccess() {
     showCalendar(signedIn);
     showPlanner(signedIn);
     showCanvas(signedIn);
+    showGoals(signedIn);
   };
 
   form.addEventListener('submit', async event => {

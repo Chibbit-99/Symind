@@ -1,3 +1,4 @@
+import { schoolDayGoalStatus, updateSchoolDayGoal } from './school-day-goal.ts';
 import { canvasStatus, setCanvasConfig } from './canvas-config.ts';
 import type { CanvasEnv } from './canvas-config.ts';
 
@@ -82,10 +83,12 @@ async function smallJson(request: Request): Promise<unknown> {
 export async function ownerRoute(request: Request, env: CanvasEnv, url: URL) {
   const path = url.pathname;
   const canvas = path === '/api/owner/connections/canvas';
-  const method = canvas ? (request.method === 'POST' ? 'POST' : 'GET') : path === '/api/owner/session' || path === '/api/owner/settings' ? 'GET' :
+  const schoolDayGoal = path === '/api/owner/goals/school-day';
+  const settingsRoute = canvas || schoolDayGoal;
+  const method = settingsRoute ? (request.method === 'POST' ? 'POST' : 'GET') : path === '/api/owner/session' || path === '/api/owner/settings' ? 'GET' :
     path === '/api/owner/login' || path === '/api/owner/logout' ? 'POST' : null;
   if (!method) return json({ error: 'not_found' }, 404);
-  if (request.method !== method) return json({ error: 'method_not_allowed' }, 405, { Allow: canvas ? 'GET, POST' : method });
+  if (request.method !== method) return json({ error: 'method_not_allowed' }, 405, { Allow: settingsRoute ? 'GET, POST' : method });
   const target = cookieTarget(url, env);
   const { DB: db, OWNER_ACCESS_TOKEN: secret } = env;
   if (!target || !db || !secret || !tokenPattern.test(secret)) return json({ error: 'owner_setup_required' }, 503);
@@ -133,6 +136,14 @@ export async function ownerRoute(request: Request, env: CanvasEnv, url: URL) {
       if (result === 'setup') return json({ error: 'canvas_setup_required' }, 503);
       if (result === 'invalid') return json({ error: 'invalid_canvas_feed' }, 400);
       return json({ saved: result === 'saved' });
+    }
+    if (schoolDayGoal) {
+      if (method === 'POST') {
+        const result = await updateSchoolDayGoal(db, env, await smallJson(request), Date.now());
+        if (result === 'invalid') return json({ error: 'invalid_school_day_schedule' }, 400);
+        if (result === 'source_needed') return json({ error: 'canvas_feed_required' }, 409);
+      }
+      return json(await schoolDayGoalStatus(db, env));
     }
     const settings = await db.prepare('SELECT time_zone FROM owner_settings WHERE singleton = 1').first<{ time_zone: string }>();
     return json({ timeZone: settings?.time_zone ?? null });

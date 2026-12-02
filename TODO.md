@@ -30,7 +30,8 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [ ] Read permitted iCalendar feeds and add persistent one-time `.ics` imports with their import date. Verify local synthetic sync before using a real scheduled feed.
 - [x] Keep a bounded internal Canvas snapshot in local D1 tests. Preserve the last successful data on refresh failure, but clear it on feed replacement or disconnect.
 - [ ] Normalize dates, source IDs, and time zones. Upsert changed records, preserve source links, and label cached data as stale after a failed sync.
-- [ ] Create a school-day deadline-check goal template. Let the owner inspect and edit the schedule and source, run it now, or pause it.
+- [x] Add a school-day deadline-check template for Canvas. The owner can inspect, edit, arm, or pause the weekday schedule in an explicit time zone.
+- [ ] Enable Run now and source selection beyond the first Canvas feed.
 - [ ] Add one Cron trigger that finds due goals and starts a Workflow only when work is due. Give each scheduled occurrence a stable ID and recheck its goal revision and status before publishing.
 - [ ] Use rules to flag new, moved, or overdue deadlines and overlapping study blocks. Publish one inbox item per meaningful change and record quiet runs in history.
 - [ ] Add bounded retries and catch-up after missed ticks. Test duplicate invocations, edits to a goal while running, all-day deadlines, and daylight-saving transitions.
