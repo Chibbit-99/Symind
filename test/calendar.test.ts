@@ -73,3 +73,17 @@ test('rejects oversized files, too many items, malformed structure and invalid U
   assert.throws(() => previewCalendar(calendar('BEGIN:VEVENT')), /incomplete/);
   assert.throws(() => previewCalendar(new Uint8Array([0xff])), /UTF-8/);
 });
+
+
+test('handles repeated LF, CRLF and tab folds and de-duplicates equivalent entries', () => {
+  const data = calendar(
+    event('UID:same', 'dtstart;VALUE="DATE":20261204', 'SUMMARY:Da\r\n\ty\n  off'),
+    event('UID:same', 'DTSTART;VALUE=DATE:20261204', 'SUMMARY:Day off'),
+    event('UID:bad-clock', 'DTSTART:20261204T006000Z'),
+  );
+  const result = previewCalendar(data);
+  assert.equal(result.skipped, 1);
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0]?.title, 'Day off');
+  assert.deepEqual(result.items[0]?.when, { kind: 'date', value: '2026-12-04' });
+});
