@@ -131,7 +131,7 @@ try {
   await trigger(fridayAfter);
   await waitForCompleted(fridayAfter, nextMonday);
   const added = db.prepare("SELECT title, source_url FROM inbox_items WHERE change_id LIKE 'added:%'").all();
-  assert.deepEqual(added, [{ title: 'New Canvas deadline: New synthetic project',
+  assert.deepEqual(added.map(row => ({ ...row })), [{ title: 'New Canvas deadline: New synthetic project',
     source_url: 'https://symind-fixture.instructure.com/calendar#assignment_45' }]);
   await trigger(fridayAfter);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM inbox_items').get().n, 3);
