@@ -1,6 +1,8 @@
 import type { ApiError, Health } from '../../../packages/shared/src/contracts.ts';
 
-interface Env {
+import { ownerRoute, type OwnerEnv } from './auth.ts';
+
+interface Env extends OwnerEnv {
   ASSETS: { fetch(request: Request): Promise<Response> };
 }
 
@@ -13,7 +15,9 @@ function api(body: Health | ApiError, status = 200, extra: Record<string, string
 
 export default {
   fetch(request: Request, env: Env): Response | Promise<Response> {
-    const path = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const path = url.pathname;
+    if (path.startsWith('/api/owner/')) return ownerRoute(request, env, url);
     if (path === '/api/health') {
       if (request.method !== 'GET') return api({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
       return api({ service: 'symind', status: 'ok', phase: 'foundation' });

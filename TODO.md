@@ -10,7 +10,8 @@ Start with **one calendar feed → one recurring goal → one source-linked upda
 - [x] Set up linting, type checking, and a test command. Add test fixtures with synthetic calendar and student data.
 - [ ] Configure Wrangler for local development and the personal deployment. Serve compiled web assets alongside the Worker API.
 - [ ] Create and bind D1. Add migrations for owner settings, connections, source records, goals, run history, and inbox items. Index due goals and per-source record IDs.
-- [ ] Implement owner sign-in, session expiry, and authorization for student-data endpoints. Verify that requests from an unauthenticated client cannot read or change private data.
+- [x] Implement owner sign-in and expiring sessions. Verify that an unauthenticated request cannot read owner settings, mutations reject an untrusted origin, and sign-out invalidates the session.
+- [ ] Require owner authorization and same-origin mutation checks for each new student-data endpoint, with unauthenticated read and write tests.
 - [ ] Define configuration and secrets for authentication and connector encryption. Add BYOK, OAuth, Browser Run, and Web Push settings when their features ship.
 - [ ] Document a fresh install, migration, deployment, and smoke test on the default Worker hostname where supported. Record which steps are provisioning, configuration, and local installs.
 

@@ -19,6 +19,8 @@ jobs:
           WRANGLER_SEND_METRICS: 'false'
         run: |
           npm run db:local
+          TOKEN="$(node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))")"
+          printf 'OWNER_ACCESS_TOKEN="%s"\nALLOW_LOCAL_HTTP="1"\n' "$TOKEN" > .dev.vars
           npx --no-install wrangler dev --local --ip 127.0.0.1 > /tmp/symind-worker.log 2>&1 &
           worker_pid=$!
           trap 'kill "$worker_pid" 2>/dev/null || true; cat /tmp/symind-worker.log' EXIT
@@ -26,3 +28,10 @@ jobs:
           curl --noproxy '*' --fail --silent --show-error http://127.0.0.1:8787/ | grep -F '<title>Symind'
           curl --noproxy '*' --fail --silent --show-error http://127.0.0.1:8787/apps/web/src/main.js | grep -F 'isHealth'
           test "$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/api/owner)" = 404
+          base=http://127.0.0.1:8787
+          test "$(curl -s -o /dev/null -w '%{http_code}' "$base/api/owner/settings")" = 401
+          curl -fsS -c /tmp/symind-cookies -H "Origin: $base" -H 'Content-Type: application/json' \
+            --data "$(printf '{"token":"%s"}' "$TOKEN")" "$base/api/owner/login" | grep -F '"authenticated":true'
+          curl -fsS -b /tmp/symind-cookies "$base/api/owner/settings" | grep -F '"timeZone":null'
+          curl -fsS -b /tmp/symind-cookies -H "Origin: $base" -X POST "$base/api/owner/logout" | grep -F '"authenticated":false'
+          test "$(curl -s -b /tmp/symind-cookies -o /dev/null -w '%{http_code}' "$base/api/owner/settings")" = 401
