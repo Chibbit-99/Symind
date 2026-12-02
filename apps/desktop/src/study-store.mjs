@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { isAbsolute } from 'node:path';
+import { closeSync, fsyncSync, mkdirSync, openSync, renameSync, rmdirSync, unlinkSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 const applicationId = 0x53594d44; // SYMD; distinct from the Worker D1 database.
@@ -89,6 +90,37 @@ export function openStudyStore(filename) {
   } catch (error) { db.close(); throw error; }
 }
 
+function backupStudyStore(db, folder) {
+  if (typeof folder !== 'string' || !isAbsolute(folder)) {
+    throw new Error('Select a new absolute backup folder inside a private local directory.');
+  }
+  const draft = join(folder, 'symind-study.sqlite.partial');
+  const result = join(folder, 'symind-study.sqlite');
+  // Reserve a fresh folder; a backup never overwrites an existing archive.
+  mkdirSync(folder, { mode: 0o700 });
+  try {
+    db.prepare('VACUUM main INTO ?').run(draft);
+    const copied = new DatabaseSync(draft, { readOnly: true });
+    try {
+      if (copied.prepare('PRAGMA application_id').get().application_id !== applicationId ||
+          copied.prepare('PRAGMA user_version').get().user_version !== schemaVersion ||
+          copied.prepare('PRAGMA quick_check(1)').get().quick_check !== 'ok') {
+        throw new Error('Symind could not verify the backup.');
+      }
+    } finally { copied.close(); }
+    const fd = openSync(draft, 'r+');
+    try { fsyncSync(fd); }
+    finally { closeSync(fd); }
+    renameSync(draft, result);
+    return result;
+  } catch (error) {
+    // Only clean up the draft and the empty folder reserved by this call.
+    try { unlinkSync(draft); } catch { /* Keep the original error. */ }
+    try { rmdirSync(folder); } catch { /* Keep the original error. */ }
+    throw error;
+  }
+}
+
 function studyStore(db) {
   const get = db.prepare('SELECT id, title, body, created_at AS createdAt, updated_at AS updatedAt, revision FROM notes WHERE id = ?');
   const insert = db.prepare('INSERT INTO notes (id, title, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?)');
@@ -135,6 +167,7 @@ function studyStore(db) {
       // FTS operators are never taken from user text; each token is literal.
       return terms.length ? search.all(terms.map(term => `"${term}"`).join(' AND ')).map(row => ({ ...row })) : [];
     },
+    backupToNewFolder: folder => backupStudyStore(db, folder),
     close: () => db.close(),
   };
 }

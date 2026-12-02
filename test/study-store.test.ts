@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -72,5 +72,37 @@ test('opens no unrelated or newer database and bounds inputs and search results'
     newer.close();
     assert.throws(() => openStudyStore(local), /not a supported/);
     assert.throws(() => openStudyStore('relative.sqlite'), /absolute path/);
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test('device-local backup verifies one compact copy, keeps search intact, and never overwrites an existing folder', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'symind-backup-'));
+  try {
+    const primary = openStudyStore(join(folder, 'symind-study.sqlite'));
+    const output = join(folder, 'Backup with spaces');
+    try {
+      const note = primary.create({ title: 'Before backup', body: 'Synthetic diffraction note' }, 100);
+      const existing = join(folder, 'existing');
+      mkdirSync(existing);
+      writeFileSync(join(existing, 'keep.txt'), 'keep');
+      assert.throws(() => primary.backupToNewFolder(existing), { code: 'EEXIST' });
+      assert.deepEqual(readdirSync(existing), ['keep.txt']);
+      assert.throws(() => primary.backupToNewFolder('relative-backup'), /absolute backup folder/);
+      const copyPath = primary.backupToNewFolder(output);
+      assert.equal(copyPath, join(output, 'symind-study.sqlite'));
+      assert.deepEqual(readdirSync(output), ['symind-study.sqlite']);
+      primary.update(note.id, 1, { title: 'After backup', body: 'Synthetic geology note' }, 200);
+      assert.throws(() => primary.backupToNewFolder(output), { code: 'EEXIST' });
+      const copy = openStudyStore(copyPath);
+      try {
+        assert.deepEqual(copy.read(note.id), note);
+        assert.equal(copy.search('diffraction')[0]?.id, note.id);
+        assert.deepEqual(copy.search('geology'), []);
+        assert.equal(primary.search('geology')[0]?.id, note.id);
+      } finally { copy.close(); }
+    } finally { primary.close(); }
+    const failed = join(folder, 'failed backup');
+    assert.throws(() => primary.backupToNewFolder(failed));
+    assert.equal(existsSync(failed), false);
   } finally { rmSync(folder, { recursive: true, force: true }); }
 });

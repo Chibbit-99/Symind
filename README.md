@@ -127,5 +127,8 @@ Worker, or an installer. It supports local note writes and full-text search.
 Run the synthetic checks with `node --test test/study-store.test.ts`.
 An eventual companion must put the database in a private per-user local folder,
 not a repository or synced folder. At-rest protection depends on the operating
-system; this module does not encrypt the database. Backup, export and restore
-controls are not enabled yet. Use synthetic data until those controls ship.
+system; the database and its backups are not encrypted by this module.
+The internal `backupToNewFolder` method creates and checks a compact SQLite
+copy in a new folder without replacing existing files. Do not copy the live
+database file for backup. Export, restore and backup UI are not enabled yet.
+Use synthetic data until those controls ship.
