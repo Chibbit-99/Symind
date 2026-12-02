@@ -22,7 +22,16 @@ function setup() {
       };
       return handle;
     },
-    batch: async () => { throw new Error('Unexpected batch'); },
+    batch: async (statements: Statement[]) => {
+      sql.exec('BEGIN');
+      try {
+        for (const statement of statements) await statement.run();
+        sql.exec('COMMIT');
+      } catch (error) {
+        sql.exec('ROLLBACK');
+        throw error;
+      }
+    },
   };
   return { db, sql };
 }
@@ -67,4 +76,42 @@ test('dispatch retries without inserting another row and stops when the source r
     assert.deepEqual(ids, [plannedId, plannedId]);
     assert.equal(sql.prepare('SELECT count(*) AS n FROM run_history').get()?.n, 1);
   } finally { sql.close(); }
+});
+
+test('terminal platform states do not block the next weekday, including complete without a commit', async () => {
+  const monday = 1805111100000;
+  for (const state of ['errored', 'terminated', 'complete']) {
+    const { db, sql } = setup();
+    try {
+      assert.equal(await dispatchDueDeadline(db, {
+        async create() { throw new Error('already exists'); },
+        async get() { return { async status() { return { status: state }; } }; },
+      }, due, due), 'terminal');
+      const stopped = sql.prepare('SELECT status, summary FROM run_history').get();
+      assert.equal(stopped?.status, 'failed');
+      assert.equal(stopped?.summary, state === 'complete' ? 'workflow_completed_without_commit' : `workflow_${state}`);
+      assert.equal(sql.prepare('SELECT next_run_at FROM goals').get()?.next_run_at, monday);
+      const proposed: string[] = [];
+      const fresh = { async create({ id }: { id: string }) { proposed.push(id); },
+        async get() { throw new Error('No instance'); } };
+      assert.equal(await dispatchDueDeadline(db, fresh, due + 900_000, due + 900_000), 'not_due');
+      assert.equal(await dispatchDueDeadline(db, fresh, monday, monday), 'dispatched');
+      assert.deepEqual(proposed, [`canvas-school-day-${monday}`]);
+      assert.equal(sql.prepare('SELECT count(*) AS n FROM inbox_items').get()?.n, 0);
+    } finally { sql.close(); }
+  }
+});
+
+test('terminal reconciliation does not overwrite an application completion or an edited goal', async () => {
+  for (const change of ['UPDATE run_history SET status = \'completed\'', 'UPDATE goals SET revision = revision + 1']) {
+    const { db, sql } = setup();
+    try {
+      await dispatchDueDeadline(db, {
+        async create() { throw new Error('already exists'); },
+        async get() { return { async status() { sql.exec(change); return { status: 'complete' }; } }; },
+      }, due, due);
+      assert.notEqual(sql.prepare('SELECT status FROM run_history').get()?.status, 'failed');
+      assert.equal(sql.prepare('SELECT next_run_at FROM goals').get()?.next_run_at, due);
+    } finally { sql.close(); }
+  }
 });
