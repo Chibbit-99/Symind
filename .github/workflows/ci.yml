@@ -19,6 +19,7 @@ jobs:
           WRANGLER_SEND_METRICS: 'false'
         run: |
           npm run db:local
+          npx --no-install wrangler d1 execute DB --local --file test/fixtures/inbox-seed.sql
           envfile="$(mktemp)"
           TOKEN="$(node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))")"
           printf 'OWNER_ACCESS_TOKEN="%s"\nALLOW_LOCAL_HTTP="1"\n' "$TOKEN" > "$envfile"

@@ -10,12 +10,13 @@ try {
   const blocked = [];
   const goalApi = '/api/owner/goals/school-day';
   const canvasApi = '/api/owner/connections/canvas';
-  const allowed = new Set(['/api/owner/session', '/api/owner/login', '/api/owner/logout', '/api/health', canvasApi, goalApi]);
+  const inboxApi = '/api/owner/inbox';
+  const allowed = new Set(['/api/owner/session', '/api/owner/login', '/api/owner/logout', '/api/health', canvasApi, goalApi, inboxApi]);
   await context.route('**/*', route => {
     const request = route.request();
     const url = new URL(request.url());
     if (url.origin !== origin || (url.pathname.startsWith('/api/') && !allowed.has(url.pathname)) ||
-      (request.postData() && !['/api/owner/login', canvasApi, goalApi].includes(url.pathname))) {
+      (request.postData() && !['/api/owner/login', canvasApi, goalApi, inboxApi].includes(url.pathname))) {
       blocked.push(`${request.method()} ${url.pathname}`);
       return route.abort();
     }
@@ -30,6 +31,8 @@ try {
   await page.getByText('Sign in with your deployment’s access token.').waitFor();
   assert.equal(await page.locator('#planner').isVisible(), false);
   assert.equal(await page.locator('#canvas-connection').isVisible(), false);
+  assert.equal((await context.request.get(origin + inboxApi)).status(), 401);
+  assert.equal(await page.locator('#inbox').isVisible(), false);
   assert.equal((await context.request.get(origin + canvasApi)).status(), 401);
   assert.equal((await context.request.get(origin + goalApi)).status(), 401);
   assert.equal((await context.request.post(origin + goalApi, {
@@ -40,6 +43,33 @@ try {
   })).status(), 401);
   await page.getByLabel('Owner access token').fill(token);
   await page.getByRole('button', { name: 'Sign in' }).click();
+
+  const inbox = page.locator('#inbox');
+  await page.getByRole('link', { name: 'Inbox', exact: true }).click();
+  const notice = inbox.getByRole('heading', { name: 'Deadline moved: <em>Synthetic maths</em>' });
+  await notice.waitFor();
+  assert.equal(await notice.locator('em').count(), 0);
+  const source = inbox.getByRole('link', { name: 'Open in Canvas' });
+  assert.equal(await source.getAttribute('href'),
+    'https://symind-fixture.instructure.com/calendar?month=03&year=2027#assignment_41');
+  assert.equal(await source.getAttribute('rel'), 'noopener noreferrer');
+  assert.equal((await context.request.post(origin + inboxApi, {
+    headers: { Origin: 'https://elsewhere.example.test' },
+    data: { id: 'inbox-fixture-run:event-assignment-41', read: true },
+  })).status(), 403);
+  await inbox.getByRole('button', { name: 'Mark read', exact: true }).click();
+  await inbox.getByText('Update marked read.').waitFor();
+  await page.reload();
+  await inbox.getByRole('button', { name: 'Mark unread' }).click();
+  await inbox.getByText('Update marked unread.').waitFor();
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  assert.equal(await page.locator('body').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(18, 21, 27)');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.emulateMedia({ colorScheme: 'light' });
+  assert.equal(await page.locator('body').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(243, 244, 246)');
+  await page.setViewportSize({ width: 1280, height: 720 });
+  console.log('Browser Inbox: escaped source title, safe link, persisted read state, and mobile light/dark shell passed.');
 
   const title = 'Synthetic maths practice';
   const submit = page.getByRole('button', { name: 'Add draft' });
@@ -69,6 +99,9 @@ try {
   await page.getByText('Signed out.').waitFor();
   assert.equal(await page.locator('#planner').isVisible(), false);
   assert.equal(await page.locator('#draft-groups').textContent(), '');
+  assert.equal(await inbox.isVisible(), false);
+  assert.equal(await inbox.locator('#inbox-items').textContent(), '');
+  assert.equal((await context.request.get(origin + inboxApi)).status(), 401);
 
   await page.getByLabel('Owner access token').fill(token);
   await page.getByRole('button', { name: 'Sign in' }).click();
