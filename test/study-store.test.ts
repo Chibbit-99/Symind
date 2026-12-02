@@ -2,10 +2,11 @@ import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { desktopArchivePath } from '../apps/desktop/src/archive-path.mjs';
 import { openStudyStore } from '../apps/desktop/src/study-store.mjs';
 
 test('the local archive survives restart and updates its full-text index transactionally', () => {
@@ -246,4 +247,48 @@ test('archive CLI exports and recovers by explicit local paths without replacing
     assert.match(rejected.stderr, /not a supported Symind notes export/);
     assert.equal(existsSync(failedTarget), false);
   } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test('the default archive path follows per-user data instead of Windows package paths', () => {
+  const windows = (LOCALAPPDATA: string) => desktopArchivePath({ platform: 'win32', env: { LOCALAPPDATA } });
+  assert.equal(windows('C:/Users/Student/AppData/Local'), ['C:', 'Users', 'Student', 'AppData', 'Local', 'Symind', 'symind-study.sqlite'].join('\\'));
+  assert.throws(() => windows('relative'), /local drive/);
+  assert.throws(() => windows('\\\\server\\roaming'), /local drive/);
+  assert.throws(() => desktopArchivePath({ platform: 'darwin', env: {} }), /only configured/);
+});
+
+test('renamed AppImages keep the same on-disk archive, including note and search', { skip: process.platform !== 'linux' }, () => {
+  const parent = mkdtempSync(join(tmpdir(), 'symind-versioned-path-'));
+  const archivePath = (version: string, appImage: boolean) => {
+    const executable = join(parent, `Symind-${version}.AppImage`);
+    return desktopArchivePath({
+      platform: 'linux', accountHome: parent,
+      env: appImage ? { APPIMAGE: executable, HOME: `${executable}.home`, XDG_DATA_HOME: `${executable}.home/redirect` } : {},
+    });
+  };
+  try {
+    const one = archivePath('1.0.0', true);
+    const two = archivePath('2.0.0', true);
+    assert.equal(one, two);
+    assert.equal(two, archivePath('2.0.0', false));
+    mkdirSync(dirname(one), { recursive: true });
+    const before = openStudyStore(one);
+    const note = before.create({ title: 'Synthetic launch check', body: 'Versioned continuity' });
+    before.close();
+    const after = openStudyStore(two);
+    try {
+      assert.deepEqual(after.read(note.id), note);
+      assert.equal(after.search('continuity')[0]?.id, note.id);
+    } finally { after.close(); }
+  } finally { rmSync(parent, { recursive: true, force: true }); }
+});
+
+test('Linux respects a valid XDG data directory and ignores relative or mounted data directories', () => {
+  const archive = (XDG_DATA_HOME: string) => desktopArchivePath({
+    platform: 'linux', accountHome: '/home/test', env: { XDG_DATA_HOME, APPDIR: '/tmp/mount-v2' },
+  });
+  assert.equal(archive('/media/local-data'), '/media/local-data/symind/symind-study.sqlite');
+  assert.equal(archive('relative'), '/home/test/.local/share/symind/symind-study.sqlite');
+  assert.equal(archive('/tmp/mount-v2/share'), '/home/test/.local/share/symind/symind-study.sqlite');
+  assert.equal(archive('/tmp/mount-v22/share'), '/tmp/mount-v22/share/symind/symind-study.sqlite');
 });
