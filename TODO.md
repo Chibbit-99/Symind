@@ -32,6 +32,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [ ] Normalize dates, source IDs, and time zones. Upsert changed records, preserve source links, and label cached data as stale after a failed sync.
 - [x] Add a school-day deadline-check template for Canvas. The owner can inspect, edit, arm, or pause the weekday schedule in an explicit time zone.
 - [ ] Enable Run now and source selection beyond the first Canvas feed.
+- [x] Exercise a quarter-hour Cron and Workflow dispatch in isolated local tests with durable planned occurrence IDs and duplicate suppression. The local probe does not read feeds or create inbox items.
 - [ ] Add one Cron trigger that finds due goals and starts a Workflow only when work is due. Give each scheduled occurrence a stable ID and recheck its goal revision and status before publishing.
 - [ ] Use rules to flag new, moved, or overdue deadlines and overlapping study blocks. Publish one inbox item per meaningful change and record quiet runs in history.
 - [ ] Add bounded retries and catch-up after missed ticks. Test duplicate invocations, edits to a goal while running, all-day deadlines, and daylight-saving transitions.
