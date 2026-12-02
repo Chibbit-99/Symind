@@ -91,3 +91,32 @@ jobs:
           grep -i '^X-Symind-Mode: synthetic-rehearsal' /tmp/symind-synthetic-headers
           test "$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' "$base/api/owner/session")" = 503
           echo 'Synthetic rehearsal template started locally without account resources or credentials.'
+      - name: Run the exact enabled synthetic rehearsal locally
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          state="$(mktemp -d)"
+          localconfig="$(mktemp ./symind-ci-rehearsal.XXXXXX.json)"
+          envfile="$(mktemp)"
+          worker_pid=""
+          trap 'if [ -n "$worker_pid" ]; then kill "$worker_pid" 2>/dev/null || true; fi; cat /tmp/symind-active-rehearsal.log 2>/dev/null || true; rm -f -- "$localconfig" "$envfile"' EXIT
+          SWITCH="$(node -e 'const q=900000; console.log(new Date(Math.floor(Date.now()/q)*q-4*q).toISOString().replace(".000Z","Z"))')"
+          TOKEN="$(node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))")"
+          KEY="$(node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))")"
+          printf 'ALLOW_LOCAL_HTTP="1"\nOWNER_ACCESS_TOKEN="%s"\nCONNECTOR_ENCRYPTION_KEY="%s"\n' "$TOKEN" "$KEY" > "$envfile"
+          node --input-type=commonjs -e '
+            const fs = require("node:fs");
+            const config = JSON.parse(fs.readFileSync("wrangler.rehearsal.example.jsonc", "utf8"));
+            config.vars.CANVAS_SCHEDULE_ENABLED = "1";
+            config.vars.SYMIND_SYNTHETIC_SWITCH_AT = process.argv[2];
+            config.triggers.crons = ["*/15 * * * *"];
+            fs.writeFileSync(process.argv[1], JSON.stringify(config));
+          ' "$localconfig" "$SWITCH"
+          npx --no-install wrangler d1 migrations apply DB --local --config "$localconfig" --persist-to "$state"
+          npx --no-install wrangler dev --local --ip 127.0.0.1 --port 8791 \
+            --config "$localconfig" --persist-to "$state" --env-file "$envfile" \
+            > /tmp/symind-active-rehearsal.log 2>&1 &
+          worker_pid=$!
+          curl --noproxy '*' --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 \
+            --output /dev/null http://127.0.0.1:8791/api/health
+          SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/rehearsal-worker-smoke.mjs "$state" "$SWITCH"

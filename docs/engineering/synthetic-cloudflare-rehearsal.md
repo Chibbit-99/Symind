@@ -2,7 +2,8 @@
 
 This is a disposable capacity rehearsal, not the live school-data pilot. Do not
 run the remote steps unless the owner explicitly chooses to proceed. GitHub CI
-uses only local Workerd and D1. No school account, calendar URL, domain, paid
+uses only local Workerd and D1 and exercises the exact rehearsal entry point
+through baseline, changed, replayed, and unchanged Cron ticks. No school account, calendar URL, domain, paid
 service, AI key or fixture host is needed.
 
 ## Set up a separate test environment
@@ -12,8 +13,8 @@ service, AI key or fixture host is needed.
   Review existing account usage in the dashboard first; limits are shared.
 - Use `wrangler.rehearsal.example.jsonc`, not `wrangler.pilot.example.jsonc`
   (real connector) or `wrangler.scheduler-test.jsonc` (local fixtures).
-  Copy the rehearsal template to a private, untracked local config in the
-  repository root. Build with `npm ci` and `npm run check` first.
+  Copy the rehearsal template to the ignored
+  `wrangler.rehearsal.local.jsonc` in the repository root. Build with `npm ci` and `npm run check` first.
 - In your Cloudflare account, [create the dedicated D1 database and apply the
   migrations](https://developers.cloudflare.com/d1/wrangler-commands/) using that
   config and database name. Replace the placeholder database ID. Set two

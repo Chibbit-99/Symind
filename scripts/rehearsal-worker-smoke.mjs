@@ -1,0 +1,104 @@
+import assert from 'node:assert/strict';
+import { readdir } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
+import { REHEARSAL_FEED, REHEARSAL_ORIGIN } from '../apps/worker/src/synthetic-calendar.ts';
+
+const [state, switchText] = process.argv.slice(2);
+const token = process.env.SYMIND_SMOKE_TOKEN;
+const origin = 'http://127.0.0.1:8791';
+assert(state && switchText && token, 'Disposable local state, synthetic time and test token are required.');
+const switchAt = Date.parse(switchText);
+const quarter = 15 * 60_000;
+const goalPath = '/api/owner/goals/school-day';
+const todayPath = '/api/owner/today/canvas';
+const inboxPath = '/api/owner/inbox';
+let cookie = '';
+
+function request(path, data) {
+  const headers = new Headers(cookie ? { Cookie: cookie } : undefined);
+  if (data) {
+    headers.set('Origin', origin);
+    headers.set('Content-Type', 'application/json');
+  }
+  return fetch(origin + path, { headers, method: data ? 'POST' : 'GET', body: data ? JSON.stringify(data) : undefined });
+}
+
+async function json(path, data) {
+  const response = await request(path, data);
+  assert.equal(response.status, 200, `Expected success: ${path}`);
+  assert.equal(response.headers.get('x-symind-mode'), 'synthetic-rehearsal');
+  return response.json();
+}
+
+const health = await json('/api/health');
+assert.equal(health.service, 'symind');
+assert.equal((await request(todayPath)).status, 401);
+assert.equal((await request(inboxPath)).status, 401);
+const signIn = await request('/api/owner/login', { token });
+assert.equal(signIn.status, 200);
+cookie = signIn.headers.get('Set-Cookie').split(';')[0];
+assert.equal((await request('/api/owner/connections/canvas', {
+  action: 'save', url: 'https://other-fixture.instructure.com/feeds/calendars/synthetic-only_123456.ics',
+})).status, 400);
+assert.deepEqual(await json('/api/owner/connections/canvas', { action: 'save', url: REHEARSAL_FEED }), { saved: true });
+assert.equal((await json(goalPath, { action: 'save', localTime: '12:00', timeZone: 'UTC' })).dispatchEnabled, true);
+
+const files = await readdir(state, { recursive: true });
+const file = files.find(name => name.includes('d1/') && name.endsWith('.sqlite') && basename(name) !== 'metadata.sqlite');
+assert(file, 'Disposable SQLite backing for D1 was not found.');
+const db = new DatabaseSync(join(state, file));
+db.exec('PRAGMA busy_timeout = 5000');
+// The real weekday schedule is tested separately. On any CI weekday or
+// weekend, move only the clock of this one local synthetic goal, not the Worker.
+const setDue = at => assert.equal(db.prepare(
+  "UPDATE goals SET next_run_at = ? WHERE id = 'canvas-school-day' AND status = 'active'",
+).run(at).changes, 1);
+
+async function trigger(at) {
+  const query = new URLSearchParams({ format: 'json', cron: '*/15 * * * *', time: String(at) });
+  const response = await fetch(`${origin}/cdn-cgi/local/scheduled?${query}`);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.outcome, 'ok', JSON.stringify(result));
+}
+
+async function runAt(at, expected) {
+  setDue(at);
+  await trigger(at);
+  for (let attempt = 0; attempt < 125; attempt++) {
+    const run = db.prepare('SELECT status, summary FROM run_history WHERE scheduled_at = ?').get(at);
+    if (run?.status === 'completed') {
+      assert.equal(run.summary, expected);
+      return;
+    }
+    if (run?.status === 'failed') assert.fail(`Synthetic run failed: ${run.summary}`);
+    await delay(150);
+  }
+  assert.fail('The exact rehearsal Workflow did not finish in local Workerd.');
+}
+
+const chemistryFrom = json => json.deadlines.find(row => row.title.startsWith('Synthetic chemistry notes'));
+try {
+  await runAt(switchAt - quarter, 'baseline');
+  const before = await json(todayPath);
+  assert.equal(before.deadlines.length, 48);
+  assert.equal((await json(inboxPath)).entries.length, 0);
+  const baseline = chemistryFrom(before);
+  assert.equal(baseline.due.kind, 'date');
+
+  await runAt(switchAt + quarter, 'deadline_moved');
+  const after = chemistryFrom(await json(todayPath));
+  assert.equal(after.due.kind, 'date');
+  assert.equal(Date.parse(after.due.value) - Date.parse(baseline.due.value), 86_400_000);
+  const inbox = await json(inboxPath);
+  assert.equal(inbox.entries.length, 1);
+  assert.equal(inbox.entries[0].sourceUrl, after.sourceUrl);
+  assert.equal(new URL(after.sourceUrl).origin, REHEARSAL_ORIGIN);
+  await trigger(switchAt + quarter);
+  await runAt(switchAt + 2 * quarter, 'no_change');
+  assert.equal((await json(inboxPath)).entries.length, 1);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM run_history').get().n, 3);
+  console.log('Enabled synthetic rehearsal: real local Cron, Workflow and D1 produced exactly one linked deadline move.');
+} finally { db.close(); }
