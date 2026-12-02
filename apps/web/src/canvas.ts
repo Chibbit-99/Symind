@@ -35,6 +35,7 @@ export function wireCanvasConnection() {
       if (!response.ok) throw new Error(response.status === 400 ?
         'Use the HTTPS calendar feed link from this deployment’s approved Canvas school.' :
         'Canvas settings could not be updated. Sign in again if your session expired.');
+      document.dispatchEvent(new Event('symind-canvas-settings'));
       await refresh(attempt, value.action === 'save' ?
         'Private feed saved. Sync is not enabled yet.' : 'Canvas disconnected.');
     } catch (error) {

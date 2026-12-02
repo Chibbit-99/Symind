@@ -8,13 +8,14 @@ const browser = await chromium.launch({ channel: 'chrome', headless: true, timeo
 try {
   const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
   const blocked = [];
+  const goalApi = '/api/owner/goals/school-day';
   const canvasApi = '/api/owner/connections/canvas';
-  const allowed = new Set(['/api/owner/session', '/api/owner/login', '/api/owner/logout', '/api/health', canvasApi]);
+  const allowed = new Set(['/api/owner/session', '/api/owner/login', '/api/owner/logout', '/api/health', canvasApi, goalApi]);
   await context.route('**/*', route => {
     const request = route.request();
     const url = new URL(request.url());
     if (url.origin !== origin || (url.pathname.startsWith('/api/') && !allowed.has(url.pathname)) ||
-      (request.postData() && !['/api/owner/login', canvasApi].includes(url.pathname))) {
+      (request.postData() && !['/api/owner/login', canvasApi, goalApi].includes(url.pathname))) {
       blocked.push(`${request.method()} ${url.pathname}`);
       return route.abort();
     }
@@ -30,6 +31,10 @@ try {
   assert.equal(await page.locator('#planner').isVisible(), false);
   assert.equal(await page.locator('#canvas-connection').isVisible(), false);
   assert.equal((await context.request.get(origin + canvasApi)).status(), 401);
+  assert.equal((await context.request.get(origin + goalApi)).status(), 401);
+  assert.equal((await context.request.post(origin + goalApi, {
+    headers: { Origin: origin }, data: { action: 'pause' },
+  })).status(), 401);
   assert.equal((await context.request.post(origin + canvasApi, {
     headers: { Origin: origin }, data: { action: 'remove' },
   })).status(), 401);
@@ -94,7 +99,32 @@ try {
   assert.deepEqual(await metadata.json(), { available: true, saved: true, ready: true });
   await page.reload();
   await page.getByText('Private feed saved. Sync is not enabled yet.').waitFor();
+  const create = { action: 'save', localTime: '07:45', timeZone: 'America/New_York' };
+  assert.equal((await context.request.post(origin + goalApi, {
+    headers: { Origin: 'https://other.example.test' }, data: create,
+  })).status(), 403);
+  await page.getByLabel('Check time').fill(create.localTime);
+  await page.getByLabel('Time zone (for example, Australia/Sydney)').fill(create.timeZone);
+  await page.getByRole('button', { name: 'Save weekday schedule' }).click();
+  await page.getByText('Schedule saved. Next planned check:').waitFor();
+  const goal = async () => (await context.request.get(origin + goalApi)).json();
+  const active = await goal();
+  assert.equal(active.dispatchEnabled, false);
+  assert.equal(active.goal.status, 'active');
+  assert.equal(active.goal.localTime, '07:45');
+  await page.getByRole('button', { name: 'Pause schedule' }).click();
+  await page.getByText('Schedule paused.').waitFor();
+  const paused = await goal();
+  assert.equal(paused.goal.nextRunAt, null);
+  assert.equal(paused.goal.revision, active.goal.revision + 1);
+  await page.getByRole('button', { name: 'Save weekday schedule' }).click();
+  await page.getByText('Schedule saved. Next planned check:').waitFor();
+
   await page.getByRole('button', { name: 'Disconnect Canvas' }).click();
+  await page.getByText('Save an approved Canvas feed first.').waitFor();
+  assert.equal((await goal()).goal.status, 'paused');
+  assert.equal((await goal()).goal.nextRunAt, null);
+  console.log('Browser Goals: private schedule, pause, resume and disconnect guard passed.');
   await page.getByText('Canvas disconnected.').waitFor();
   assert.deepEqual(await (await context.request.get(origin + canvasApi)).json(),
     { available: true, saved: false, ready: false });

@@ -63,6 +63,23 @@
         </form>
         <button id="canvas-remove" type="button" hidden>Disconnect Canvas</button>
       </section>
+      <section id="school-goal" class="owner" aria-labelledby="goal-heading" hidden>
+        <h2 id="goal-heading">School-day deadline check</h2>
+        <p>Set a weekday time to check your Canvas deadlines. This pilot uses Monday to Friday in
+          your chosen time zone; it does not know school holidays or change your calendar.</p>
+        <p id="goal-status" role="status"></p>
+        <form id="school-goal-form">
+          <fieldset disabled>
+            <legend>Weekday schedule</legend>
+            <label for="goal-time">Check time</label>
+            <input id="goal-time" type="time" value="08:00" required>
+            <label for="goal-zone">Time zone (for example, Australia/Sydney)</label>
+            <input id="goal-zone" type="text" maxlength="64" required>
+            <button type="submit">Save weekday schedule</button>
+          </fieldset>
+        </form>
+        <button id="goal-pause" type="button" hidden>Pause schedule</button>
+      </section>
       <section id="calendar-preview" class="owner" aria-labelledby="calendar-heading" hidden>
         <h2 id="calendar-heading">Preview a calendar file</h2>
         <p id="calendar-help">Preview a one-time .ics export on this device. It won’t upload, save,
