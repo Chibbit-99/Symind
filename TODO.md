@@ -12,7 +12,8 @@ Start with **one calendar feed → one recurring goal → one source-linked upda
 - [ ] Create and bind D1. Add migrations for owner settings, connections, source records, goals, run history, and inbox items. Index due goals and per-source record IDs.
 - [x] Implement owner sign-in and expiring sessions. Verify that an unauthenticated request cannot read owner settings, mutations reject an untrusted origin, and sign-out invalidates the session.
 - [ ] Require owner authorization and same-origin mutation checks for each new student-data endpoint, with unauthenticated read and write tests.
-- [ ] Define configuration and secrets for authentication and connector encryption. Add BYOK, OAuth, Browser Run, and Web Push settings when their features ship.
+- [x] Define local owner authentication configuration and a separate encryption key for the private Canvas subscription URL. No live secrets are required for tests.
+- [ ] Add BYOK, OAuth, Browser Run, and Web Push settings when their features ship.
 - [ ] Document a fresh install, migration, deployment, and smoke test on the default Worker hostname where supported. Record which steps are provisioning, configuration, and local installs.
 
 Initial foundation: the local D1 binding applies `0001_foundation.sql` with the required planner tables and indexes. Remote D1 has not been provisioned. Access stays closed to student data until owner sign-in is implemented. CI builds and tests only; it does not deploy.
@@ -22,7 +23,8 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [x] Add a browser-local Today and upcoming list with a subject filter, manual deadlines, completion, and snoozing. Keep these drafts in IndexedDB, not D1.
 - [ ] Add full Subjects, Goals, and Activity views and preferred study hours. Take any manual data cloud transfer through explicit owner opt-in.
 - [x] Preview a one-time `.ics` file locally in the browser without uploading or saving it. Verify bounded parsing, skipped entries, all-day dates, and source links with synthetic calendar tests.
-- [ ] Add read-only iCalendar feeds and one-time `.ics` imports. Support Canvas feeds as a pilot source, encrypt private feed URLs, and label one-time imports with their import date.
+- [x] Add owner-only save and disconnect for one encrypted Canvas feed, restricted to an explicitly configured hosted Canvas origin. No outbound requests yet.
+- [ ] Read permitted iCalendar feeds and add persistent one-time `.ics` imports with their import date. Verify local synthetic sync before using a real scheduled feed.
 - [ ] Normalize dates, source IDs, and time zones. Upsert changed records, preserve source links, and label cached data as stale after a failed sync.
 - [ ] Create a school-day deadline-check goal template. Let the owner inspect and edit the schedule and source, run it now, or pause it.
 - [ ] Add one Cron trigger that finds due goals and starts a Workflow only when work is due. Give each scheduled occurrence a stable ID and recheck its goal revision and status before publishing.

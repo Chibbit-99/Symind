@@ -50,6 +50,19 @@
         <p id="draft-status" role="status"></p>
         <div id="draft-groups"></div>
       </section>
+      <section id="canvas-connection" class="owner" aria-labelledby="canvas-heading" hidden>
+        <h2 id="canvas-heading">Canvas calendar</h2>
+        <p id="canvas-help">Save the private calendar feed link for this deployment’s approved Canvas school.
+          Symind encrypts the link and does not fetch the calendar yet.</p>
+        <p id="canvas-status" role="status"></p>
+        <form id="canvas-form" hidden>
+          <label for="canvas-url">Private Canvas calendar feed URL</label>
+          <input id="canvas-url" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"
+            aria-describedby="canvas-help" placeholder="https://…" required maxlength="350">
+          <button type="submit">Save private feed</button>
+        </form>
+        <button id="canvas-remove" type="button" hidden>Disconnect Canvas</button>
+      </section>
       <section id="calendar-preview" class="owner" aria-labelledby="calendar-heading" hidden>
         <h2 id="calendar-heading">Preview a calendar file</h2>
         <p id="calendar-help">Preview a one-time .ics export on this device. It won’t upload, save,

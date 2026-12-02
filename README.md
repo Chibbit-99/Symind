@@ -67,3 +67,22 @@ profile and site address. Signing out hides drafts but does not erase them.
 Clearing browser site data removes them. Use a private browser profile
 rather than a shared profile. Nothing in this list is sent to the Worker or
 D1, and no desktop SQLite archive or cross-device sync is available yet.
+
+### Configure the Canvas pilot
+
+The private feed settings currently save and disconnect a URL; they do not
+fetch a calendar or enable automatic goals. In the local `.dev.vars`, set
+`CANVAS_ORIGIN` to the exact HTTPS origin of one hosted Canvas school
+(`https://your-school.instructure.com`, no trailing slash) and set
+`CONNECTOR_ENCRYPTION_KEY` to an independent 32-byte base64url secret. Generate
+it the same way as the owner token, but run the generator again and never reuse
+the owner token. Re-apply local migrations and restart the Worker. Use a
+synthetic URL during development, not a live student subscription.
+
+The accepted URL is the school's HTTPS `/feeds/calendars/<private-code>.ics`
+link. Custom domains are not enabled for this pilot. Status responses never
+return the link. Symind stores it encrypted in D1; signing out does not
+disconnect it. **Disconnect Canvas** clears the saved credential. If the
+encryption key or allowed origin changes, re-enter the link for the new
+configuration or disconnect it. Keep the private link and the key out of
+source code, logs, and shared screenshots.
