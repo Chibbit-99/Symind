@@ -17,3 +17,11 @@ export type InboxEntry = {
 };
 
 export type InboxPage = { entries: InboxEntry[]; nextBefore: string | null };
+
+export type CanvasToday = {
+  state: 'disconnected' | 'waiting' | 'current' | 'failed' | 'overdue' | 'paused';
+  lastSuccess: number | null;
+  nextCheckAt: number | null;
+  timeZone: string;
+  deadlines: { title: string; due: { kind: 'date' | 'instant'; value: string }; sourceUrl: string | null }[];
+};

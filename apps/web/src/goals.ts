@@ -44,7 +44,10 @@ export function wireGoals() {
       if (!response.ok) throw new Error(response.status === 400 ? 'Use a valid time and time zone, such as Australia/Sydney.' :
         response.status === 409 ? 'Save an approved Canvas feed first.' : 'Goal settings are unavailable.');
       const state: State = await response.json();
-      if (ticket === version) draw(state);
+      if (ticket === version) {
+        draw(state);
+        if (change) document.dispatchEvent(new Event('symind-goal-settings'));
+      }
     } catch (error) {
       if (ticket === version) status.textContent = error instanceof Error ? error.message : 'Goal settings are unavailable.';
     } finally {

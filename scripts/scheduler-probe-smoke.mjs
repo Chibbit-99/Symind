@@ -40,11 +40,48 @@ async function waitForCompleted(at, next) {
   throw new Error(`Timed out waiting for the local Workflow and next occurrence: ${JSON.stringify(last)}`);
 }
 
+const origin = 'http://127.0.0.1:8788';
+const todayPath = '/api/owner/today/canvas';
+async function ownerRequest(path, now, cookie = '', payload) {
+  const headers = { 'X-Symind-Fixture-Time': String(now), Cookie: cookie };
+  if (payload) Object.assign(headers, { Origin: origin, 'Content-Type': 'application/json' });
+  return fetch(origin + path, { headers, method: payload ? 'POST' : 'GET',
+    body: payload ? JSON.stringify(payload) : undefined });
+}
+let cookie = '';
+async function today(now) {
+  const response = await ownerRequest(todayPath, now, cookie);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  return response.json();
+}
+
 try {
+  assert.equal((await ownerRequest(todayPath, friday)).status, 401);
+  const login = await ownerRequest('/api/owner/login', friday, '', { token: 'VlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlY' });
+  assert.equal(login.status, 200);
+  cookie = login.headers.get('Set-Cookie').split(';')[0];
+  // The fixture visits several days; renew its short session on each simulated day.
+  async function signInAt(now) {
+    const response = await ownerRequest('/api/owner/login', now, cookie, { token: 'VlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlY' });
+    assert.equal(response.status, 200);
+    cookie = response.headers.get('Set-Cookie').split(';')[0];
+  }
+  assert.equal((await today(friday)).state, 'waiting');
   await trigger(dateBefore);
   assert.equal(countRuns(), 0);
   await Promise.all([trigger(friday), trigger(friday)]);
   await waitForCompleted(friday, monday);
+  const fridayView = await today(friday + 100);
+  assert.equal(fridayView.state, 'current');
+  assert.equal(fridayView.nextCheckAt, monday);
+  assert.equal(fridayView.deadlines.some(row => row.title === 'Chemistry lab notes'), true);
+  const sunday = monday - 24 * 60 * 60_000;
+  await signInAt(sunday);
+  assert.equal((await today(sunday)).state, 'current', 'A healthy weekday schedule stays current over the weekend.');
+  await signInAt(monday);
+  assert.equal((await today(monday + 14 * 60_000)).state, 'current', 'Leave one Cron interval after the eligible tick.');
+  assert.equal((await today(monday + 15 * 60_000)).state, 'overdue', 'A missing weekday tick is visible.');
   await trigger(friday);
   assert.equal(countRuns(), 1);
   assert.equal(db.prepare('SELECT count(*) AS count FROM inbox_items').get().count, 0);
@@ -60,5 +97,20 @@ try {
   assert.equal(notices[0].title, 'Deadline moved: Chemistry lab notes');
   assert.equal(notices[0].source_url,
     'https://symind-fixture.instructure.com/calendar?include_contexts=course_5&month=03&year=2027#assignment_41');
+  await signInAt(tuesday + 100);
+  const movedView = await today(tuesday + 100);
+  const chemistry = movedView.deadlines.find(row => row.title === 'Chemistry lab notes');
+  assert(chemistry);
+  assert.notDeepEqual(chemistry.due, fridayView.deadlines.find(row => row.title === chemistry.title).due);
+  assert.equal(chemistry.sourceUrl, notices[0].source_url);
+  const removed = await ownerRequest('/api/owner/connections/canvas', tuesday + 200, cookie, { action: 'remove' });
+  assert.equal(removed.status, 200);
+  const disconnected = await today(tuesday + 201);
+  assert.equal(disconnected.state, 'disconnected');
+  assert.deepEqual(disconnected.deadlines, []);
+  const inbox = await ownerRequest('/api/owner/inbox', tuesday + 201, cookie);
+  assert.equal(inbox.status, 200);
+  assert.equal((await inbox.json()).entries[0].title, notices[0].title);
   console.log('Local scheduled Canvas: baseline, one linked inbox update, replay, and next weekday across DST passed.');
+  console.log('Local Today: authenticated projection, weekend gap, overdue tick, moved deadline and disconnect retaining Inbox passed.');
 } finally { db.close(); }

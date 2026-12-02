@@ -1,3 +1,4 @@
+import { canvasToday } from '../apps/worker/src/canvas-today.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -89,6 +90,9 @@ test('a failed refresh preserves the previous working set and advances to the ne
       clock: () => friday + 50, transport: async () => body('baseline'),
     }), 'completed');
     const before = sql.prepare('SELECT records_json FROM canvas_working_cache').get()?.records_json;
+    const initial = await canvasToday(db, env, friday + 100);
+    assert.equal(initial.state, 'current');
+    assert.equal(initial.deadlines.some(row => row.due.kind === 'date'), true);
     await dispatchDueDeadline(db, workflow, monday, monday);
     assert.equal(await runCanvasOccurrence(db, env, idFor(monday), {
       clock: () => monday + 50, transport: async () => new Response(null, { status: 429 }),
@@ -96,6 +100,11 @@ test('a failed refresh preserves the previous working set and advances to the ne
     const state = sql.prepare('SELECT diagnostic, records_json FROM canvas_working_cache').get();
     assert.equal(state?.diagnostic, 'rate_limited');
     assert.equal(state?.records_json, before);
+    const afterFailure = await canvasToday(db, env, monday + 100);
+    assert.equal(afterFailure.state, 'failed');
+    assert.equal(afterFailure.lastSuccess, initial.lastSuccess);
+    assert.equal(afterFailure.nextCheckAt, tuesday);
+    assert.deepEqual(afterFailure.deadlines.map(row => row.title).sort(), initial.deadlines.map(row => row.title).sort());
     assert.equal(sql.prepare('SELECT next_run_at FROM goals').get()?.next_run_at, tuesday);
     assert.equal(sql.prepare('SELECT count(*) AS n FROM inbox_items').get()?.n, 0);
   } finally { sql.close(); }

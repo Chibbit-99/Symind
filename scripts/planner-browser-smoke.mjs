@@ -10,13 +10,14 @@ try {
   const blocked = [];
   const goalApi = '/api/owner/goals/school-day';
   const canvasApi = '/api/owner/connections/canvas';
+  const todayApi = '/api/owner/today/canvas';
   const inboxApi = '/api/owner/inbox';
-  const allowed = new Set(['/api/owner/session', '/api/owner/login', '/api/owner/logout', '/api/health', canvasApi, goalApi, inboxApi]);
+  const allowed = new Set(['/api/owner/session', '/api/owner/login', '/api/owner/logout', '/api/health', canvasApi, goalApi, inboxApi, todayApi]);
   await context.route('**/*', route => {
     const request = route.request();
     const url = new URL(request.url());
     if (url.origin !== origin || (url.pathname.startsWith('/api/') && !allowed.has(url.pathname)) ||
-      (request.postData() && !['/api/owner/login', canvasApi, goalApi, inboxApi].includes(url.pathname))) {
+      (request.postData() && !['/api/owner/login', canvasApi, goalApi, inboxApi, todayApi].includes(url.pathname))) {
       blocked.push(`${request.method()} ${url.pathname}`);
       return route.abort();
     }
@@ -32,6 +33,7 @@ try {
   assert.equal(await page.locator('#planner').isVisible(), false);
   assert.equal(await page.locator('#canvas-connection').isVisible(), false);
   assert.equal((await context.request.get(origin + inboxApi)).status(), 401);
+  assert.equal((await context.request.get(origin + todayApi)).status(), 401);
   assert.equal(await page.locator('#inbox').isVisible(), false);
   assert.equal((await context.request.get(origin + canvasApi)).status(), 401);
   assert.equal((await context.request.get(origin + goalApi)).status(), 401);
@@ -102,6 +104,7 @@ try {
   assert.equal(await inbox.isVisible(), false);
   assert.equal(await inbox.locator('#inbox-items').textContent(), '');
   assert.equal((await context.request.get(origin + inboxApi)).status(), 401);
+  assert.equal((await context.request.get(origin + todayApi)).status(), 401);
 
   await page.getByLabel('Owner access token').fill(token);
   await page.getByRole('button', { name: 'Sign in' }).click();
@@ -114,6 +117,7 @@ try {
   await page.reload();
   await page.getByText('No drafts yet.').waitFor();
   await page.getByText('No private feed is saved.').waitFor();
+  await page.getByText('No Canvas feed connected. Add one in Connections.').waitFor();
   const syntheticFeed = 'https://symind-fixture.instructure.com/feeds/calendars/synthetic-only_123456.ics';
   assert.equal((await context.request.post(origin + canvasApi, {
     headers: { Origin: 'https://other.example.test' }, data: { action: 'save', url: syntheticFeed },
@@ -127,6 +131,7 @@ try {
   await page.getByRole('button', { name: 'Save private feed' }).click();
   await page.getByText('Private feed saved. Sync is not enabled yet.').waitFor();
   assert.equal(await feedInput.inputValue(), '');
+  await page.getByText('Waiting for the first Canvas sync.').waitFor();
   const metadata = await context.request.get(origin + canvasApi);
   assert.equal(metadata.headers()['cache-control'], 'no-store');
   assert.deepEqual(await metadata.json(), { available: true, saved: true, ready: true });
@@ -158,7 +163,10 @@ try {
   assert.equal((await goal()).goal.status, 'paused');
   assert.equal((await goal()).goal.nextRunAt, null);
   console.log('Browser Goals: private schedule, pause, resume and disconnect guard passed.');
-  await page.getByText('Canvas disconnected.').waitFor();
+  await page.getByText('Canvas disconnected. Synced deadlines were cleared from Today. Previous Inbox notices are kept.').waitFor();
+  await page.getByText('No Canvas feed connected. Add one in Connections.').waitFor();
+  assert.equal(await inbox.getByRole('heading', { name: 'Deadline moved: <em>Synthetic maths</em>' }).count(), 1);
+  console.log('Browser Today: private live states and disconnect keeping Inbox history passed.');
   assert.deepEqual(await (await context.request.get(origin + canvasApi)).json(),
     { available: true, saved: false, ready: false });
   console.log('Browser Canvas: guarded local save, reload, status redaction and disconnect passed.');

@@ -48,6 +48,15 @@
       </section>
       <section id="planner" class="owner" aria-labelledby="planner-heading" hidden>
         <h2 id="planner-heading">Today and upcoming</h2>
+        <section id="canvas-today" aria-labelledby="today-canvas-heading" hidden>
+          <div class="section-heading">
+            <h3 id="today-canvas-heading">Canvas deadlines</h3>
+            <button id="today-canvas-refresh" type="button">Refresh from Symind</button>
+          </div>
+          <p id="today-canvas-status" role="status"></p>
+          <p id="today-canvas-freshness"></p>
+          <ul id="today-canvas-deadlines"></ul>
+        </section>
         <p>Manual drafts stay in this browser profile. They are not synced or backed up, and snoozing
           only hides a draft from the due and upcoming lists. It does not send a reminder.</p>
         <form id="draft-form" aria-label="Add a manual deadline">
