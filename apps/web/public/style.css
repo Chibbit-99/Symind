@@ -1,0 +1,12 @@
+:root{font-family:system-ui,sans-serif;color-scheme:light dark;--sage:#28634d;--line:color-mix(in srgb, CanvasText 18%, Canvas)}
+body{margin:0;background:Canvas;color:CanvasText}
+main{max-width:58rem;margin:auto;padding:1.25rem clamp(1rem,5vw,3rem)}
+header{display:flex;flex-wrap:wrap;gap:1rem;align-items:center;justify-content:space-between;padding-bottom:1.2rem;border-bottom:1px solid var(--line)}
+.brand{font-weight:750;letter-spacing:-.035em;font-size:1.45rem}
+#service-status{font-size:.85rem;border:1px solid var(--line);border-radius:100vmax;padding:.35rem .7rem}
+section{padding-block:clamp(3rem,13vw,8rem)}
+.eyebrow{text-transform:uppercase;letter-spacing:.12em;font-size:.8rem;font-weight:700}
+h1{font-size:clamp(2.5rem,8vw,5.5rem);line-height:.99;letter-spacing:-.065em;max-width:12ch;margin:.6em 0 .35em;text-wrap:balance}
+p{max-width:47ch;line-height:1.65}
+.note{font-size:.95rem;margin-top:2rem;border-inline-start:.24rem solid var(--sage);padding-inline-start:1rem}
+@media(prefers-color-scheme:dark){:root{--sage:#70c59f}}

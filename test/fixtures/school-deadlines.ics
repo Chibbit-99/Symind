@@ -1,0 +1,11 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Symind//Synthetic test fixture//EN
+BEGIN:VEVENT
+UID:fixture-chemistry-notes@example.test
+DTSTAMP:20261201T000000Z
+DTSTART;VALUE=DATE:20261204
+SUMMARY:Chemistry practice notes
+URL:https://school.example.test/classes/chemistry/activity/123
+END:VEVENT
+END:VCALENDAR

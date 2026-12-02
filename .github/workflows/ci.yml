@@ -1,0 +1,28 @@
+name: Local build and test
+on: [pull_request, push]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - name: Verify local Worker, D1 and built assets
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          npm run db:local
+          npx --no-install wrangler dev --local --ip 127.0.0.1 > /tmp/symind-worker.log 2>&1 &
+          worker_pid=$!
+          trap 'kill "$worker_pid" 2>/dev/null || true; cat /tmp/symind-worker.log' EXIT
+          curl --noproxy '*' --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 1             http://127.0.0.1:8787/api/health | grep -F '"service":"symind"'
+          curl --noproxy '*' --fail --silent --show-error http://127.0.0.1:8787/ | grep -F '<title>Symind'
+          curl --noproxy '*' --fail --silent --show-error http://127.0.0.1:8787/apps/web/src/main.js | grep -F 'isHealth'
+          test "$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/api/owner)" = 404

@@ -1,0 +1,23 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "symind",
+  "main": "apps/worker/src/index.ts",
+  "compatibility_date": "2026-11-28",
+  // Local-only placeholder. The owner must supply a real database ID and
+  // complete private access setup before using a remote configuration.
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./dist/public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api", "/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "symind-local",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ]
+}
