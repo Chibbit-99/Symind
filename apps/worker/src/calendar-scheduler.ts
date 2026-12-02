@@ -1,3 +1,4 @@
+import { pruneCanvasQuietHistory } from './canvas-retention.ts';
 import { runCanvasOccurrence } from './canvas-run.ts';
 import type { CanvasEnv } from './canvas-config.ts';
 import { dispatchDueDeadline } from './scheduled-dispatch.ts';
@@ -30,4 +31,10 @@ export async function runCanvasStep(env: CanvasEnv, payload: unknown,
     // Keep exception messages from provider transport or storage out of Workflow history.
   }
   throw new Error('Canvas deadline check did not acquire or complete its run; retry safely.');
+}
+
+export async function pruneCanvasStep(env: CanvasEnv, payload: unknown) {
+  if (!env.DB || !schedulerBinding(env) || !payload || typeof payload !== 'object' || !('id' in payload)) return 0;
+  try { return await pruneCanvasQuietHistory(env.DB, payload.id, Date.now()); }
+  catch { throw new Error('Canvas quiet activity cleanup can be retried.'); }
 }

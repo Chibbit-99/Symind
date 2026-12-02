@@ -1,11 +1,11 @@
 import { WorkflowEntrypoint } from 'cloudflare:workers';
-import { canvasStep, runCanvasStep, scheduleCanvas } from './calendar-scheduler.ts';
+import { canvasStep, pruneCanvasStep, runCanvasStep, scheduleCanvas } from './calendar-scheduler.ts';
 import app from './index.ts';
 import { rehearsalEnv, rehearsalWindow, syntheticTransport } from './synthetic-calendar.ts';
 
 export class SyntheticCanvasDeadlines extends WorkflowEntrypoint {
   async run(event, step) {
-    return step.do('check synthetic Canvas deadlines', canvasStep, async () => {
+    const state = await step.do('check synthetic Canvas deadlines', canvasStep, async () => {
       const window = rehearsalWindow(this.env.SYMIND_SYNTHETIC_SWITCH_AT);
       const match = /^canvas-school-day-(\d{1,15})$/.exec(event.payload?.id);
       const planned = Number(match?.[1]);
@@ -13,6 +13,11 @@ export class SyntheticCanvasDeadlines extends WorkflowEntrypoint {
       return runCanvasStep(rehearsalEnv(this.env, Date.now()), event.payload,
         { transport: syntheticTransport(window.switchAt, planned) });
     });
+    if (state === 'completed') {
+      await step.do('prune expired quiet Canvas summaries', canvasStep,
+        () => pruneCanvasStep(rehearsalEnv(this.env, Date.now()), event.payload));
+    }
+    return state;
   }
 }
 

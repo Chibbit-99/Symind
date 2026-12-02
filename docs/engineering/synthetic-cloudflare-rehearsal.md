@@ -66,7 +66,7 @@ service, AI key or fixture host is needed.
 
 - In [Workers invocation timing](https://developers.cloudflare.com/changelog/post/2025-04-09-workers-timing/),
   record CPU and wall time separately for idle Cron, due Cron, and the Workflow
-  execution if individually attributable. If per-step CPU cannot be observed,
+  execution (including its separate quiet-history cleanup step) if individually attributable. If per-step CPU cannot be observed,
   record it as unverified. Use hosted profiling where available, not in-app
   JavaScript timers as a CPU meter. Confirm no `exceededCpu` outcomes. A
   successful single iteration is not permission to increase supported feed size.

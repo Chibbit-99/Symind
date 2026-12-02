@@ -1,10 +1,14 @@
 import { WorkflowEntrypoint } from 'cloudflare:workers';
-import { canvasStep, runCanvasStep, scheduleCanvas } from './calendar-scheduler.ts';
+import { canvasStep, pruneCanvasStep, runCanvasStep, scheduleCanvas } from './calendar-scheduler.ts';
 import app from './index.ts';
 
 export class CanvasDeadlines extends WorkflowEntrypoint {
   async run(event, step) {
-    return step.do('check Canvas deadlines', canvasStep, () => runCanvasStep(this.env, event.payload));
+    const state = await step.do('check Canvas deadlines', canvasStep, () => runCanvasStep(this.env, event.payload));
+    if (state === 'completed') {
+      await step.do('prune expired quiet Canvas summaries', canvasStep, () => pruneCanvasStep(this.env, event.payload));
+    }
+    return state;
   }
 }
 

@@ -56,6 +56,11 @@ const setDue = at => assert.equal(db.prepare(
   "UPDATE goals SET next_run_at = ? WHERE id = 'canvas-school-day' AND status = 'active'",
 ).run(at).changes, 1);
 
+const expiredAt = switchAt - 40 * 86_400_000;
+db.prepare(`INSERT INTO run_history (id, goal_id, goal_revision, scheduled_at, status, created_at, finished_at, summary)
+  VALUES ('synthetic-expired-quiet', 'canvas-school-day', 1, ?, 'completed', ?, ?, 'no_change')`)
+  .run(expiredAt, expiredAt, expiredAt);
+
 async function trigger(at) {
   const query = new URLSearchParams({ format: 'json', cron: '*/15 * * * *', time: String(at) });
   const response = await fetch(`${origin}/cdn-cgi/local/scheduled?${query}`);
@@ -82,6 +87,10 @@ async function runAt(at, expected) {
 const chemistryFrom = json => json.deadlines.find(row => row.title.startsWith('Synthetic chemistry notes'));
 try {
   await runAt(switchAt - quarter, 'baseline');
+  const expiredRow = db.prepare("SELECT id FROM run_history WHERE id = 'synthetic-expired-quiet'");
+  for (let attempt = 0; attempt < 100 && expiredRow.get(); attempt++) await delay(100);
+  assert.equal(expiredRow.get(), undefined, 'Real local Workflow must prune the expired quiet summary.');
+  console.log('Local Canvas housekeeping pruned only expired quiet history through D1.');
   const before = await json(todayPath);
   assert.equal(before.deadlines.length, 48);
   assert.equal((await json(inboxPath)).entries.length, 0);
