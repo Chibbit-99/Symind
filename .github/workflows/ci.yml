@@ -19,13 +19,14 @@ jobs:
           WRANGLER_SEND_METRICS: 'false'
         run: |
           npm run db:local
+          envfile="$(mktemp)"
           TOKEN="$(node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))")"
-          printf 'OWNER_ACCESS_TOKEN="%s"\nALLOW_LOCAL_HTTP="1"\n' "$TOKEN" > .dev.vars
+          printf 'OWNER_ACCESS_TOKEN="%s"\nALLOW_LOCAL_HTTP="1"\n' "$TOKEN" > "$envfile"
           KEY="$(node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))")"
-          printf 'CANVAS_ORIGIN="https://symind-fixture.instructure.com"\nCONNECTOR_ENCRYPTION_KEY="%s"\n' "$KEY" >> .dev.vars
-          npx --no-install wrangler dev --local --ip 127.0.0.1 > /tmp/symind-worker.log 2>&1 &
+          printf 'CANVAS_ORIGIN="https://symind-fixture.instructure.com"\nCONNECTOR_ENCRYPTION_KEY="%s"\n' "$KEY" >> "$envfile"
+          npx --no-install wrangler dev --local --ip 127.0.0.1 --env-file "$envfile" > /tmp/symind-worker.log 2>&1 &
           worker_pid=$!
-          trap 'kill "$worker_pid" 2>/dev/null || true; cat /tmp/symind-worker.log' EXIT
+          trap 'kill "$worker_pid" 2>/dev/null || true; cat /tmp/symind-worker.log; rm -f -- "$envfile"' EXIT
           curl --noproxy '*' --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 1             http://127.0.0.1:8787/api/health | grep -F '"service":"symind"'
           curl --noproxy '*' --fail --silent --show-error http://127.0.0.1:8787/ | grep -F '<title>Symind'
           curl --noproxy '*' --fail --silent --show-error http://127.0.0.1:8787/apps/web/src/main.js | grep -F 'isHealth'

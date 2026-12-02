@@ -1,44 +1,44 @@
 import { WorkflowEntrypoint } from 'cloudflare:workers';
+import { runCanvasOccurrence } from '../apps/worker/src/canvas-run.ts';
 import { dispatchDueDeadline } from '../apps/worker/src/scheduled-dispatch.ts';
-import { nextWeekdayOccurrence } from '../packages/shared/src/weekday-schedule.ts';
+import baseline from './fixtures/canvas-baseline.ics';
+import moved from './fixtures/canvas-moved.ics';
+
+const friday = 1804855500000;
+const origin = 'https://symind-fixture.instructure.com';
+const url = `${origin}/feeds/calendars/synthetic-only_123456.ics`;
 
 export class SchedulerProbe extends WorkflowEntrypoint {
   async run(event, step) {
-    // Test-only completion. No provider traffic, inbox write, or production binding.
-    await step.do('complete local scheduler probe', async () => {
+    // Isolated local fixture: use the real parser and transaction with an injected
+    // clock and connector transport. Never use network or reuse this test configuration remotely.
+    await step.do('check synthetic Canvas deadlines', async () => {
       const { DB } = this.env;
-      const id = event.payload.id;
-      const current = await DB.prepare(`
-        SELECT r.scheduled_at, g.schedule_json, g.time_zone
-          FROM run_history r JOIN goals g ON g.id = r.goal_id
-          JOIN connections c ON c.id = g.source_id
-          WHERE r.id = ? AND r.status = 'pending' AND g.status = 'active'
-            AND g.revision = r.goal_revision AND g.next_run_at = r.scheduled_at
-            AND c.enabled = 1 AND c.config_revision = r.source_revision
-      `).bind(id).first();
-      if (!current) return;
-      const next = nextWeekdayOccurrence(current.scheduled_at, {
-        localTime: JSON.parse(current.schedule_json).localTime, timeZone: current.time_zone,
+      const { id } = event.payload;
+      const planned = Number(id.split('-').at(-1));
+      const sample = (planned === friday ? baseline : moved)
+        .replaceAll('https://school.example.test', origin)
+        .replaceAll('20270129', '20270312')
+        .replaceAll('20270202', '20270317')
+        .replaceAll('20270208', '20270319')
+        .replaceAll('month=01', 'month=03')
+        .replaceAll('month=02', 'month=03');
+      const state = await runCanvasOccurrence(DB, this.env, id, {
+        clock: () => planned + 50,
+        transport: async destination => {
+          if (destination !== url) throw new Error('Unexpected fixture destination');
+          return new Response(sample, { headers: { 'Content-Type': 'text/calendar' } });
+        },
       });
-      if (!next) throw new Error('The local fixture has an invalid weekday schedule.');
-      await DB.batch([
-        DB.prepare(`UPDATE run_history AS r SET status = 'completed', finished_at = ?, summary = 'local_probe'
-          WHERE r.id = ? AND r.status = 'pending' AND EXISTS (
-            SELECT 1 FROM goals g JOIN connections c ON c.id = g.source_id WHERE g.id = r.goal_id
-            AND g.status = 'active' AND g.revision = r.goal_revision AND g.next_run_at = r.scheduled_at
-            AND c.enabled = 1 AND c.config_revision = r.source_revision)`).bind(Date.now(), id),
-        DB.prepare(`UPDATE goals SET next_run_at = ? WHERE EXISTS (
-          SELECT 1 FROM run_history r WHERE r.id = ? AND r.goal_id = goals.id AND r.status = 'completed'
-            AND r.goal_revision = goals.revision AND r.scheduled_at = goals.next_run_at AND goals.status = 'active')`)
-          .bind(next, id),
-      ]);
+      if (state === 'busy' || state === 'failed') throw new Error('Synthetic Canvas step did not complete.');
+      return state;
     });
   }
 }
 
 export default {
   scheduled(event, env, ctx) {
-    ctx.waitUntil(dispatchDueDeadline(env.DB, env.DEADLINE_PROBE, event.scheduledTime, Date.now())
+    ctx.waitUntil(dispatchDueDeadline(env.DB, env.DEADLINE_PROBE, event.scheduledTime, event.scheduledTime + 10)
       .then(state => { if (state === 'retry') throw new Error('Local workflow dispatch did not resolve.'); }));
   },
   fetch() { return new Response(null, { status: 404 }); },
