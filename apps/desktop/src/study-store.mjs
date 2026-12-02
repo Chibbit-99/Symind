@@ -12,6 +12,10 @@ const notesFormat = 'symind-notes';
 const notesFormatVersion = 1;
 const noteId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
+// For unsegmented Japanese text, the word index alone misses short literal
+// terms inside sentences. Keep this mode narrow and never pass it to FTS.
+const japaneseTerm = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}][\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{M}ー]{1,39}$/u;
+
 function supportedSchema(db) {
   return db.prepare('PRAGMA application_id').get().application_id === applicationId &&
     db.prepare('PRAGMA user_version').get().user_version === schemaVersion;
@@ -233,6 +237,12 @@ function studyStore(db) {
     WHERE note_search MATCH ? ORDER BY rank, n.updated_at DESC, n.id LIMIT 30
   `);
 
+  const japaneseSearch = db.prepare(`
+    SELECT id, title, updated_at AS updatedAt FROM notes
+    WHERE instr(title, :term) > 0 OR instr(body, :term) > 0
+    ORDER BY instr(title, :term) > 0 DESC, updated_at DESC, id LIMIT 30
+  `);
+
   const read = id => {
     const row = get.get(validId(id));
     return row ? { ...row } : null;
@@ -276,6 +286,8 @@ function studyStore(db) {
     },
     search(query) {
       if (typeof query !== 'string' || query.length > 160) throw new Error('Use a search of up to 160 characters.');
+      const trimmed = query.trim();
+      if (japaneseTerm.test(trimmed)) return japaneseSearch.all({ ':term': trimmed }).map(row => ({ ...row }));
       const terms = query.match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) ?? [];
       if (terms.length > 12) throw new Error('Search up to 12 words at a time.');
       // FTS operators are never taken from user text; each token is literal.

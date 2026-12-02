@@ -292,3 +292,30 @@ test('Linux respects a valid XDG data directory and ignores relative or mounted 
   assert.equal(archive('/tmp/mount-v2/share'), '/home/test/.local/share/symind/symind-study.sqlite');
   assert.equal(archive('/tmp/mount-v22/share'), '/tmp/mount-v22/share/symind/symind-study.sqlite');
 });
+
+test('Japanese search finds short kana and kanji inside sentences while keeping word search', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'symind-local-japanese-'));
+  try {
+    const path = join(folder, 'search.sqlite');
+    const writer = openStudyStore(path);
+    let sentence: ReturnType<typeof writer.create>;
+    let titleHit: ReturnType<typeof writer.create>;
+    try {
+      sentence = writer.create({ title: 'Café notes', body: 'わたしは日本語を勉強します。ねこがいます。' }, 20);
+      titleHit = writer.create({ title: '日本語の練習', body: 'キーワードのテスト' }, 10);
+    } finally { writer.close(); }
+
+    const reader = openStudyStore(path);
+    try {
+      assert.deepEqual(reader.search(' 日本語 ').map(row => row.id), [titleHit.id, sentence.id]);
+      assert.deepEqual(reader.search('ねこ').map(row => row.id), [sentence.id]);
+      assert.deepEqual(reader.search('キーワード').map(row => row.id), [titleHit.id]);
+      assert.deepEqual(reader.search('いぬ'), []);
+      assert.deepEqual(reader.search('cafe').map(row => row.id), [sentence.id]);
+      const updated = reader.update(sentence.id, 1, { title: 'Café notes', body: 'いぬがいます。' }, 30);
+      assert.equal(updated.revision, 2);
+      assert.deepEqual(reader.search('ねこ'), []);
+      assert.deepEqual(reader.search('いぬ').map(row => row.id), [sentence.id]);
+    } finally { reader.close(); }
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});

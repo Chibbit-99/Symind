@@ -152,3 +152,9 @@ Linux it uses an absolute XDG data directory or the account’s `.local/share`.
 Normal archives do not follow AppImage portable sidecars or the mounted payload.
 This path behavior is tested with synthetic launch environments. Installer
 upgrades and mounted AppImage launches are still separate acceptance tests.
+
+Local note search uses the word index by default. A single Japanese term of
+2–40 characters, such as `ねこ` or `日本語`, can also match literally inside a
+sentence. This mode scans local notes and returns at most 30 results; it does
+not do transliteration or kana conversion. For a synthetic timing sample, run
+`node scripts/bench-study-search.mjs`. No note content leaves the device.

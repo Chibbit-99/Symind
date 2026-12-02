@@ -68,7 +68,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [ ] Make interactive and background AI budgets separate. Default background AI to off, cap calls and output, and only generate a briefing after relevant changes.
 - [ ] Let chat turn a natural-language request into a proposed goal. Show source, permissions, schedule, and allowed actions for review before enabling it.
 - [ ] Add editable memory for subjects, availability, and tutoring preferences. Index approved notes and task titles with full-text search in local SQLite and pass only relevant excerpts to the model.
-- [ ] Verify local search for two-character kana and three-character kanji inside Japanese sentences; measure the cost before promising substring search.
+- [x] Verify literal Japanese local note search for two-character kana and three-character kanji inside sentences; benchmark the scan separately from the word index.
 - [ ] Implement hint-first tutoring and short practice sets. Save generated material for reuse and build review from saved flashcards, a focus timer, and a weekly study planner.
 - [ ] Add an installable web app shell and IndexedDB drafts. Use stable draft IDs so offline capture syncs once. Provide a clear pending-sync state.
 - [ ] **Verify AI fallback.** Revoke a test key or exhaust a test budget. Check that source sync, reminders, offline drafts, and saved study material remain usable.
