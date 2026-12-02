@@ -26,6 +26,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [ ] Add full Subjects, Goals, and Activity views and preferred study hours. Take any manual data cloud transfer through explicit owner opt-in.
 - [x] Preview a one-time `.ics` file locally in the browser without uploading or saving it. Verify bounded parsing, skipped entries, all-day dates, and source links with synthetic calendar tests.
 - [x] Add owner-only save and disconnect for one encrypted Canvas feed, restricted to an explicitly configured hosted Canvas origin. No outbound requests yet.
+- [x] Implement a bounded internal Canvas reader and test synthetic snapshots for a changed deadline at unchanged UID and SEQUENCE. Keep it disconnected from runtime routes until the scheduled pipeline is ready.
 - [ ] Read permitted iCalendar feeds and add persistent one-time `.ics` imports with their import date. Verify local synthetic sync before using a real scheduled feed.
 - [ ] Normalize dates, source IDs, and time zones. Upsert changed records, preserve source links, and label cached data as stale after a failed sync.
 - [ ] Create a school-day deadline-check goal template. Let the owner inspect and edit the schedule and source, run it now, or pause it.
