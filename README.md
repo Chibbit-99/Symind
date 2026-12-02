@@ -130,5 +130,10 @@ not a repository or synced folder. At-rest protection depends on the operating
 system; the database and its backups are not encrypted by this module.
 The internal `backupToNewFolder` method creates and checks a compact SQLite
 copy in a new folder without replacing existing files. Do not copy the live
-database file for backup. Export, restore and backup UI are not enabled yet.
-Use synthetic data until those controls ship.
+database file for backup. The internal portable notes export includes only
+notes and their IDs, timestamps, and revisions, at up to 5,000 notes or 16 MiB.
+It restores into an empty local study archive, never merges or overwrites an
+existing library, and rebuilds search. JSON exports are not encrypted. The app
+does not yet expose backup, export or restore controls, and does not replace
+the active archive with a SQLite backup automatically. Use synthetic data
+until those controls ship.
