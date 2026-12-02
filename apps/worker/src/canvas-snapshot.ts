@@ -14,7 +14,7 @@ export function canvasSource(raw: string | null, origin: string): { href: string
   if (!raw) return null;
   let url: URL;
   try { url = new URL(raw); } catch { return null; }
-  const tag = /^#(assignment|calendar_event)_([0-9]+)$/.exec(url.hash);
+  const tag = /^#(assignment|calendar_event)_([0-9]{1,20})$/.exec(url.hash);
   if (url.origin !== origin || url.username || url.password || url.pathname !== '/calendar' || !tag?.[1] || !tag[2]) return null;
   const clean = new URL('/calendar', origin);
   for (const [name, pattern] of [['include_contexts', /^(?:course|user|group)_[0-9]+$/],
@@ -80,7 +80,7 @@ async function collect(url: string, origin: string, transport: Transport, stop: 
       if (item.when.kind === 'floating' || unique.has(item.uid)) return fail('invalid_calendar');
       unique.add(item.uid);
       const source = canvasSource(item.sourceUrl, origin);
-      const assignment = /^event-(assignment|assignment-override|sub-assignment)-([0-9]+)$/.exec(item.uid);
+      const assignment = /^event-(assignment|assignment-override|sub-assignment)-([0-9]{1,20})$/.exec(item.uid);
       const deadline = item.kind === 'event' && source?.type === 'assignment' && assignment &&
         (assignment[1] !== 'assignment' || assignment[2] === source.id);
       records.push({ uid: item.uid, title: item.title, kind: deadline ? 'deadline' : 'event',
