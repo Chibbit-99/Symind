@@ -15,3 +15,11 @@ p{max-width:47ch;line-height:1.65}
 .owner input,.owner button{font:inherit;padding:.55rem .7rem;border:1px solid var(--line);border-radius:.45rem}
 .owner input{max-width:100%;box-sizing:border-box}
 .owner button{cursor:pointer;margin-block:.4rem}
+#draft-form{margin-block:1rem}
+#draft-form fieldset{border:1px solid var(--line);border-radius:.6rem;padding:1rem;min-inline-size:0}
+.draft-fields{display:flex;align-items:end;flex-wrap:wrap;gap:.75rem}
+.draft-fields input{display:block;width:100%;margin-top:.35rem}
+#draft-subject-filter{font:inherit;max-width:100%;padding:.4rem}
+#draft-groups ul{list-style:none;padding:0}
+#draft-groups li{border-top:1px solid var(--line);padding:.7rem .25rem;overflow-wrap:anywhere}
+.draft-controls{display:flex;flex-wrap:wrap;gap:.3rem;margin-top:.25rem}

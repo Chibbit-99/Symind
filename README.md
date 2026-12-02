@@ -55,3 +55,15 @@ It skips recurrence, custom time-zone rules, unsupported entries and invalid or
 nonexistent dates rather than guessing. If a clock repeats an hour, it uses the
 earlier occurrence. A school export can be previewed as events without assuming
 that every event is a deadline.
+
+### Manual deadlines
+
+Use **Today and upcoming** after local owner sign-in. Add a title, date, and
+optional subject; mark the draft done, reopen it, snooze it until tomorrow, or
+remove it. Dates use the device calendar and snoozing does not send a reminder.
+
+The list is limited to 200 drafts and stored in IndexedDB for this browser
+profile and site address. Signing out hides drafts but does not erase them.
+Clearing browser site data removes them. Use a private browser profile
+rather than a shared profile. Nothing in this list is sent to the Worker or
+D1, and no desktop SQLite archive or cross-device sync is available yet.

@@ -1,3 +1,4 @@
+import { wirePlanner } from './planner.ts';
 import { wireCalendarPreview } from './calendar.ts';
 import { isHealth } from '../../../packages/shared/src/contracts.ts';
 
@@ -18,6 +19,7 @@ async function showServiceState() {
 
 void showServiceState();
 const showCalendar = wireCalendarPreview();
+const showPlanner = wirePlanner();
 
 async function ownerAccess() {
   const status = document.getElementById('owner-status');
@@ -32,6 +34,7 @@ async function ownerAccess() {
     form.hidden = signedIn;
     logout.hidden = !signedIn;
     showCalendar(signedIn);
+    showPlanner(signedIn);
   };
 
   form.addEventListener('submit', async event => {
