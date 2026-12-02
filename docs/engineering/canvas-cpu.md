@@ -35,9 +35,20 @@ but it still exceeds 10 ms, and even smaller scenarios had outliers. The
 No hosted resources were used. Do not approve a real school feed or increase
 limits on the basis of this table.
 
-Before the hosted pilot: exercise a deliberately small synthetic feed with a
-separate fail-closed pilot cap, measure actual Cron and Workflow CPU and D1
-usage, and verify cap overflow leaves the last successful snapshot intact.
+## Isolated pilot guard
+
+The scheduled runner rejects an entire candidate over 24 KiB decoded, 1,024
+unfolded lines, 48 events/tasks, or four named-zone dates. The last successful
+snapshot remains visible and no partial notice is created. The general parser
+and browser preview keep their separate limits. The local benchmark at the
+24 KiB/48-entry boundary, including four distinct named zones, recorded 1.52 ms
+median and 3.19 ms p95 on one run. This is not hosted CPU telemetry.
+
+After explicit owner approval for a synthetic hosted pilot, measure actual Cron
+and Workflow CPU and D1 usage. Do not use elapsed time between JavaScript timer
+calls for admission: [Workers timers](https://developers.cloudflare.com/workers/runtime-apis/performance/)
+do not advance during uninterrupted computation on the hosted runtime. The
+guard counts inputs; hosted metrics/profiling measure CPU separately.
 Before supporting normal large Canvas feeds on Free, bound each Workflow step
 or adopt a resumable design that does not persist raw feeds or subscription
 URLs in execution history. Retain the local processing route for feeds that

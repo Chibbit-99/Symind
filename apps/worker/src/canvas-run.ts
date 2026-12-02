@@ -50,7 +50,7 @@ export async function runCanvasOccurrence(
       AND c.id = ? AND c.enabled = 1 AND c.config_revision = r.source_revision AND c.encrypted_config IS NOT NULL
   `).bind(id, token, clock(), CANVAS_CONNECTION_ID).first<Input>();
   if (!input) return 'not_current';
-  const snapshot = await readCanvasSnapshot(input.encrypted_config, env, options.transport);
+  const snapshot = await readCanvasSnapshot(input.encrypted_config, env, options.transport, undefined, 'pilot');
   const finished = clock();
   if (finished >= began + leaseMs) return 'busy';
   const observed = Math.max(finished, (input.prior_at ?? 0) + 1);

@@ -34,7 +34,8 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [ ] Enable Run now and source selection beyond the first Canvas feed.
 - [x] Exercise a quarter-hour Cron and Workflow dispatch in isolated local tests with durable planned occurrence IDs and duplicate suppression. Verify a local end-to-end run with synthetic feeds before enabling the production binding.
 - [x] Measure and reduce the local CPU cost of Canvas snapshot normalization and projection. [Local benchmark and limits](docs/engineering/canvas-cpu.md).
-- [ ] Verify a fail-closed synthetic pilot size limit, actual hosted CPU and bounded D1 usage before accepting a live school feed; keep the Free-tier path and do not infer capacity from parser limits.
+- [x] Rehearse a fail-closed scheduled pilot cap with synthetic cases, including named time zones and preserved snapshots on overflow.
+- [ ] Measure actual hosted Cron and Workflow CPU and bounded D1 usage on an owner-approved synthetic pilot before accepting live school feeds.
 - [ ] Add one Cron trigger that finds due goals and starts a Workflow only when work is due. Give each scheduled occurrence a stable ID and recheck its goal revision and status before publishing.
 - [x] Commit a synthetic baseline and one source-linked moved-deadline notice through the local Worker, Workflow, and D1. An unchanged or replayed run stays quiet.
 - [x] Show private recent deadline notices in the Inbox, with source links, pagination, and read/unread state. Adopt UI Lab colors and cards in the signed-in web shell.

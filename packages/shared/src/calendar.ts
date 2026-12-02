@@ -4,8 +4,18 @@ export const MAX_CALENDAR_ITEMS = 250;
 const MAX_LINE = 8192;
 export const MAX_SNAPSHOT_BYTES = 512 * 1024;
 const MAX_SNAPSHOT_ITEMS = 1200;
+export const MAX_PILOT_CALENDAR_BYTES = 24 * 1024;
+export const MAX_PILOT_CALENDAR_ITEMS = 48;
+export const MAX_PILOT_NAMED_DATES = 4;
+export class CalendarBudgetError extends Error {}
+type Limits = { bytes: number; items: number; lines: number; strict: boolean; namedDates?: number };
 const PREVIEW_LIMITS = { bytes: MAX_CALENDAR_BYTES, items: MAX_CALENDAR_ITEMS, lines: 16000, strict: false };
 const SNAPSHOT_LIMITS = { bytes: MAX_SNAPSHOT_BYTES, items: MAX_SNAPSHOT_ITEMS, lines: 32000, strict: true };
+
+const PILOT_LIMITS: Limits = {
+  bytes: MAX_PILOT_CALENDAR_BYTES, items: MAX_PILOT_CALENDAR_ITEMS, lines: 1024,
+  strict: true, namedDates: MAX_PILOT_NAMED_DATES,
+};
 
 export type CalendarTime =
   | { kind: 'date'; value: string }
@@ -23,8 +33,8 @@ type Property = { value: string; parameters: ReadonlyMap<string, string> };
 const noParameters = new Map<string, string>();
 export type CalendarPreview = { items: CalendarItem[]; skipped: number };
 
-function unfold(bytes: Uint8Array, limits: typeof PREVIEW_LIMITS): string[] {
-  if (bytes.length > limits.bytes) throw new Error(`Choose a calendar file of ${limits.bytes / 1024} KiB or less.`);
+function unfold(bytes: Uint8Array, limits: Limits): string[] {
+  if (bytes.length > limits.bytes) throw new CalendarBudgetError(`Choose a calendar file of ${limits.bytes / 1024} KiB or less.`);
   // Unfold bytes before UTF-8 decoding: even a multibyte character may straddle a fold.
   let joined: Uint8Array | null = null;
   let written = 0;
@@ -32,7 +42,7 @@ function unfold(bytes: Uint8Array, limits: typeof PREVIEW_LIMITS): string[] {
   let logicalLines = 1;
   for (let lf = bytes.indexOf(10); lf !== -1; lf = bytes.indexOf(10, lf + 1)) {
     if (bytes[lf + 1] !== 32 && bytes[lf + 1] !== 9) {
-      if (++logicalLines > limits.lines) throw new Error('This calendar file has too many lines or a line is too long.');
+      if (++logicalLines > limits.lines) throw new CalendarBudgetError('This calendar file has too many lines or a line is too long.');
       continue;
     }
     joined ??= new Uint8Array(bytes.length);
@@ -48,7 +58,7 @@ function unfold(bytes: Uint8Array, limits: typeof PREVIEW_LIMITS): string[] {
   catch { throw new Error('Calendar files must be UTF-8.'); }
   const lines = source.split(/\r?\n/);
   if (lines.some(line => line.length > MAX_LINE)) {
-    throw new Error('This calendar file has too many lines or a line is too long.');
+    throw new CalendarBudgetError('This calendar file has too many lines or a line is too long.');
   }
   return lines;
 }
@@ -105,10 +115,14 @@ function utcFields(value: string): number | null {
   return date.getUTCDate() === day ? date.getTime() : null;
 }
 
-function moments() {
+function moments(maxNamedDates?: number) {
+  let namedDates = 0;
   const formatters = new Map<string, Intl.DateTimeFormat | null>();
   return (field: Property): CalendarTime | null => {
     const zone = field.parameters.get('TZID');
+    if (zone && maxNamedDates !== undefined && ++namedDates > maxNamedDates) {
+      throw new CalendarBudgetError('This calendar exceeds the named-time-zone allowance.');
+    }
     if (zone === '' || zone?.includes(',')) return null;
     const type = field.parameters.get('VALUE')?.toUpperCase();
     const utc = field.value.endsWith('Z');
@@ -168,16 +182,16 @@ export function previewCalendar(bytes: Uint8Array): CalendarPreview {
   return parseCalendar(bytes, PREVIEW_LIMITS);
 }
 
-export function parseCalendarSnapshot(bytes: Uint8Array): CalendarPreview {
-  return parseCalendar(bytes, SNAPSHOT_LIMITS);
+export function parseCalendarSnapshot(bytes: Uint8Array, profile: 'standard' | 'pilot' = 'standard'): CalendarPreview {
+  return parseCalendar(bytes, profile === 'pilot' ? PILOT_LIMITS : SNAPSHOT_LIMITS);
 }
 
-function parseCalendar(bytes: Uint8Array, limits: typeof PREVIEW_LIMITS): CalendarPreview {
+function parseCalendar(bytes: Uint8Array, limits: Limits): CalendarPreview {
   const stack: string[] = [];
   const byId = new Map<string, {
     sequence: number; item: CalendarItem | null; inactive: boolean; ambiguous?: boolean;
   }>();
-  const parseMoment = moments();
+  const parseMoment = moments(limits.namedDates);
   let current: { fields: Map<string, Property>; duplicate: boolean } | null = null;
   let rootSeen = false;
   let version = false;
@@ -194,7 +208,7 @@ function parseCalendar(bytes: Uint8Array, limits: typeof PREVIEW_LIMITS): Calend
       if (!stack.length) rootSeen = true;
       stack.push(component);
       if (stack.length === 2 && (component === 'VEVENT' || component === 'VTODO')) {
-        if (++examined > limits.items) throw new Error(`Choose a calendar with at most ${limits.items} events or tasks.`);
+        if (++examined > limits.items) throw new CalendarBudgetError(`Choose a calendar with at most ${limits.items} events or tasks.`);
         current = { fields: new Map(), duplicate: false };
       }
     } else if (key === 'END') {

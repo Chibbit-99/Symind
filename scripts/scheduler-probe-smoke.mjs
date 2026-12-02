@@ -24,11 +24,11 @@ async function trigger(time) {
   assert.equal(result.outcome, 'ok', JSON.stringify(result));
 }
 const countRuns = () => db.prepare('SELECT count(*) AS count FROM run_history').get().count;
-async function waitForCompleted(at, next) {
+async function waitForCompleted(at, next, expectedStatus = 'completed') {
   for (let n = 0; n < 100; n++) {
     const row = db.prepare('SELECT id, status, created_at, finished_at, source_revision FROM run_history WHERE scheduled_at = ?').get(at);
     const goal = db.prepare("SELECT next_run_at FROM goals WHERE id = 'canvas-school-day'").get();
-    if (row?.status === 'completed' && goal.next_run_at === next) {
+    if (row?.status === expectedStatus && goal.next_run_at === next) {
       assert.equal(row.id, `canvas-school-day-${at}`);
       assert.equal(row.source_revision, 1);
       assert.ok(row.created_at > 0 && row.finished_at >= row.created_at);
@@ -103,12 +103,23 @@ try {
   assert(chemistry);
   assert.notDeepEqual(chemistry.due, fridayView.deadlines.find(row => row.title === chemistry.title).due);
   assert.equal(chemistry.sourceUrl, notices[0].source_url);
-  const removed = await ownerRequest('/api/owner/connections/canvas', tuesday + 200, cookie, { action: 'remove' });
+  const thursday = Date.parse('2027-03-18T11:45:00Z');
+  await trigger(wednesday);
+  await waitForCompleted(wednesday, thursday, 'failed');
+  await signInAt(wednesday + 100);
+  const limited = await today(wednesday + 100);
+  assert.equal(limited.state, 'capacity');
+  assert.equal(limited.lastSuccess, movedView.lastSuccess);
+  assert.equal(limited.nextCheckAt, thursday);
+  assert.deepEqual(limited.deadlines.find(row => row.title === chemistry.title), chemistry);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM inbox_items').get().count, 1);
+  console.log('Local Canvas pilot: over-budget feed preserved the prior snapshot and generated no partial notice.');
+  const removed = await ownerRequest('/api/owner/connections/canvas', wednesday + 200, cookie, { action: 'remove' });
   assert.equal(removed.status, 200);
-  const disconnected = await today(tuesday + 201);
+  const disconnected = await today(wednesday + 201);
   assert.equal(disconnected.state, 'disconnected');
   assert.deepEqual(disconnected.deadlines, []);
-  const inbox = await ownerRequest('/api/owner/inbox', tuesday + 201, cookie);
+  const inbox = await ownerRequest('/api/owner/inbox', wednesday + 201, cookie);
   assert.equal(inbox.status, 200);
   assert.equal((await inbox.json()).entries[0].title, notices[0].title);
   console.log('Local scheduled Canvas: baseline, one linked inbox update, replay, and next weekday across DST passed.');

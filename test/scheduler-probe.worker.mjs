@@ -6,6 +6,7 @@ import baseline from './fixtures/canvas-baseline.ics';
 import moved from './fixtures/canvas-moved.ics';
 
 const friday = 1804855500000;
+const oversizedAt = Date.parse('2027-03-17T11:45:00Z');
 const origin = 'https://symind-fixture.instructure.com';
 const url = `${origin}/feeds/calendars/synthetic-only_123456.ics`;
 
@@ -17,13 +18,18 @@ export class SchedulerProbe extends WorkflowEntrypoint {
       const { DB } = this.env;
       const { id } = event.payload;
       const planned = Number(id.split('-').at(-1));
-      const sample = (planned === friday ? baseline : moved)
+      let sample = (planned === friday ? baseline : moved)
         .replaceAll('https://school.example.test', origin)
         .replaceAll('20270129', '20270312')
         .replaceAll('20270202', '20270317')
         .replaceAll('20270208', '20270319')
         .replaceAll('month=01', 'month=03')
         .replaceAll('month=02', 'month=03');
+      if (planned === oversizedAt) {
+        const extras = Array.from({ length: 49 }, (_, i) =>
+          `BEGIN:VEVENT\r\nUID:extra-${i}\r\nDTSTART;VALUE=DATE:20270317\r\nEND:VEVENT`);
+        sample = sample.replace('END:VCALENDAR', [...extras, 'END:VCALENDAR'].join('\r\n'));
+      }
       const state = await runCanvasOccurrence(DB, this.env, id, {
         clock: () => planned + 50,
         transport: async destination => {
@@ -31,7 +37,7 @@ export class SchedulerProbe extends WorkflowEntrypoint {
           return new Response(sample, { headers: { 'Content-Type': 'text/calendar' } });
         },
       });
-      if (state === 'busy' || state === 'failed') throw new Error('Synthetic Canvas step did not complete.');
+      if (state === 'busy' || (state === 'failed' && planned !== oversizedAt)) throw new Error('Synthetic Canvas step did not complete.');
       return state;
     });
   }
