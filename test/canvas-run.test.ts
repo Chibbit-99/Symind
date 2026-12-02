@@ -1,0 +1,143 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import type { Statement } from '../apps/worker/src/auth.ts';
+import { dispatchDueDeadline } from '../apps/worker/src/scheduled-dispatch.ts';
+
+import { setCanvasConfig } from '../apps/worker/src/canvas-config.ts';
+import { runCanvasOccurrence } from '../apps/worker/src/canvas-run.ts';
+import { updateSchoolDayGoal } from '../apps/worker/src/school-day-goal.ts';
+
+function setup() {
+  const sql = new DatabaseSync(':memory:');
+  for (const path of ['migrations/0001_foundation.sql', 'migrations/0003_canvas_config_revision.sql',
+    'migrations/0004_canvas_working_cache.sql', 'migrations/0005_pause_goal_on_feed_change.sql',
+    'migrations/0006_run_source_revision.sql', 'migrations/0007_canvas_run_claim.sql']) {
+    sql.exec(readFileSync(new URL(`../${path}`, import.meta.url), 'utf8'));
+  }
+  const db = {
+    prepare(query: string) {
+      const stmt = sql.prepare(query);
+      let args: (string | number)[] = [];
+      const handle: Statement = {
+        bind: (...values) => { args = values; return handle; },
+        first: async <T>() => (stmt.get(...args) ?? null) as T | null,
+        run: async () => stmt.run(...args),
+      };
+      return handle;
+    },
+    batch: async (statements: Statement[]) => {
+      sql.exec('BEGIN');
+      try {
+        for (const statement of statements) await statement.run();
+        sql.exec('COMMIT');
+      } catch (error) {
+        sql.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  };
+  return { db, sql };
+}
+
+const origin = 'https://symind-fixture.instructure.com';
+const env = { CANVAS_ORIGIN: origin, CONNECTOR_ENCRYPTION_KEY: Buffer.alloc(32, 21).toString('base64url') };
+const link = `${origin}/feeds/calendars/synthetic-config_123456.ics`;
+const friday = Date.parse('2027-01-29T12:45:00Z');
+const monday = Date.parse('2027-02-01T12:45:00Z');
+const tuesday = Date.parse('2027-02-02T12:45:00Z');
+const idFor = (time: number) => `canvas-school-day-${time}`;
+const workflow = { async create() {}, async get() { throw new Error('No instance'); } };
+const body = (name: string) => new Response(
+  readFileSync(new URL(`./fixtures/canvas-${name}.ics`, import.meta.url), 'utf8')
+    .replaceAll('https://school.example.test', origin), { headers: { 'Content-Type': 'text/calendar' } },
+);
+async function arm(db: ReturnType<typeof setup>['db']) {
+  await setCanvasConfig(db, env, { action: 'save', url: link });
+  assert.equal(await updateSchoolDayGoal(db, env, {
+    action: 'save', localTime: '07:45', timeZone: 'America/New_York',
+  }, friday - 60_000), 'updated');
+}
+
+test('Canvas occurrence commits baseline, one source-linked move, and a quiet repeat', async () => {
+  const { db, sql } = setup();
+  try {
+    await arm(db);
+    for (const [time, name] of [[friday, 'baseline'], [monday, 'moved'], [tuesday, 'moved']] as const) {
+      assert.equal(await dispatchDueDeadline(db, workflow, time, time), 'dispatched');
+      const get = { clock: () => time + 50, transport: async () => body(name) };
+      assert.equal(await runCanvasOccurrence(db, env, idFor(time), get), 'completed');
+      assert.equal(await runCanvasOccurrence(db, env, idFor(time), get), 'not_current');
+    }
+    const inbox = sql.prepare('SELECT title, source_url FROM inbox_items').all();
+    assert.equal(inbox.length, 1);
+    assert.equal(inbox[0]?.title, 'Deadline moved: Chemistry lab notes');
+    assert.equal(inbox[0]?.source_url, `${origin}/calendar?include_contexts=course_5&month=02&year=2027#assignment_41`);
+    assert.deepEqual(sql.prepare('SELECT summary FROM run_history ORDER BY scheduled_at').all().map(x => x.summary),
+      ['baseline', 'deadline_moved', 'no_change']);
+  } finally { sql.close(); }
+});
+
+test('a failed refresh preserves the previous working set and advances to the next weekday', async () => {
+  const { db, sql } = setup();
+  try {
+    await arm(db);
+    await dispatchDueDeadline(db, workflow, friday, friday);
+    assert.equal(await runCanvasOccurrence(db, env, idFor(friday), {
+      clock: () => friday + 50, transport: async () => body('baseline'),
+    }), 'completed');
+    const before = sql.prepare('SELECT records_json FROM canvas_working_cache').get()?.records_json;
+    await dispatchDueDeadline(db, workflow, monday, monday);
+    assert.equal(await runCanvasOccurrence(db, env, idFor(monday), {
+      clock: () => monday + 50, transport: async () => new Response(null, { status: 429 }),
+    }), 'failed');
+    const state = sql.prepare('SELECT diagnostic, records_json FROM canvas_working_cache').get();
+    assert.equal(state?.diagnostic, 'rate_limited');
+    assert.equal(state?.records_json, before);
+    assert.equal(sql.prepare('SELECT next_run_at FROM goals').get()?.next_run_at, tuesday);
+    assert.equal(sql.prepare('SELECT count(*) AS n FROM inbox_items').get()?.n, 0);
+  } finally { sql.close(); }
+});
+
+test('pause during a read prevents cache, inbox, and next-run writes', async () => {
+  const { db, sql } = setup();
+  try {
+    await arm(db);
+    await dispatchDueDeadline(db, workflow, friday, friday);
+    const result = await runCanvasOccurrence(db, env, idFor(friday), {
+      clock: () => friday + 50,
+      transport: async () => { await updateSchoolDayGoal(db, env, { action: 'pause' }, friday + 30); return body('baseline'); },
+    });
+    assert.equal(result, 'not_current');
+    assert.equal(sql.prepare('SELECT status FROM goals').get()?.status, 'paused');
+    assert.equal(sql.prepare('SELECT count(*) AS n FROM canvas_working_cache').get()?.n, 0);
+    assert.equal(sql.prepare('SELECT count(*) AS n FROM inbox_items').get()?.n, 0);
+  } finally { sql.close(); }
+});
+
+test('after a claim expires a replacement may finish and the old worker cannot commit', async () => {
+  const { db, sql } = setup();
+  try {
+    await arm(db);
+    await dispatchDueDeadline(db, workflow, friday, friday);
+    let now = friday + 1;
+    let started = () => {};
+    let release = () => {};
+    const reading = new Promise<void>(resolve => { started = resolve; });
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const stale = runCanvasOccurrence(db, env, idFor(friday), {
+      clock: () => now, transport: async () => { started(); await blocked; return body('moved'); },
+    });
+    await reading;
+    assert.equal(await runCanvasOccurrence(db, env, idFor(friday), { clock: () => now }), 'busy');
+    now += 90_001;
+    assert.equal(await runCanvasOccurrence(db, env, idFor(friday), {
+      clock: () => now, transport: async () => body('baseline'),
+    }), 'completed');
+    release();
+    assert.equal(await stale, 'busy');
+    assert.equal(sql.prepare('SELECT count(*) AS n FROM run_history WHERE status = \'completed\'').get()?.n, 1);
+    assert.equal(sql.prepare('SELECT count(*) AS n FROM inbox_items').get()?.n, 0);
+  } finally { sql.close(); }
+});

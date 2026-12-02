@@ -10,6 +10,7 @@ const dateBefore = 1804855499999;
 const friday = 1804855500000;
 const monday = 1805111100000;
 const tuesday = Date.parse('2027-03-16T11:45:00Z');
+const wednesday = Date.parse('2027-03-17T11:45:00Z');
 const files = await readdir(statePath, { recursive: true });
 const d1 = files.find(name => name.includes('d1/') && name.endsWith('.sqlite') && !name.endsWith('metadata.sqlite'));
 if (!d1) throw new Error('Local D1 fixture unavailable.');
@@ -45,10 +46,18 @@ try {
   await waitForCompleted(friday, monday);
   await trigger(friday);
   assert.equal(countRuns(), 1);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM inbox_items').get().count, 0);
   // March 15 is in daylight saving time locally: 07:45 is 11:45 UTC.
   await trigger(monday);
   await waitForCompleted(monday, tuesday);
   assert.equal(countRuns(), 2);
-  assert.equal(db.prepare('SELECT count(*) AS count FROM inbox_items').get().count, 0);
-  console.log('Local scheduler probe: idle tick, duplicate suppression, and next planned weekday across DST passed.');
+  await Promise.all([trigger(monday), trigger(tuesday), trigger(monday)]);
+  await waitForCompleted(tuesday, wednesday);
+  assert.equal(countRuns(), 3);
+  const notices = db.prepare('SELECT title, source_url FROM inbox_items').all();
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].title, 'Deadline moved: Chemistry lab notes');
+  assert.equal(notices[0].source_url,
+    'https://symind-fixture.instructure.com/calendar?include_contexts=course_5&month=03&year=2027#assignment_41');
+  console.log('Local scheduled Canvas: baseline, one linked inbox update, replay, and next weekday across DST passed.');
 } finally { db.close(); }

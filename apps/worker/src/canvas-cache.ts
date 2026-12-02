@@ -36,11 +36,8 @@ function project(source: CanvasRecord[], now: number, timeZone: string): CanvasR
     a.item.uid.localeCompare(b.item.uid)).slice(0, maxRecords).map(entry => entry.item);
 }
 
-export async function saveCanvasObservation(db: SessionDb, configRevision: number, attemptedAt: number,
-  timeZone: string, snapshot: Snapshot): Promise<boolean> {
-  if (!Number.isSafeInteger(configRevision) || configRevision < 1 ||
-      !Number.isSafeInteger(attemptedAt) || attemptedAt <= 0 || attemptedAt > 253_398_000_000_000) return false;
-  const records = snapshot.ok ? project(snapshot.records, attemptedAt, timeZone) : [];
+export function canvasCachePayload(input: CanvasRecord[], observedAt: number, timeZone: string) {
+  const records = project(input, observedAt, timeZone);
   // Bounded by bytes independently of row count, including JSON escaping and multibyte titles.
   const encoder = new TextEncoder();
   let cost = 2;
@@ -52,7 +49,14 @@ export async function saveCanvasObservation(db: SessionDb, configRevision: numbe
     fitting.push(row);
     cost += bytes;
   }
-  const payload = `[${fitting.join(',')}]`;
+  return `[${fitting.join(',')}]`;
+}
+
+export async function saveCanvasObservation(db: SessionDb, configRevision: number, attemptedAt: number,
+  timeZone: string, snapshot: Snapshot): Promise<boolean> {
+  if (!Number.isSafeInteger(configRevision) || configRevision < 1 ||
+      !Number.isSafeInteger(attemptedAt) || attemptedAt <= 0 || attemptedAt > 253_398_000_000_000) return false;
+  const payload = snapshot.ok ? canvasCachePayload(snapshot.records, attemptedAt, timeZone) : '[]';
   const result = await db.prepare(`
     INSERT INTO canvas_working_cache (
       connection_id, config_revision, attempted_at, succeeded_at, diagnostic, records_json
