@@ -54,6 +54,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [x] Add a device-local SQLite foundation with versioned schema, revision-checked writes, and an FTS5 index. Verify Linux and Windows with synthetic notes.
 - [x] Write and verify a compact, non-overwriting local SQLite backup from the companion storage module.
 - [x] Verify portable local JSON export and atomic restore of notes into an empty archive, preserving IDs, timestamps, revisions and full-text search.
+- [x] Recover an SQLite backup beyond the portable JSON limit into an empty archive, preserving note IDs, revisions and search on Windows and Linux.
 - [ ] Add clear export, backup and restore controls before enabling durable notes, chat transcripts, or flashcard libraries in the app. Keep local browser packaging separate.
 - [ ] Define what leaves the device, with explicit opt-in for owner-selected data needed by an always-on goal. Sync approved records and eligible archives by stable IDs and revisions in bounded batches. Test offline edits, missed reconnection, duplicate delivery, and data removal.
 - [x] Prune old, quiet Canvas run summaries in bounded batches; preserve all Inbox items and their linked runs.
@@ -66,6 +67,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [ ] Make interactive and background AI budgets separate. Default background AI to off, cap calls and output, and only generate a briefing after relevant changes.
 - [ ] Let chat turn a natural-language request into a proposed goal. Show source, permissions, schedule, and allowed actions for review before enabling it.
 - [ ] Add editable memory for subjects, availability, and tutoring preferences. Index approved notes and task titles with full-text search in local SQLite and pass only relevant excerpts to the model.
+- [ ] Verify local search for two-character kana and three-character kanji inside Japanese sentences; measure the cost before promising substring search.
 - [ ] Implement hint-first tutoring and short practice sets. Save generated material for reuse and build review from saved flashcards, a focus timer, and a weekly study planner.
 - [ ] Add an installable web app shell and IndexedDB drafts. Use stable draft IDs so offline capture syncs once. Provide a clear pending-sync state.
 - [ ] **Verify AI fallback.** Revoke a test key or exhaust a test budget. Check that source sync, reminders, offline drafts, and saved study material remain usable.
@@ -106,7 +108,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 
 ## Release packaging and distribution
 
-- [ ] Produce versioned Windows x64 installers, Linux x64 AppImages and Debian packages. Test Windows installation and upgrade, Debian and Ubuntu package installation, AppImage launch, and local database preservation.
+- [ ] Produce versioned Windows x64 installers, Linux x64 AppImages and Debian packages. Test Windows installation and upgrade, Debian and Ubuntu package installation, AppImage launch, local database preservation, and backup recovery into a fresh installed profile.
 - [ ] Produce a self-deployment Worker ZIP with the Worker, compiled static assets, D1 migrations, a sanitized configuration template and reproducible setup instructions. Smoke-test it after extraction using local Wrangler, without cloud provisioning.
 - [ ] Produce an unpackable Chrome extension ZIP with the manifest at the archive root. Test loading it into a fresh Chrome profile. No Chrome Web Store publishing in this workflow.
 - [ ] Add a GitHub Actions release workflow with a deliberate owner-approved version gate. Publish the verified desktop packages, Worker ZIP, extension ZIP, and SHA-256 checksums under **GitHub Releases**, not only as CI artifacts or a tag. Do not publish anything on normal pushes/PRs, and never deploy the Worker from the workflow.

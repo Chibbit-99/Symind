@@ -134,6 +134,8 @@ database file for backup. The internal portable notes export includes only
 notes and their IDs, timestamps, and revisions, at up to 5,000 notes or 16 MiB.
 It restores into an empty local study archive, never merges or overwrites an
 existing library, and rebuilds search. JSON exports are not encrypted. The app
-does not yet expose backup, export or restore controls, and does not replace
-the active archive with a SQLite backup automatically. Use synthetic data
-until those controls ship.
+has an internal `restoreBackupIntoEmptyArchive` method for a Symind SQLite
+backup that exceeds the JSON limit. It reads the backup, copies validated notes
+into an empty archive and rebuilds search without replacing a current library.
+Backup, export and restore are not yet exposed in the desktop UI. Use synthetic
+data until those controls ship.
