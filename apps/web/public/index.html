@@ -30,6 +30,26 @@
         </form>
         <button id="owner-logout" type="button" hidden>Sign out</button>
       </section>
+      <section id="planner" class="owner" aria-labelledby="planner-heading" hidden>
+        <h2 id="planner-heading">Today and upcoming</h2>
+        <p>Manual drafts stay in this browser profile. They are not synced or backed up, and snoozing
+          only hides a draft from the due and upcoming lists. It does not send a reminder.</p>
+        <form id="draft-form" aria-label="Add a manual deadline">
+          <fieldset disabled>
+            <legend>New deadline</legend>
+            <div class="draft-fields">
+              <label>Title <input required name="title" maxlength="160"></label>
+              <label>Subject (optional) <input name="subject" maxlength="60"></label>
+              <label>Due date <input required type="date" name="due" min="1000-01-01" max="9999-12-31"></label>
+            </div>
+            <button type="submit">Add draft</button>
+          </fieldset>
+        </form>
+        <label for="draft-subject-filter">Filter by subject</label>
+        <select id="draft-subject-filter" disabled><option value="">All subjects</option></select>
+        <p id="draft-status" role="status"></p>
+        <div id="draft-groups"></div>
+      </section>
       <section id="calendar-preview" class="owner" aria-labelledby="calendar-heading" hidden>
         <h2 id="calendar-heading">Preview a calendar file</h2>
         <p id="calendar-help">Preview a one-time .ics export on this device. It won’t upload, save,
