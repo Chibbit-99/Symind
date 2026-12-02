@@ -36,7 +36,8 @@ async function waitForCompleted(at, next) {
     }
     await delay(200);
   }
-  throw new Error('Timed out waiting for the local Workflow and next occurrence.');
+  const last = db.prepare('SELECT status, summary FROM run_history WHERE scheduled_at = ?').get(at);
+  throw new Error(`Timed out waiting for the local Workflow and next occurrence: ${JSON.stringify(last)}`);
 }
 
 try {
