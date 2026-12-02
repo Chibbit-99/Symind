@@ -35,7 +35,7 @@
         <a href="#activity">Activity</a>
         <a href="#school-goal">Goals</a>
         <a href="#canvas-connection">Connections</a>
-        <a href="#calendar-preview">Calendar preview</a>
+        <a href="#calendar-preview">Calendar files</a>
       </nav>
       <section id="inbox" class="owner" aria-labelledby="inbox-heading" hidden>
         <div class="section-heading">
@@ -107,13 +107,19 @@
         <button id="goal-pause" type="button" hidden>Pause schedule</button>
       </section>
       <section id="calendar-preview" class="owner" aria-labelledby="calendar-heading" hidden>
-        <h2 id="calendar-heading">Preview a calendar file</h2>
-        <p id="calendar-help">Preview a one-time .ics export on this device. It won’t upload, save,
-          or subscribe to a feed. Recurring events aren’t included yet.</p>
+        <h2 id="calendar-heading">Calendar files</h2>
+        <p id="calendar-help">Preview an .ics export and optionally keep one copy in this browser profile.
+          This does not upload the file, subscribe to a feed, or make a backup. Recurring entries are skipped.</p>
         <label for="calendar-file">Choose a calendar export</label>
         <input id="calendar-file" type="file" accept=".ics,text/calendar" aria-describedby="calendar-help">
         <p id="calendar-status" role="status"></p>
         <ul id="calendar-items"></ul>
+        <button id="calendar-save" type="button" disabled>Save calendar on this browser</button>
+        <h3>Saved calendar</h3>
+        <p id="calendar-saved-meta"></p>
+        <p id="calendar-storage-status" role="status"></p>
+        <ul id="calendar-saved-items"></ul>
+        <button id="calendar-remove" type="button" hidden>Remove saved calendar</button>
       </section>
       <section id="activity" class="owner" aria-labelledby="activity-heading" hidden>
         <div class="section-heading">
