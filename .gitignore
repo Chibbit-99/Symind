@@ -6,3 +6,7 @@ dist/
 !.dev.vars.example
 !.env.example
 *.tsbuildinfo
+
+# Account-specific owner configs, never source-controlled.
+wrangler.rehearsal.local.jsonc
+wrangler.pilot.local.jsonc

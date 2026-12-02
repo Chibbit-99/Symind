@@ -73,3 +73,21 @@ jobs:
             "$base/api/health" | grep -F '"service":"symind"'
           test "$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' "$base/api/owner/session")" = 503
           echo 'Disabled pilot template served locally without owner secrets or a live account.'
+
+      - name: Verify the disabled synthetic rehearsal locally
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          state="$(mktemp -d)"
+          envfile="$(mktemp)"
+          npx --no-install wrangler dev --local --ip 127.0.0.1 --port 8790 \
+            --config wrangler.rehearsal.example.jsonc --persist-to "$state" --env-file "$envfile" \
+            > /tmp/symind-synthetic-rehearsal.log 2>&1 &
+          rehearsal_pid=$!
+          trap 'kill "$rehearsal_pid" 2>/dev/null || true; cat /tmp/symind-synthetic-rehearsal.log; rm -f -- "$envfile"' EXIT
+          base=http://127.0.0.1:8790
+          curl --noproxy '*' --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 \
+            -D /tmp/symind-synthetic-headers "$base/api/health" | grep -F '"service":"symind"'
+          grep -i '^X-Symind-Mode: synthetic-rehearsal' /tmp/symind-synthetic-headers
+          test "$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' "$base/api/owner/session")" = 503
+          echo 'Synthetic rehearsal template started locally without account resources or credentials.'
