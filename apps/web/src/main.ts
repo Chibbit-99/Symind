@@ -16,3 +16,54 @@ async function showServiceState() {
 }
 
 void showServiceState();
+
+async function ownerAccess() {
+  const status = document.getElementById('owner-status');
+  const form = document.querySelector<HTMLFormElement>('#owner-login');
+  const input = document.querySelector<HTMLInputElement>('#owner-token');
+  const logout = document.querySelector<HTMLButtonElement>('#owner-logout');
+  const submit = form?.querySelector('button');
+  if (!status || !form || !input || !logout || !submit) return;
+
+  const show = (signedIn: boolean, message: string) => {
+    status.textContent = message;
+    form.hidden = signedIn;
+    logout.hidden = !signedIn;
+  };
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    const token = input.value.trim();
+    input.value = '';
+    try {
+      const response = await fetch('/api/owner/login', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }),
+      });
+      show(response.ok, response.ok ? 'Signed in as the owner.' :
+        response.status === 401 ? 'That access token is not valid.' : 'Sign-in is unavailable.');
+    } catch { show(false, 'Unable to contact the Worker.'); }
+    finally { submit.disabled = false; }
+  });
+  logout.addEventListener('click', async () => {
+    logout.disabled = true;
+    try {
+      const response = await fetch('/api/owner/logout', { method: 'POST' });
+      if (!response.ok) throw new Error('Sign-out failed');
+      show(false, 'Signed out.');
+    } catch { show(true, 'Unable to sign out. Try again when connected.'); }
+    finally { logout.disabled = false; }
+  });
+
+  try {
+    const response = await fetch('/api/owner/session', { cache: 'no-store' });
+    if (!response.ok) {
+      status.textContent = 'Owner sign-in is not configured or is unavailable.';
+      return;
+    }
+    const state: { authenticated: boolean } = await response.json();
+    show(state.authenticated, state.authenticated ? 'Signed in as the owner.' : 'Sign in with your deployment’s access token.');
+  } catch { status.textContent = 'Unable to contact the Worker.'; }
+}
+
+void ownerAccess();

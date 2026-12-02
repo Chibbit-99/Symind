@@ -20,6 +20,23 @@ for the tests. Fixtures in `test/fixtures` are synthetic.
 
 This checkout does not deploy anything. Its Wrangler configuration uses a
 placeholder local database ID and disables public Worker and preview URLs.
-Private data endpoints, sign-in, and the always-on calendar pilot are not
-available yet. Do not supply real student data or credentials. Provisioning,
+The always-on calendar pilot and student connections are not available yet.
+Do not supply real student data or production credentials. Provisioning,
 remote settings, and deployment will be separate owner-approved steps.
+
+### Try owner sign-in locally
+
+Copy `.dev.vars.example` to `.dev.vars`, then generate your own random
+access token with:
+
+```sh
+node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
+```
+
+Put that value in `OWNER_ACCESS_TOKEN`, keep it in your password manager, and
+restart the local Worker. Do not send it in chat, commit it, or re-use a password.
+Open the local web app and sign in. Sessions expire after 12 hours and can be
+ended immediately with **Sign out**. Rotating the owner token invalidates
+previous sessions. Plain HTTP sign-in is limited to explicitly enabled
+loopback development; use HTTPS for a future remote setup. No student
+connections or schedules are active at this stage.

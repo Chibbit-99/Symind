@@ -18,7 +18,17 @@
         <p class="eyebrow">Private study workspace</p>
         <h1 id="welcome">A calmer way to keep up.</h1>
         <p>Plan schoolwork, check approved sources, and see what changed between study sessions.</p>
-        <p class="note">This is the development foundation. Owner sign-in, connections, and schedules are not enabled yet. Do not enter student data.</p>
+        <p class="note">Connections and schedules are not enabled yet. Use synthetic data while developing.</p>
+      </section>
+      <section class="owner" aria-labelledby="owner-heading">
+        <h2 id="owner-heading">Owner access</h2>
+        <p id="owner-status" role="status">Checking sign-in…</p>
+        <form id="owner-login" hidden>
+          <label for="owner-token">Owner access token</label>
+          <input id="owner-token" type="password" required autocomplete="off" spellcheck="false" maxlength="43">
+          <button type="submit">Sign in</button>
+        </form>
+        <button id="owner-logout" type="button" hidden>Sign out</button>
       </section>
     </main>
   </body>

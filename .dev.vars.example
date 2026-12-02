@@ -1,0 +1,4 @@
+# Local development only. Set OWNER_ACCESS_TOKEN to a random 32-byte token
+# encoded as base64url (43 characters). Do not use a password or shared value.
+OWNER_ACCESS_TOKEN=""
+ALLOW_LOCAL_HTTP="1"

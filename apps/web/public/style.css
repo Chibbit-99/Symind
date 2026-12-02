@@ -10,3 +10,8 @@ h1{font-size:clamp(2.5rem,8vw,5.5rem);line-height:.99;letter-spacing:-.065em;max
 p{max-width:47ch;line-height:1.65}
 .note{font-size:.95rem;margin-top:2rem;border-inline-start:.24rem solid var(--sage);padding-inline-start:1rem}
 @media(prefers-color-scheme:dark){:root{--sage:#70c59f}}
+.owner{padding-block:1.25rem 3rem;border-top:1px solid var(--line)}
+.owner label{display:block;margin-bottom:.5rem;font-weight:650}
+.owner input,.owner button{font:inherit;padding:.55rem .7rem;border:1px solid var(--line);border-radius:.45rem}
+.owner input{max-width:100%;box-sizing:border-box}
+.owner button{cursor:pointer;margin-block:.4rem}
