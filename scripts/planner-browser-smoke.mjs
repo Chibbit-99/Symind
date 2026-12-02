@@ -129,14 +129,14 @@ try {
   const feedInput = page.getByLabel('Private Canvas calendar feed URL');
   await feedInput.fill(syntheticFeed);
   await page.getByRole('button', { name: 'Save private feed' }).click();
-  await page.getByText('Private feed saved. Sync is not enabled yet.').waitFor();
+  await page.getByText('Private feed saved. Manage automatic checks in Goals.').waitFor();
   assert.equal(await feedInput.inputValue(), '');
   await page.getByText('Waiting for the first Canvas sync.').waitFor();
   const metadata = await context.request.get(origin + canvasApi);
   assert.equal(metadata.headers()['cache-control'], 'no-store');
   assert.deepEqual(await metadata.json(), { available: true, saved: true, ready: true });
   await page.reload();
-  await page.getByText('Private feed saved. Sync is not enabled yet.').waitFor();
+  await page.getByText('Private feed saved. Manage automatic checks in Goals.').waitFor();
   const create = { action: 'save', localTime: '07:45', timeZone: 'America/New_York' };
   assert.equal((await context.request.post(origin + goalApi, {
     headers: { Origin: 'https://other.example.test' }, data: create,

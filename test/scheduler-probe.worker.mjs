@@ -1,7 +1,7 @@
 import { ownerRoute } from '../apps/worker/src/auth.ts';
 import { WorkflowEntrypoint } from 'cloudflare:workers';
-import { runCanvasOccurrence } from '../apps/worker/src/canvas-run.ts';
-import { dispatchDueDeadline } from '../apps/worker/src/scheduled-dispatch.ts';
+import { canvasStep, runCanvasStep, scheduleCanvas } from '../apps/worker/src/calendar-scheduler.ts';
+import pilot from '../apps/worker/src/pilot-worker.mjs';
 import baseline from './fixtures/canvas-baseline.ics';
 import moved from './fixtures/canvas-moved.ics';
 
@@ -14,8 +14,7 @@ export class SchedulerProbe extends WorkflowEntrypoint {
   async run(event, step) {
     // Isolated local fixture: use the real parser and transaction with an injected
     // clock and connector transport. Never use network or reuse this test configuration remotely.
-    await step.do('check synthetic Canvas deadlines', async () => {
-      const { DB } = this.env;
+    return step.do('check synthetic Canvas deadlines', canvasStep, async () => {
       const { id } = event.payload;
       const planned = Number(id.split('-').at(-1));
       let sample = (planned === friday ? baseline : moved)
@@ -30,14 +29,13 @@ export class SchedulerProbe extends WorkflowEntrypoint {
           `BEGIN:VEVENT\r\nUID:extra-${i}\r\nDTSTART;VALUE=DATE:20270317\r\nEND:VEVENT`);
         sample = sample.replace('END:VCALENDAR', [...extras, 'END:VCALENDAR'].join('\r\n'));
       }
-      const state = await runCanvasOccurrence(DB, this.env, id, {
+      const state = await runCanvasStep(this.env, { id }, {
         clock: () => planned + 50,
         transport: async destination => {
           if (destination !== url) throw new Error('Unexpected fixture destination');
           return new Response(sample, { headers: { 'Content-Type': 'text/calendar' } });
         },
       });
-      if (state === 'busy' || (state === 'failed' && planned !== oversizedAt)) throw new Error('Synthetic Canvas step did not complete.');
       return state;
     });
   }
@@ -45,11 +43,11 @@ export class SchedulerProbe extends WorkflowEntrypoint {
 
 export default {
   scheduled(event, env, ctx) {
-    ctx.waitUntil(dispatchDueDeadline(env.DB, env.DEADLINE_PROBE, event.scheduledTime, event.scheduledTime + 10)
-      .then(state => { if (state === 'retry') throw new Error('Local workflow dispatch did not resolve.'); }));
+    ctx.waitUntil(scheduleCanvas(event, env, event.scheduledTime + 10));
   },
   fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === '/api/health') return pilot.fetch(request, env);
     if (!url.pathname.startsWith('/api/owner/')) return new Response(null, { status: 404 });
     // Isolated recorded schedule, no time override in the real Worker.
     const now = Number(request.headers.get('X-Symind-Fixture-Time'));

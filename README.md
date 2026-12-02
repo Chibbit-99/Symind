@@ -86,3 +86,15 @@ disconnect it. **Disconnect Canvas** clears the saved credential. If the
 encryption key or allowed origin changes, re-enter the link for the new
 configuration or disconnect it. Keep the private link and the key out of
 source code, logs, and shared screenshots.
+
+## Scheduler pilot wiring
+
+The default development config does not bind a Workflow or install a Cron
+trigger. `wrangler.pilot.example.jsonc` is a disabled template with a placeholder
+D1 ID, no Cron triggers, no credentials, and public/preview Worker URLs off.
+A binding alone cannot run calendar sync: server-side dispatch and the workflow
+both require `CANVAS_SCHEDULE_ENABLED=1`, and Cron accepts only `*/15 * * * *`.
+The signed-in owner must also arm a weekday goal for an approved calendar.
+The owner-run synthetic deployment procedure and quota verification are
+separate checklist items, not enabled by this example. Do not use the local
+fixture configuration on a Cloudflare account.

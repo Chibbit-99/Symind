@@ -18,7 +18,7 @@ export function wireCanvasConnection() {
     if (cycle !== attempt) return;
     form.hidden = !state.available;
     remove.hidden = !state.saved;
-    status.textContent = message ?? (state.ready ? 'Private feed saved. Sync is not enabled yet.' :
+    status.textContent = message ?? (state.ready ? 'Private feed saved. Manage automatic checks in Goals.' :
       state.saved ? 'The saved feed must be re-entered or disconnected after a configuration change.' :
       state.available ? 'No private feed is saved.' : 'Canvas is not configured for this deployment.');
   };
@@ -37,7 +37,7 @@ export function wireCanvasConnection() {
         'Canvas settings could not be updated. Sign in again if your session expired.');
       document.dispatchEvent(new Event('symind-canvas-settings'));
       await refresh(attempt, value.action === 'save' ?
-        'Private feed saved. Sync is not enabled yet.' : 'Canvas disconnected. Synced deadlines were cleared from Today. Previous Inbox notices are kept.');
+        'Private feed saved. Manage automatic checks in Goals.' : 'Canvas disconnected. Synced deadlines were cleared from Today. Previous Inbox notices are kept.');
     } catch (error) {
       if (cycle === attempt) status.textContent = error instanceof Error ? error.message : 'Canvas settings unavailable.';
     } finally {

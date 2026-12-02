@@ -1,10 +1,11 @@
+import type { SchedulerBinding } from './scheduler-gate.ts';
 import type { OwnerEnv, SessionDb } from './auth.ts';
 
 const utf8 = new TextEncoder();
 export const CANVAS_CONNECTION_ID = 'canvas-pilot';
 const context = utf8.encode('symind:canvas-pilot:feed:v1');
 
-export interface CanvasEnv extends OwnerEnv {
+export interface CanvasEnv extends OwnerEnv, SchedulerBinding {
   CANVAS_ORIGIN?: string;
   CONNECTOR_ENCRYPTION_KEY?: string;
 }
