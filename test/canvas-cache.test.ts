@@ -41,17 +41,17 @@ test('keeps the last good normalized records when a refresh fails, marks them st
   const { db, sql } = fixture();
   try {
     await setCanvasConfig(db, env, { action: 'save', url: link });
-    assert.equal(await readCanvasWorkingSet(db, time), null);
-    assert.equal(await saveCanvasObservation(db, 1, time, { ok: true, records: [item('first')] }), true);
-    assert.equal((await readCanvasWorkingSet(db, time))?.stale, false);
-    await saveCanvasObservation(db, 1, time + 1, { ok: false, reason: 'rate_limited' });
-    assert.deepEqual(await readCanvasWorkingSet(db, time + 1), {
+    assert.equal(await readCanvasWorkingSet(db, time, 'UTC'), null);
+    assert.equal(await saveCanvasObservation(db, 1, time, 'UTC', { ok: true, records: [item('first')] }), true);
+    assert.equal((await readCanvasWorkingSet(db, time, 'UTC'))?.stale, false);
+    await saveCanvasObservation(db, 1, time + 1, 'UTC', { ok: false, reason: 'rate_limited' });
+    assert.deepEqual(await readCanvasWorkingSet(db, time + 1, 'UTC'), {
       attemptedAt: time + 1, lastSuccess: time, diagnostic: 'rate_limited', stale: true, records: [item('first')],
     });
-    assert.equal(await saveCanvasObservation(db, 1, time + 2, { ok: true, records: [item('second')] }), true);
-    assert.equal((await readCanvasWorkingSet(db, time + 2))?.stale, false);
-    assert.equal((await readCanvasWorkingSet(db, time + 2))?.records[0]?.uid, 'second');
-    assert.equal((await readCanvasWorkingSet(db, time + 36 * 3_600_000 + 2))?.stale, true);
+    assert.equal(await saveCanvasObservation(db, 1, time + 2, 'UTC', { ok: true, records: [item('second')] }), true);
+    assert.equal((await readCanvasWorkingSet(db, time + 2, 'UTC'))?.stale, false);
+    assert.equal((await readCanvasWorkingSet(db, time + 2, 'UTC'))?.records[0]?.uid, 'second');
+    assert.equal((await readCanvasWorkingSet(db, time + 36 * 3_600_000 + 2, 'UTC'))?.stale, true);
   } finally { sql.close(); }
 });
 
@@ -59,19 +59,19 @@ test('rejects old and duplicate attempts, purges data on revision changes and re
   const { db, sql } = fixture();
   try {
     await setCanvasConfig(db, env, { action: 'save', url: link });
-    assert.equal(await saveCanvasObservation(db, 1, time, { ok: false, reason: 'invalid_calendar' }), true);
-    assert.equal((await readCanvasWorkingSet(db, time))?.lastSuccess, null);
-    assert.equal(await saveCanvasObservation(db, 1, time, { ok: true, records: [item('duplicate')] }), false);
-    assert.equal(await saveCanvasObservation(db, 1, time - 1, { ok: true, records: [item('late')] }), false);
+    assert.equal(await saveCanvasObservation(db, 1, time, 'UTC', { ok: false, reason: 'invalid_calendar' }), true);
+    assert.equal((await readCanvasWorkingSet(db, time, 'UTC'))?.lastSuccess, null);
+    assert.equal(await saveCanvasObservation(db, 1, time, 'UTC', { ok: true, records: [item('duplicate')] }), false);
+    assert.equal(await saveCanvasObservation(db, 1, time - 1, 'UTC', { ok: true, records: [item('late')] }), false);
     await setCanvasConfig(db, env, { action: 'save', url: link });
-    assert.equal(await readCanvasWorkingSet(db, time), null);
+    assert.equal(await readCanvasWorkingSet(db, time, 'UTC'), null);
     assert.equal(sql.prepare('SELECT count(*) AS n FROM canvas_working_cache').get()?.n, 0);
-    assert.equal(await saveCanvasObservation(db, 1, time + 5, { ok: true, records: [item('superseded')] }), false);
-    assert.equal(await saveCanvasObservation(db, 2, time + 4, { ok: true, records: [item('current')] }), true);
+    assert.equal(await saveCanvasObservation(db, 1, time + 5, 'UTC', { ok: true, records: [item('superseded')] }), false);
+    assert.equal(await saveCanvasObservation(db, 2, time + 4, 'UTC', { ok: true, records: [item('current')] }), true);
     await setCanvasConfig(db, env, { action: 'remove' });
-    assert.equal(await readCanvasWorkingSet(db, time + 5), null);
+    assert.equal(await readCanvasWorkingSet(db, time + 5, 'UTC'), null);
     assert.equal(sql.prepare('SELECT count(*) AS n FROM canvas_working_cache').get()?.n, 0);
-    assert.equal(await saveCanvasObservation(db, 3, time + 6, { ok: true, records: [item('disconnected')] }), false);
+    assert.equal(await saveCanvasObservation(db, 3, time + 6, 'UTC', { ok: true, records: [item('disconnected')] }), false);
   } finally { sql.close(); }
 });
 
@@ -81,13 +81,35 @@ test('caps the near-term projection and gives deadlines priority without keeping
     await setCanvasConfig(db, env, { action: 'save', url: link });
     const events = Array.from({ length: 100 }, (_, i) => item(`meeting-${i}`, '2027-01-28', 'event'));
     const subset = [item('too-old', '2026-10-03'), item('too-far', '2027-12-31'), ...events, item('priority')];
-    assert.equal(await saveCanvasObservation(db, 1, time, { ok: true, records: subset }), true);
-    const view = await readCanvasWorkingSet(db, time);
+    assert.equal(await saveCanvasObservation(db, 1, time, 'UTC', { ok: true, records: subset }), true);
+    const view = await readCanvasWorkingSet(db, time, 'UTC');
     assert.equal(view?.records.length, 64);
     assert.equal(view?.records[0]?.uid, 'priority');
     assert.equal(view?.records.some(x => x.uid === 'too-old' || x.uid === 'too-far'), false);
     const row = sql.prepare('SELECT records_json FROM canvas_working_cache').get();
     assert.equal(String(row?.records_json).includes('synthetic-config'), false);
-    assert.equal((await readCanvasWorkingSet(db, time + 45 * 86_400_000))?.records.length, 0);
+    assert.equal((await readCanvasWorkingSet(db, time + 45 * 86_400_000, 'UTC'))?.records.length, 0);
+  } finally { sql.close(); }
+});
+
+test('prioritizes Sydney civil-day deadlines at the UTC day boundary and compares timed deadlines to now', async () => {
+  const { db, sql } = fixture();
+  try {
+    const observed = Date.parse('2026-12-01T21:00:00Z');
+    const zone = 'Australia/Sydney';
+    await setCanvasConfig(db, env, { action: 'save', url: link });
+    const yesterday = Array.from({ length: 64 }, (_, i) => item(`yesterday-${i}`, '2026-12-01'));
+    const earlierToday: CanvasRecord = { ...item('earlier-today'), when: {
+      kind: 'instant', timeZone: 'UTC', value: '2026-12-01T20:00:00.000Z',
+    } };
+    const upcoming = item('future', '2026-12-03');
+    const today = item('all-day-today', '2026-12-02');
+    assert.equal(await saveCanvasObservation(db, 1, observed, zone, {
+      ok: true, records: [...yesterday, earlierToday, upcoming, today],
+    }), true);
+    const stored = await readCanvasWorkingSet(db, observed, zone);
+    assert.equal(stored?.records.length, 64);
+    assert.deepEqual(stored?.records.slice(0, 3).map(record => record.uid),
+      ['all-day-today', 'future', 'earlier-today']);
   } finally { sql.close(); }
 });
