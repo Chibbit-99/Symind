@@ -1,0 +1,210 @@
+/** Bounded iCalendar subset for one-time import. This module never fetches or stores data. */
+export const MAX_CALENDAR_BYTES = 256 * 1024;
+export const MAX_CALENDAR_ITEMS = 250;
+const MAX_LINE = 8192;
+const MAX_LINES = 16000;
+
+export type CalendarTime =
+  | { kind: 'date'; value: string }
+  | { kind: 'floating'; value: string }
+  | { kind: 'instant'; value: string; timeZone: string };
+export type CalendarItem = {
+  uid: string;
+  kind: 'event' | 'deadline';
+  title: string;
+  when: CalendarTime;
+  sourceUrl: string | null;
+  sequence: number;
+};
+type Property = { value: string; parameters: Map<string, string> };
+export type CalendarPreview = { items: CalendarItem[]; skipped: number };
+
+function unfold(bytes: Uint8Array): string[] {
+  if (bytes.length > MAX_CALENDAR_BYTES) throw new Error('Choose a calendar file of 256 KiB or less.');
+  // Unfold bytes before UTF-8 decoding: even a multibyte character may straddle a fold.
+  const joined = new Uint8Array(bytes.length);
+  let written = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    const lineBreak = bytes[i] === 13 && bytes[i + 1] === 10 ? 2 : bytes[i] === 10 ? 1 : 0;
+    const following = bytes[i + lineBreak];
+    if (lineBreak && (following === 32 || following === 9)) i += lineBreak;
+    else joined[written++] = bytes[i] ?? 0;
+  }
+  let source: string;
+  try { source = new TextDecoder('utf-8', { fatal: true }).decode(joined.subarray(0, written)); }
+  catch { throw new Error('Calendar files must be UTF-8.'); }
+  const lines = source.split(/\r?\n/);
+  if (lines.length > MAX_LINES || lines.some(line => line.length > MAX_LINE)) {
+    throw new Error('This calendar file has too many lines or a line is too long.');
+  }
+  return lines;
+}
+
+function property(line: string): [string, Property] {
+  const tokens: string[] = [];
+  let last = 0;
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') quoted = !quoted;
+    if (quoted) continue;
+    if (ch !== ';' && ch !== ':') continue;
+    tokens.push(line.slice(last, i));
+    last = i + 1;
+    if (ch === ':') {
+      const name = tokens.shift()?.toUpperCase();
+      if (!name || !/^[A-Z0-9-]+$/.test(name)) break;
+      const parameters = new Map<string, string>();
+      for (const parameter of tokens) {
+        const match = /^([a-z0-9-]+)=(?:"([^"]*)"|([^"]+))$/i.exec(parameter);
+        if (!match?.[1]) {
+          if (/^(TZID|VALUE)=/i.test(parameter)) throw new Error('A calendar date has an invalid parameter.');
+          continue;
+        }
+        const key = match[1].toUpperCase();
+        if (parameters.has(key)) throw new Error('A calendar property repeats a parameter.');
+        parameters.set(key, match[2] ?? match[3] ?? '');
+      }
+      return [name, { value: line.slice(last), parameters }];
+    }
+  }
+  throw new Error('The calendar contains an invalid content line.');
+}
+
+function utcFields(value: string): number | null {
+  const time = /^([0-9]{4})([0-9]{2})([0-9]{2})(?:T([0-9]{2})([0-9]{2})([0-9]{2}))?$/.exec(value);
+  if (!time || Number(time[1]) < 1000) return null;
+  const date = new Date(Date.UTC(Number(time[1]), Number(time[2]) - 1, Number(time[3]),
+    Number(time[4] ?? 0), Number(time[5] ?? 0), Number(time[6] ?? 0)));
+  const canonical = date.toISOString().slice(0, time[4] ? 19 : 10).replace(/[-:]/g, '');
+  return canonical === value ? date.getTime() : null;
+}
+
+function moments() {
+  const formatters = new Map<string, Intl.DateTimeFormat | null>();
+  return (field: Property): CalendarTime | null => {
+    const zone = field.parameters.get('TZID');
+    if (zone === '' || zone?.includes(',')) return null;
+    const type = field.parameters.get('VALUE')?.toUpperCase();
+    const utc = field.value.endsWith('Z');
+    const raw = utc ? field.value.slice(0, -1) : field.value;
+    const wall = utcFields(raw);
+    if (wall === null) return null;
+    const iso = new Date(wall).toISOString();
+    if (raw.length === 8) {
+      return type === 'DATE' && !zone && !utc ? { kind: 'date', value: iso.slice(0, 10) } : null;
+    }
+    if (type && type !== 'DATE-TIME') return null;
+    if (utc) return zone ? null : { kind: 'instant', value: iso, timeZone: 'UTC' };
+    if (!zone) return { kind: 'floating', value: iso.slice(0, 19) };
+    if (!formatters.has(zone)) {
+      if (formatters.size >= 16 || !/^[A-Za-z][A-Za-z0-9_+/-]{0,63}$/.test(zone)) return null;
+      try {
+        formatters.set(zone, new Intl.DateTimeFormat('en-GB', {
+          timeZone: zone, hourCycle: 'h23', year: 'numeric', month: '2-digit',
+          day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+        }));
+      } catch { formatters.set(zone, null); }
+    }
+    const formatter = formatters.get(zone);
+    if (!formatter) return null;
+    const local = (timestamp: number) => {
+      const pieces = new Map(formatter.formatToParts(timestamp).map(part => [part.type, part.value]));
+      return utcFields(`${pieces.get('year')}${pieces.get('month')}${pieces.get('day')}T${pieces.get('hour')}${pieces.get('minute')}${pieces.get('second')}`);
+    };
+    const day = 86_400_000;
+    const candidates: number[] = [];
+    for (const probe of [wall - day, wall, wall + day]) {
+      const projected = local(probe);
+      if (projected === null) continue;
+      const candidate = wall - (projected - probe);
+      if (local(candidate) === wall) candidates.push(candidate);
+    }
+    // Earlier occurrence wins for an ambiguous overlap. Skip gaps instead of silently moving a deadline.
+    return candidates.length ? {
+      kind: 'instant', value: new Date(Math.min(...candidates)).toISOString(), timeZone: zone,
+    } : null;
+  };
+}
+
+function sourceLink(value: string | undefined): string | null {
+  if (!value || value.length > 2048 || !/^https:\/\//i.test(value) || /[\s\\]/.test(value)) return null;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' && !parsed.username && !parsed.password ? parsed.href : null;
+  } catch { return null; }
+}
+
+const fields = new Set(['UID', 'SEQUENCE', 'SUMMARY', 'URL', 'DTSTART', 'DUE', 'STATUS',
+  'RRULE', 'RDATE', 'EXDATE', 'EXRULE', 'RECURRENCE-ID']);
+const recurrenceFields = ['RRULE', 'RDATE', 'EXDATE', 'EXRULE', 'RECURRENCE-ID'];
+
+export function previewCalendar(bytes: Uint8Array): CalendarPreview {
+  const stack: string[] = [];
+  const byId = new Map<string, {
+    sequence: number; item: CalendarItem | null; signature: string; ambiguous?: boolean;
+  }>();
+  const parseMoment = moments();
+  let current: { fields: Map<string, Property>; duplicate: boolean } | null = null;
+  let rootSeen = false;
+  let examined = 0;
+  let skipped = 0;
+  for (const line of unfold(bytes)) {
+    if (!line) continue;
+    const [key, field] = property(line);
+    const component = field.value.toUpperCase();
+    if (key === 'BEGIN') {
+      if (!/^[A-Z0-9-]+$/.test(component) || stack.length >= 8 ||
+        ((!stack.length || component === 'VCALENDAR') &&
+        (rootSeen || component !== 'VCALENDAR'))) throw new Error('Choose a single iCalendar export.');
+      if (!stack.length) rootSeen = true;
+      stack.push(component);
+      if (stack.length === 2 && (component === 'VEVENT' || component === 'VTODO')) {
+        if (++examined > MAX_CALENDAR_ITEMS) throw new Error('Choose a calendar with at most 250 events or tasks.');
+        current = { fields: new Map(), duplicate: false };
+      }
+    } else if (key === 'END') {
+      if (stack.pop() !== component) throw new Error('The calendar has an incomplete component.');
+      if (stack.length !== 1 || !current) continue;
+      const entry = current;
+      current = null;
+      const get = (name: string) => entry.fields.get(name)?.value;
+      const uid = get('UID');
+      const sequenceText = get('SEQUENCE') ?? '0';
+      const sequence = Number(sequenceText);
+      if (entry.duplicate || !uid || uid.length > 512 || /[\s\p{Cc}]/u.test(uid) ||
+        !/^\d{1,10}$/.test(sequenceText) || sequence > 2147483647 ||
+        recurrenceFields.some(name => entry.fields.has(name))) {
+        skipped++;
+        continue;
+      }
+      const kind = component === 'VTODO' ? 'deadline' : 'event';
+      const date = entry.fields.get(kind === 'event' ? 'DTSTART' : 'DUE');
+      const status = get('STATUS')?.toUpperCase();
+      const inactive = status === 'CANCELLED' || status === 'COMPLETED';
+      const when = date && parseMoment(date);
+      const title = get('SUMMARY')?.replace(/\\([nN,;\\])/g, (_, ch: string) =>
+        ch === 'n' || ch === 'N' ? ' ' : ch).replace(/\s+/g, ' ').trim().slice(0, 240);
+      const item: CalendarItem | null = !inactive && when ? {
+        uid, kind, when, title: title || 'Untitled', sourceUrl: sourceLink(get('URL')), sequence,
+      } : null;
+      const signature = inactive ? 'inactive' : JSON.stringify(item);
+      const id = `${kind}:${uid}`;
+      const previous = byId.get(id);
+      if (!previous || previous.sequence < sequence) byId.set(id, { sequence, item, signature });
+      else if (previous.sequence === sequence && previous.signature !== signature) previous.ambiguous = true;
+    } else if (!stack.length) {
+      throw new Error('Choose a single iCalendar export.');
+    } else if (stack.length === 2 && current && fields.has(key)) {
+      if (current.fields.has(key) && !recurrenceFields.includes(key)) current.duplicate = true;
+      current.fields.set(key, field);
+    }
+  }
+  if (!rootSeen || stack.length) throw new Error('The calendar file is incomplete or not an iCalendar export.');
+  const items: CalendarItem[] = [];
+  for (const row of byId.values()) {
+    if (row.item && !row.ambiguous) items.push(row.item);
+    else skipped++;
+  }
+  return { items, skipped };
+}

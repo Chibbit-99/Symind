@@ -30,6 +30,15 @@
         </form>
         <button id="owner-logout" type="button" hidden>Sign out</button>
       </section>
+      <section id="calendar-preview" class="owner" aria-labelledby="calendar-heading" hidden>
+        <h2 id="calendar-heading">Preview a calendar file</h2>
+        <p id="calendar-help">Preview a one-time .ics export on this device. It won’t upload, save,
+          or subscribe to a feed. Recurring events aren’t included yet.</p>
+        <label for="calendar-file">Choose a calendar export</label>
+        <input id="calendar-file" type="file" accept=".ics,text/calendar" aria-describedby="calendar-help">
+        <p id="calendar-status" role="status"></p>
+        <ul id="calendar-items"></ul>
+      </section>
     </main>
   </body>
 </html>
