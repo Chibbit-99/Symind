@@ -1,0 +1,31 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Symind//Synthetic Canvas-shaped test feed//EN
+METHOD:PUBLISH
+BEGIN:VEVENT
+UID:event-assignment-41
+SEQUENCE:0
+DTSTAMP;TZID=UTC:20270129T010000
+DTSTART;TZID=UTC:20270129T160000
+DTEND;TZID=UTC:20270129T160000
+SUMMARY:Chemistry lab notes
+URL:https://school.example.test/calendar?include_contexts=course_5&month=01&year=2027#assignment_41
+END:VEVENT
+BEGIN:VEVENT
+UID:event-calendar-event-42
+SEQUENCE:0
+DTSTAMP:20270125T010000Z
+DTSTART:20270129T040000Z
+DTEND:20270129T043000Z
+SUMMARY:Chemistry meeting
+URL:https://school.example.test/calendar?include_contexts=course_5&month=01&year=2027#calendar_event_42
+END:VEVENT
+BEGIN:VEVENT
+UID:event-assignment-43
+SEQUENCE:0
+DTSTAMP:20270125T010000Z
+DTSTART;VALUE=DATE:20270208
+SUMMARY:Bring assignment notes
+URL:https://school.example.test/calendar?include_contexts=course_5&month=02&year=2027#assignment_43
+END:VEVENT
+END:VCALENDAR
