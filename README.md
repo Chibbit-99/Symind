@@ -98,3 +98,14 @@ The signed-in owner must also arm a weekday goal for an approved calendar.
 The owner-run synthetic deployment procedure and quota verification are
 separate checklist items, not enabled by this example. Do not use the local
 fixture configuration on a Cloudflare account.
+
+## Canvas notices
+
+The first successful sync establishes a baseline; it does not flood the Inbox.
+The scheduled check can flag moved deadlines, a due date passing (not an
+indication of whether it was submitted), and near-term deadlines newly seen
+in the approved feed. The latter uses up to 192 recently observed assignment
+IDs, including IDs outside Today, so an assignment merely entering Today is
+not called new. A return after an ID falls out of that bounded history may be
+reported as newly seen. Failed checks never replace that history, and
+disconnecting the feed clears it without deleting existing Inbox notices.

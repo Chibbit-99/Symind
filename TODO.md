@@ -42,7 +42,8 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [x] Commit a synthetic baseline and one source-linked moved-deadline notice through the local Worker, Workflow, and D1. An unchanged or replayed run stays quiet.
 - [x] Show private recent deadline notices in the Inbox, with source links, pagination, and read/unread state. Adopt UI Lab colors and cards in the signed-in web shell.
 - [x] Notify once when a known Canvas due date passes between successful checks, with the source link and no inference about submission. Prefer a move over a passed-date notice for one assignment.
-- [ ] Distinguish genuinely new Canvas deadlines from records entering the near-term window; flag overlapping study blocks. Keep quiet runs in history.
+- [x] Flag newly observed near-term Canvas deadlines without treating known assignments entering the window as new. Keep only a bounded set of recent assignment IDs.
+- [ ] Flag overlapping study blocks. Keep quiet runs in history.
 - [ ] Add bounded retries and catch-up after missed ticks. Test duplicate invocations, edits to a goal while running, all-day deadlines, and daylight-saving transitions.
 - [ ] **Verify the first milestone.** With the computer off, change a test deadline in the feed. Confirm the next cloud sync updates Today and publishes one item with the source link.
 

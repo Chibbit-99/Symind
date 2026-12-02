@@ -127,13 +127,24 @@ try {
   await trigger(thursday);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM inbox_items').get().n, 2);
   console.log('Local Canvas deadline crossing: one date-passed notice after a failed check; replay stayed quiet.');
-  await signInAt(thursday + 100);
-  const removed = await ownerRequest('/api/owner/connections/canvas', thursday + 200, cookie, { action: 'remove' });
+  const nextMonday = Date.parse('2027-03-22T11:45:00Z');
+  await trigger(fridayAfter);
+  await waitForCompleted(fridayAfter, nextMonday);
+  const added = db.prepare("SELECT title, source_url FROM inbox_items WHERE change_id LIKE 'added:%'").all();
+  assert.deepEqual(added.map(row => ({ ...row })), [{ title: 'New Canvas deadline: New synthetic project',
+    source_url: 'https://symind-fixture.instructure.com/calendar#assignment_45' }]);
+  await trigger(fridayAfter);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM inbox_items').get().n, 3);
+  console.log('Local Canvas new deadline: a known far-out assignment stayed quiet when it entered Today.');
+  await signInAt(fridayAfter + 100);
+  const activeToday = await today(fridayAfter + 100);
+  assert.equal(activeToday.deadlines.some(r => r.title === 'Known beyond the window'), true);
+  const removed = await ownerRequest('/api/owner/connections/canvas', fridayAfter + 200, cookie, { action: 'remove' });
   assert.equal(removed.status, 200);
-  const disconnected = await today(thursday + 201);
+  const disconnected = await today(fridayAfter + 201);
   assert.equal(disconnected.state, 'disconnected');
   assert.deepEqual(disconnected.deadlines, []);
-  const inbox = await ownerRequest('/api/owner/inbox', thursday + 201, cookie);
+  const inbox = await ownerRequest('/api/owner/inbox', fridayAfter + 201, cookie);
   assert.equal(inbox.status, 200);
   assert.equal((await inbox.json()).entries.some(entry => entry.title === notices[0].title), true);
   console.log('Local scheduled Canvas: baseline, one linked inbox update, replay, and next weekday across DST passed.');
