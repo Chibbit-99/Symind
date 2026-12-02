@@ -32,6 +32,7 @@
       <nav id="desk-nav" aria-label="Study desk" hidden>
         <a href="#planner">Today</a>
         <a href="#inbox">Inbox</a>
+        <a href="#activity">Activity</a>
         <a href="#school-goal">Goals</a>
         <a href="#canvas-connection">Connections</a>
         <a href="#calendar-preview">Calendar preview</a>
@@ -113,6 +114,15 @@
         <input id="calendar-file" type="file" accept=".ics,text/calendar" aria-describedby="calendar-help">
         <p id="calendar-status" role="status"></p>
         <ul id="calendar-items"></ul>
+      </section>
+      <section id="activity" class="owner" aria-labelledby="activity-heading" hidden>
+        <div class="section-heading">
+          <h2 id="activity-heading">Activity</h2>
+          <button id="activity-refresh" type="button">Refresh activity</button>
+        </div>
+        <p>Up to 20 recent scheduled Canvas checks, shown in this device’s time zone. See Inbox for deadline details.</p>
+        <p id="activity-status" role="status"></p>
+        <ul id="activity-items"></ul>
       </section>
     </main>
   </body>

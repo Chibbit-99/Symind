@@ -11,7 +11,9 @@ const origin = 'https://symind.example.test';
 
 function fixture() {
   const raw = new DatabaseSync(':memory:');
-  for (const name of ['0001_foundation.sql', '0002_owner_sessions.sql']) {
+  for (const name of ['0001_foundation.sql', '0002_owner_sessions.sql',
+    '0003_canvas_config_revision.sql', '0004_canvas_working_cache.sql', '0005_pause_goal_on_feed_change.sql',
+    '0006_run_source_revision.sql', '0007_canvas_run_claim.sql']) {
     raw.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), 'utf8'));
   }
   raw.exec("INSERT INTO owner_settings(singleton, time_zone) VALUES (1, 'Australia/Sydney')");
@@ -146,4 +148,54 @@ test('inbox is private, bounded, safely linked and keeps read state across repea
   assert.deepEqual(await (await post(id, true, origin)).json(), marked);
   assert.equal((await (await read()).json()).entries[0].readAt, marked.readAt);
   assert.deepEqual(await (await post(id, false, origin)).json(), { id, readAt: null });
+});
+
+test('calendar activity is private, indexed by goal, bounded, and redacts raw run details', async t => {
+  const { raw, env } = fixture();
+  t.after(() => raw.close());
+  raw.exec(`
+    INSERT INTO connections (id, kind, label, config_revision) VALUES ('canvas', 'ical', 'Not exposed', 2);
+    INSERT INTO goals (id, source_id, title, schedule_json, time_zone, status, revision, next_run_at)
+      VALUES ('canvas-school-day', 'canvas', 'Not exposed', '{}', 'UTC', 'active', 3, 25),
+        ('another-goal', NULL, 'Unrelated goal', '{}', 'UTC', 'paused', 1, NULL);
+    INSERT INTO run_history (id, goal_id, goal_revision, scheduled_at, status, created_at)
+      VALUES ('other', 'another-goal', 1, 26, 'completed', 26);
+  `);
+  const insert = raw.prepare(`
+    INSERT INTO run_history (id, goal_id, goal_revision, scheduled_at, status, created_at, finished_at, summary, source_revision, claim_token)
+      VALUES (?, 'canvas-school-day', 3, ?, ?, 1, ?, ?, ?, 'synthetic-private-claim')
+  `);
+  for (let n = 1; n <= 20; n++) insert.run(`quiet-${n}`, n, 'completed', n + 1, 'no_change', 2);
+  insert.run('notice', 21, 'completed', 22, 'deadline_updates', 2);
+  insert.run('failed', 22, 'failed', 23, 'synthetic-private-diagnostic', 2);
+  insert.run('capacity', 23, 'failed', 24, 'too_large', 2);
+  insert.run('orphan', 24, 'running', null, null, 1);
+  insert.run('current', 25, 'pending', null, null, 2);
+  const send = (path: string, init?: RequestInit) => worker.fetch(new Request(origin + path, init), env);
+  const path = '/api/owner/activity';
+  assert.equal((await send(path)).status, 401);
+  const login = await send('/api/owner/login', { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: env.OWNER_ACCESS_TOKEN }) });
+  assert.equal(login.status, 200);
+  const Cookie = login.headers.get('Set-Cookie')?.split(';')[0] ?? '';
+  const headers = { Cookie, Origin: origin };
+  const write = await send(path, { method: 'POST', headers });
+  assert.equal(write.status, 405);
+  assert.equal(write.headers.get('Allow'), 'GET');
+  const response = await send(`${path}?limit=1000`, { headers });
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  const { entries } = await response.json();
+  assert.equal(entries.length, 20);
+  assert.equal(entries.at(-1)?.scheduledAt, 6);
+  assert.deepEqual(entries.slice(0, 6), [
+    { scheduledAt: 25, finishedAt: null, outcome: 'queued' },
+    { scheduledAt: 24, finishedAt: null, outcome: 'superseded' },
+    { scheduledAt: 23, finishedAt: 24, outcome: 'capacity' },
+    { scheduledAt: 22, finishedAt: 23, outcome: 'workflow_failed' },
+    { scheduledAt: 21, finishedAt: 22, outcome: 'updated' },
+    { scheduledAt: 20, finishedAt: 21, outcome: 'quiet' },
+  ]);
+  assert(!JSON.stringify(entries).includes('synthetic-private'));
+  await send('/api/owner/logout', { method: 'POST', headers });
+  assert.equal((await send(path, { headers })).status, 401);
 });

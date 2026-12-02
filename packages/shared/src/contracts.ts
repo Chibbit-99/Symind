@@ -25,3 +25,24 @@ export type CanvasToday = {
   timeZone: string;
   deadlines: { title: string; due: { kind: 'date' | 'instant'; value: string }; sourceUrl: string | null }[];
 };
+
+export const canvasRunLabels = {
+  queued: 'Queued',
+  started: 'Started',
+  superseded: 'Superseded by a schedule or connection change',
+  baseline: 'First snapshot saved',
+  quiet: 'No deadline changes',
+  updated: 'Deadline update added to Inbox',
+  capacity: 'Calendar exceeds the pilot limit',
+  source_failed: 'Canvas refresh failed',
+  dispatch_expired: 'Check could not start or finish in time',
+  workflow_failed: 'Scheduled check did not finish',
+  skipped: 'Skipped',
+  completed: 'Completed',
+} as const;
+
+export type CanvasActivityEntry = {
+  scheduledAt: number;
+  finishedAt: number | null;
+  outcome: keyof typeof canvasRunLabels;
+};

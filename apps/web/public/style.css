@@ -71,3 +71,11 @@ p { max-width: 65ch; line-height: 1.55; color: var(--muted); }
 #today-canvas-freshness:empty, #today-canvas-deadlines:empty { margin: 0; }
 #today-canvas-deadlines { margin-block: .5rem 0; padding-inline-start: 1.3rem; overflow-wrap: anywhere; }
 #today-canvas-deadlines li { padding: .35rem 0; }
+
+#activity-status:empty, #activity-items:empty { margin: 0; }
+#activity-items { list-style: none; padding: 0; }
+#activity-items li {
+  border: 1px solid var(--line); background: var(--surface-soft); border-radius: .5rem;
+  padding: .85rem; margin-top: .55rem; display: grid; gap: .2rem;
+}
+#activity-items time { color: var(--muted); font-size: .85rem; }
