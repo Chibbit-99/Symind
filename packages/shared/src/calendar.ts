@@ -19,31 +19,48 @@ export type CalendarItem = {
   sourceUrl: string | null;
   sequence: number;
 };
-type Property = { value: string; parameters: Map<string, string> };
+type Property = { value: string; parameters: ReadonlyMap<string, string> };
+const noParameters = new Map<string, string>();
 export type CalendarPreview = { items: CalendarItem[]; skipped: number };
 
 function unfold(bytes: Uint8Array, limits: typeof PREVIEW_LIMITS): string[] {
   if (bytes.length > limits.bytes) throw new Error(`Choose a calendar file of ${limits.bytes / 1024} KiB or less.`);
   // Unfold bytes before UTF-8 decoding: even a multibyte character may straddle a fold.
-  const joined = new Uint8Array(bytes.length);
+  let joined: Uint8Array | null = null;
   let written = 0;
-  for (let i = 0; i < bytes.length; i++) {
-    const lineBreak = bytes[i] === 13 && bytes[i + 1] === 10 ? 2 : bytes[i] === 10 ? 1 : 0;
-    const following = bytes[i + lineBreak];
-    if (lineBreak && (following === 32 || following === 9)) i += lineBreak;
-    else joined[written++] = bytes[i] ?? 0;
+  let from = 0;
+  let logicalLines = 1;
+  for (let lf = bytes.indexOf(10); lf !== -1; lf = bytes.indexOf(10, lf + 1)) {
+    if (bytes[lf + 1] !== 32 && bytes[lf + 1] !== 9) {
+      if (++logicalLines > limits.lines) throw new Error('This calendar file has too many lines or a line is too long.');
+      continue;
+    }
+    joined ??= new Uint8Array(bytes.length);
+    const end = lf > from && bytes[lf - 1] === 13 ? lf - 1 : lf;
+    joined.set(bytes.subarray(from, end), written);
+    written += end - from;
+    from = lf + 2;
   }
+  if (joined) joined.set(bytes.subarray(from), written);
+  const unfolded = joined ? joined.subarray(0, written + bytes.length - from) : bytes;
   let source: string;
-  try { source = new TextDecoder('utf-8', { fatal: true }).decode(joined.subarray(0, written)); }
+  try { source = new TextDecoder('utf-8', { fatal: true }).decode(unfolded); }
   catch { throw new Error('Calendar files must be UTF-8.'); }
   const lines = source.split(/\r?\n/);
-  if (lines.length > limits.lines || lines.some(line => line.length > MAX_LINE)) {
+  if (lines.some(line => line.length > MAX_LINE)) {
     throw new Error('This calendar file has too many lines or a line is too long.');
   }
   return lines;
 }
 
 function property(line: string): [string, Property] {
+  const colon = line.indexOf(':');
+  const param = line.indexOf(';');
+  if (colon > 0 && (param === -1 || param > colon)) {
+    const name = line.slice(0, colon).toUpperCase();
+    if (/^[A-Z0-9-]+$/.test(name)) return [name, { value: line.slice(colon + 1), parameters: noParameters }];
+    throw new Error('The calendar contains an invalid content line.');
+  }
   const tokens: string[] = [];
   let last = 0;
   let quoted = false;
@@ -77,10 +94,15 @@ function property(line: string): [string, Property] {
 function utcFields(value: string): number | null {
   const time = /^([0-9]{4})([0-9]{2})([0-9]{2})(?:T([0-9]{2})([0-9]{2})([0-9]{2}))?$/.exec(value);
   if (!time || Number(time[1]) < 1000) return null;
-  const date = new Date(Date.UTC(Number(time[1]), Number(time[2]) - 1, Number(time[3]),
-    Number(time[4] ?? 0), Number(time[5] ?? 0), Number(time[6] ?? 0)));
-  const canonical = date.toISOString().slice(0, time[4] ? 19 : 10).replace(/[-:]/g, '');
-  return canonical === value ? date.getTime() : null;
+  const year = Number(time[1]);
+  const month = Number(time[2]) - 1;
+  const day = Number(time[3]);
+  const hour = Number(time[4] ?? 0);
+  const minute = Number(time[5] ?? 0);
+  const second = Number(time[6] ?? 0);
+  if (month < 0 || month > 11 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null;
+  const date = new Date(Date.UTC(year, month, day, hour, minute, second));
+  return date.getUTCDate() === day ? date.getTime() : null;
 }
 
 function moments() {
@@ -153,7 +175,7 @@ export function parseCalendarSnapshot(bytes: Uint8Array): CalendarPreview {
 function parseCalendar(bytes: Uint8Array, limits: typeof PREVIEW_LIMITS): CalendarPreview {
   const stack: string[] = [];
   const byId = new Map<string, {
-    sequence: number; item: CalendarItem | null; signature: string; ambiguous?: boolean;
+    sequence: number; item: CalendarItem | null; inactive: boolean; ambiguous?: boolean;
   }>();
   const parseMoment = moments();
   let current: { fields: Map<string, Property>; duplicate: boolean } | null = null;
@@ -164,8 +186,8 @@ function parseCalendar(bytes: Uint8Array, limits: typeof PREVIEW_LIMITS): Calend
   for (const line of unfold(bytes, limits)) {
     if (!line) continue;
     const [key, field] = property(line);
-    const component = field.value.toUpperCase();
     if (key === 'BEGIN') {
+      const component = field.value.toUpperCase();
       if (!/^[A-Z0-9-]+$/.test(component) || stack.length >= 8 ||
         ((!stack.length || component === 'VCALENDAR') &&
         (rootSeen || component !== 'VCALENDAR'))) throw new Error('Choose a single iCalendar export.');
@@ -176,6 +198,7 @@ function parseCalendar(bytes: Uint8Array, limits: typeof PREVIEW_LIMITS): Calend
         current = { fields: new Map(), duplicate: false };
       }
     } else if (key === 'END') {
+      const component = field.value.toUpperCase();
       if (stack.pop() !== component) throw new Error('The calendar has an incomplete component.');
       if (stack.length !== 1 || !current) continue;
       const entry = current;
@@ -200,11 +223,11 @@ function parseCalendar(bytes: Uint8Array, limits: typeof PREVIEW_LIMITS): Calend
       const item: CalendarItem | null = !inactive && when ? {
         uid, kind, when, title: title || 'Untitled', sourceUrl: sourceLink(get('URL')), sequence,
       } : null;
-      const signature = inactive ? 'inactive' : JSON.stringify(item);
       const id = `${kind}:${uid}`;
       const previous = byId.get(id);
-      if (!previous || previous.sequence < sequence) byId.set(id, { sequence, item, signature });
-      else if (previous.sequence === sequence && previous.signature !== signature) previous.ambiguous = true;
+      if (!previous || previous.sequence < sequence) byId.set(id, { sequence, item, inactive });
+      else if (previous.sequence === sequence && (previous.inactive !== inactive ||
+        (!inactive && JSON.stringify(previous.item) !== JSON.stringify(item)))) previous.ambiguous = true;
     } else if (!stack.length) {
       throw new Error('Choose a single iCalendar export.');
     } else if (limits.strict && stack.length === 1 && key === 'VERSION') {

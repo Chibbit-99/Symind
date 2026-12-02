@@ -10,8 +10,9 @@ export type Snapshot = { ok: true; records: CanvasRecord[] } | { ok: false; reas
 const fail = (reason: Failure): Snapshot => ({ ok: false, reason });
 
 export function canvasSource(raw: string | null, origin: string): { href: string; type: string; id: string } | null {
-  if (!raw || !URL.canParse(raw)) return null;
-  const url = new URL(raw);
+  if (!raw) return null;
+  let url: URL;
+  try { url = new URL(raw); } catch { return null; }
   const tag = /^#(assignment|calendar_event)_([0-9]+)$/.exec(url.hash);
   if (url.origin !== origin || url.username || url.password || url.pathname !== '/calendar' || !tag?.[1] || !tag[2]) return null;
   const clean = new URL('/calendar', origin);

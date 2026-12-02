@@ -17,9 +17,14 @@ export function prioritizeCanvasRecords(source: CanvasRecord[], now: number, tim
   nearTermOnly = false): CanvasRecord[] {
   const fmt = new Intl.DateTimeFormat('en-CA', { timeZone, calendar: 'gregory', numberingSystem: 'latn',
     year: 'numeric', month: '2-digit', day: '2-digit' });
+  const days = new Map<number, string>();
   const civilDay = (ms: number): string => {
+    const cached = days.get(ms);
+    if (cached) return cached;
     const parts = fmt.formatToParts(ms);
-    return ['year', 'month', 'day'].map(type => parts.find(part => part.type === type)?.value ?? '').join('-');
+    const value = ['year', 'month', 'day'].map(type => parts.find(part => part.type === type)?.value ?? '').join('-');
+    days.set(ms, value);
+    return value;
   };
   const today = civilDay(now);
   const midnight = Date.parse(`${today}T00:00:00Z`);
@@ -28,6 +33,8 @@ export function prioritizeCanvasRecords(source: CanvasRecord[], now: number, tim
   return source.flatMap(item => {
     if (item.when.kind === 'floating') return [];
     const instant = item.when.kind === 'instant' ? Date.parse(item.when.value) : null;
+    // One day on each side covers all supported UTC offsets before translating to civil time.
+    if (nearTermOnly && instant !== null && (instant < midnight - 31 * day || instant >= midnight + 47 * day)) return [];
     const localDay = instant === null ? item.when.value : civilDay(instant);
     if (nearTermOnly && (localDay < from || localDay > to)) return [];
     const past = instant === null ? localDay < today : instant < now;
