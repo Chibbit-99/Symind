@@ -1,3 +1,4 @@
+import { schedulerBinding } from './scheduler-gate.ts';
 import { nextWeekdayOccurrence, weekdaySchedule } from '../../../packages/shared/src/weekday-schedule.ts';
 import type { SessionDb } from './auth.ts';
 import { CANVAS_CONNECTION_ID, canvasStatus, unsealCanvasUrl } from './canvas-config.ts';
@@ -16,7 +17,7 @@ function toGoal(row: Row | null) {
 
 export async function schoolDayGoalStatus(db: SessionDb, env: CanvasEnv) {
   const row = await db.prepare(`SELECT ${columns} FROM goals WHERE id = ?`).bind(SCHOOL_DAY_GOAL_ID).first<Row>();
-  return { sourceReady: (await canvasStatus(db, env)).ready, dispatchEnabled: false, goal: toGoal(row) };
+  return { sourceReady: (await canvasStatus(db, env)).ready, dispatchEnabled: schedulerBinding(env) !== null, goal: toGoal(row) };
 }
 
 export async function updateSchoolDayGoal(db: SessionDb, env: CanvasEnv, input: unknown, now: number) {

@@ -1,0 +1,27 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "symind-pilot",
+  "main": "apps/worker/src/pilot-worker.mjs",
+  "compatibility_date": "2026-11-28",
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": { "CANVAS_SCHEDULE_ENABLED": "0" },
+  "triggers": { "crons": [] },
+  "assets": {
+    "directory": "./dist/public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api", "/api/*"]
+  },
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "symind-pilot",
+    "database_id": "00000000-0000-0000-0000-000000000000",
+    "migrations_dir": "migrations",
+    "remote": false
+  }],
+  "workflows": [{
+    "binding": "CANVAS_DEADLINES",
+    "name": "symind-pilot-deadlines",
+    "class_name": "CanvasDeadlines"
+  }]
+}

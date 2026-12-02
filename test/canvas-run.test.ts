@@ -1,3 +1,4 @@
+import { canvasStep, runCanvasStep, scheduleCanvas, canvasCron } from '../apps/worker/src/calendar-scheduler.ts';
 import { canvasToday } from '../apps/worker/src/canvas-today.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -207,6 +208,30 @@ test('an oversized scheduled feed keeps the last successful snapshot and does no
     assert.equal(after.lastSuccess, before.lastSuccess);
     assert.deepEqual(after.deadlines.map(row => row.title).sort(), before.deadlines.map(row => row.title).sort());
     assert.equal(after.nextCheckAt, tuesday);
+    assert.equal(sql.prepare('SELECT count(*) AS n FROM inbox_items').get()?.n, 0);
+  } finally { sql.close(); }
+});
+
+test('a Workflow lease conflict causes a safe retry and the replacement publishes at most once', async () => {
+  const { db, sql } = setup();
+  try {
+    await arm(db);
+    const runtime = { ...env, DB: db, CANVAS_SCHEDULE_ENABLED: '1', CANVAS_DEADLINES: workflow };
+    const tick = { cron: canvasCron, scheduledTime: friday };
+    assert.equal(await scheduleCanvas(tick, runtime, friday), 'dispatched');
+    const id = idFor(friday);
+    sql.prepare("UPDATE run_history SET status = 'running', started_at = ?, lease_until = ?, claim_token = 'older' WHERE id = ?")
+      .run(friday, friday + 90_000, id);
+    const advance = Number.parseInt(canvasStep.retries.delay, 10) * 1000;
+    assert(advance > 90_000);
+    await assert.rejects(runCanvasStep(runtime, { id }, {
+      clock: () => friday + 1,
+      transport: async () => { throw new Error('Must not fetch while another owner holds the lease.'); },
+    }), /retry safely/);
+    const options = { clock: () => friday + advance, transport: async () => body('baseline') };
+    assert.equal(await runCanvasStep(runtime, { id }, options), 'completed');
+    assert.equal(await runCanvasStep(runtime, { id }, options), 'not_current');
+    assert.equal(sql.prepare('SELECT status FROM run_history WHERE id = ?').get(id)?.status, 'completed');
     assert.equal(sql.prepare('SELECT count(*) AS n FROM inbox_items').get()?.n, 0);
   } finally { sql.close(); }
 });

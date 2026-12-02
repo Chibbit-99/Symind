@@ -36,7 +36,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [x] Measure and reduce the local CPU cost of Canvas snapshot normalization and projection. [Local benchmark and limits](docs/engineering/canvas-cpu.md).
 - [x] Rehearse a fail-closed scheduled pilot cap with synthetic cases, including named time zones and preserved snapshots on overflow.
 - [ ] Measure actual hosted Cron and Workflow CPU and bounded D1 usage on an owner-approved synthetic pilot before accepting live school feeds.
-- [ ] Add one Cron trigger that finds due goals and starts a Workflow only when work is due. Give each scheduled occurrence a stable ID and recheck its goal revision and status before publishing.
+- [x] Wire the opt-in quarter-hour Cron handler to the Workflow and verify it locally. Cron only dispatches due goals, with stable occurrence IDs and goal/source revision fencing. Keep hosted bindings off by default.
 - [x] Commit a synthetic baseline and one source-linked moved-deadline notice through the local Worker, Workflow, and D1. An unchanged or replayed run stays quiet.
 - [x] Show private recent deadline notices in the Inbox, with source links, pagination, and read/unread state. Adopt UI Lab colors and cards in the signed-in web shell.
 - [ ] Use rules to flag new, moved, or overdue deadlines and overlapping study blocks. Publish one inbox item per meaningful change and record quiet runs in history.

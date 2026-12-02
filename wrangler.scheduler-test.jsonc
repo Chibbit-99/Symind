@@ -4,7 +4,7 @@
   "compatibility_date": "2026-11-28",
   "workers_dev": false,
   "preview_urls": false,
-  "vars": { "ALLOW_LOCAL_HTTP": "1", "OWNER_ACCESS_TOKEN": "VlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlY", "CANVAS_ORIGIN": "https://symind-fixture.instructure.com", "CONNECTOR_ENCRYPTION_KEY": "FRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRU" },
+  "vars": { "CANVAS_SCHEDULE_ENABLED": "1", "ALLOW_LOCAL_HTTP": "1", "OWNER_ACCESS_TOKEN": "VlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlY", "CANVAS_ORIGIN": "https://symind-fixture.instructure.com", "CONNECTOR_ENCRYPTION_KEY": "FRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRUVFRU" },
   "rules": [{ "type": "Text", "globs": ["**/*.ics"] }],
   "triggers": { "crons": ["*/15 * * * *"] },
   "d1_databases": [{
@@ -14,7 +14,7 @@
     "remote": false
   }],
   "workflows": [{
-    "binding": "DEADLINE_PROBE", "name": "symind-local-scheduler-fixture",
+    "binding": "CANVAS_DEADLINES", "name": "symind-local-scheduler-fixture",
     "class_name": "SchedulerProbe"
   }]
 }

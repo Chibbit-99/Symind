@@ -56,3 +56,20 @@ jobs:
           trap 'kill "$scheduler_pid" 2>/dev/null || true; cat /tmp/symind-scheduler.log' EXIT
           curl --noproxy '*' --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 --output /dev/null http://127.0.0.1:8788/
           node scripts/scheduler-probe-smoke.mjs "$state"
+
+      - name: Verify the disabled pilot template locally
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          state="$(mktemp -d)"
+          envfile="$(mktemp)"
+          npx --no-install wrangler dev --local --ip 127.0.0.1 --port 8789 \
+            --config wrangler.pilot.example.jsonc --persist-to "$state" --env-file "$envfile" \
+            > /tmp/symind-disabled-pilot.log 2>&1 &
+          pilot_pid=$!
+          trap 'kill "$pilot_pid" 2>/dev/null || true; cat /tmp/symind-disabled-pilot.log; rm -f -- "$envfile"' EXIT
+          base=http://127.0.0.1:8789
+          curl --noproxy '*' --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 \
+            "$base/api/health" | grep -F '"service":"symind"'
+          test "$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' "$base/api/owner/session")" = 503
+          echo 'Disabled pilot template served locally without owner secrets or a live account.'

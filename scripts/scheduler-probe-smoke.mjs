@@ -68,6 +68,9 @@ try {
     cookie = response.headers.get('Set-Cookie').split(';')[0];
   }
   assert.equal((await today(friday)).state, 'waiting');
+  const goal = await ownerRequest('/api/owner/goals/school-day', friday, cookie);
+  assert.equal(goal.status, 200);
+  assert.equal((await goal.json()).dispatchEnabled, true);
   await trigger(dateBefore);
   assert.equal(countRuns(), 0);
   await Promise.all([trigger(friday), trigger(friday)]);

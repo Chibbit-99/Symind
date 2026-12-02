@@ -1,3 +1,4 @@
+import { canvasCron, runCanvasStep, scheduleCanvas } from '../apps/worker/src/calendar-scheduler.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -115,4 +116,18 @@ test('terminal reconciliation does not overwrite an application completion or an
       assert.equal(sql.prepare('SELECT next_run_at FROM goals').get()?.next_run_at, due);
     } finally { sql.close(); }
   }
+});
+
+test('scheduler is inert without explicit opt-in, binding or an exact matching Cron event', async () => {
+  let work = 0;
+  const db = { prepare() { work++; throw new Error('unexpected query'); },
+    async batch() { work++; throw new Error('unexpected write'); } };
+  const wf = { async create() { work++; }, async get() { work++; throw new Error('unexpected lookup'); } };
+  const event = { cron: canvasCron, scheduledTime: 1804855500000 };
+  assert.equal(await scheduleCanvas(event, { DB: db, CANVAS_DEADLINES: wf }), 'disabled');
+  assert.equal(await scheduleCanvas(event, { DB: db, CANVAS_SCHEDULE_ENABLED: '1' }), 'disabled');
+  assert.equal(await scheduleCanvas({ ...event, cron: '* * * * *' },
+    { DB: db, CANVAS_SCHEDULE_ENABLED: '1', CANVAS_DEADLINES: wf }), 'disabled');
+  assert.equal(await runCanvasStep({ DB: db, CANVAS_DEADLINES: wf }, { id: 'canvas-school-day-1804855500000' }), 'disabled');
+  assert.equal(work, 0);
 });
