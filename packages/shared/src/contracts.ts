@@ -7,3 +7,13 @@ export function isHealth(value: unknown): value is Health {
     'status' in value && value.status === 'ok' &&
     'phase' in value && value.phase === 'foundation';
 }
+
+export type InboxEntry = {
+  id: string;
+  title: string;
+  createdAt: number;
+  readAt: number | null;
+  sourceUrl: string | null;
+};
+
+export type InboxPage = { entries: InboxEntry[]; nextBefore: string | null };

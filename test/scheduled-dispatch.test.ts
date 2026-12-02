@@ -18,6 +18,7 @@ function setup() {
       const handle: Statement = {
         bind: (...values) => { args = values; return handle; },
         first: async <T>() => (stmt.get(...args) ?? null) as T | null,
+        all: async <T>() => ({ results: stmt.all(...args) as T[] }),
         run: async () => stmt.run(...args),
       };
       return handle;

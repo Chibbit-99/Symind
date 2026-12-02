@@ -1,25 +1,68 @@
-:root{font-family:system-ui,sans-serif;color-scheme:light dark;--sage:#28634d;--line:color-mix(in srgb, CanvasText 18%, Canvas)}
-body{margin:0;background:Canvas;color:CanvasText}
-main{max-width:58rem;margin:auto;padding:1.25rem clamp(1rem,5vw,3rem)}
-header{display:flex;flex-wrap:wrap;gap:1rem;align-items:center;justify-content:space-between;padding-bottom:1.2rem;border-bottom:1px solid var(--line)}
-.brand{font-weight:750;letter-spacing:-.035em;font-size:1.45rem}
-#service-status{font-size:.85rem;border:1px solid var(--line);border-radius:100vmax;padding:.35rem .7rem}
-section{padding-block:clamp(3rem,13vw,8rem)}
-.eyebrow{text-transform:uppercase;letter-spacing:.12em;font-size:.8rem;font-weight:700}
-h1{font-size:clamp(2.5rem,8vw,5.5rem);line-height:.99;letter-spacing:-.065em;max-width:12ch;margin:.6em 0 .35em;text-wrap:balance}
-p{max-width:47ch;line-height:1.65}
-.note{font-size:.95rem;margin-top:2rem;border-inline-start:.24rem solid var(--sage);padding-inline-start:1rem}
-@media(prefers-color-scheme:dark){:root{--sage:#70c59f}}
-.owner{padding-block:1.25rem 3rem;border-top:1px solid var(--line)}
-.owner label{display:block;margin-bottom:.5rem;font-weight:650}
-.owner input,.owner button{font:inherit;padding:.55rem .7rem;border:1px solid var(--line);border-radius:.45rem}
-.owner input{max-width:100%;box-sizing:border-box}
-.owner button{cursor:pointer;margin-block:.4rem}
-#draft-form{margin-block:1rem}
-#draft-form fieldset{border:1px solid var(--line);border-radius:.6rem;padding:1rem;min-inline-size:0}
-.draft-fields{display:flex;align-items:end;flex-wrap:wrap;gap:.75rem}
-.draft-fields input{display:block;width:100%;margin-top:.35rem}
-#draft-subject-filter{font:inherit;max-width:100%;padding:.4rem}
-#draft-groups ul{list-style:none;padding:0}
-#draft-groups li{border-top:1px solid var(--line);padding:.7rem .25rem;overflow-wrap:anywhere}
-.draft-controls{display:flex;flex-wrap:wrap;gap:.3rem;margin-top:.25rem}
+/* Palette, card sizing and brand treatment adapted from docs/design/ui-lab. */
+:root {
+  color-scheme: light;
+  font-family: Inter, system-ui, sans-serif;
+  --bg: #f3f4f6;
+  --surface: #fff;
+  --surface-soft: #f4f6f9;
+  --text: #202631;
+  --muted: #4b5565;
+  --line: #dce1e8;
+  --accent: #2457af;
+  --accent-soft: #e6eefc;
+  --accent-ink: #204d97;
+  --on-accent: #fff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #12151b;
+    --surface: #1b2029;
+    --surface-soft: #232b37;
+    --text: #eef1f6;
+    --muted: #bac3d1;
+    --line: #384352;
+    --accent: #a6c5ff;
+    --accent-soft: #283a56;
+    --accent-ink: #bdd4ff;
+    --on-accent: #121823;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); }
+main { max-width: 65rem; margin: auto; padding: 1.25rem clamp(.8rem, 4vw, 2.5rem) 3rem; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+header, .section-heading { display: flex; flex-wrap: wrap; gap: .65rem 1rem; align-items: center; justify-content: space-between; }
+header { padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
+.brand { display: flex; align-items: center; gap: .7rem; font-weight: 800; font-size: 1.15rem; line-height: 1.15; }
+.brand small { display: block; color: var(--muted); font-size: .78rem; font-weight: 550; margin-top: .18rem; }
+.brand-mark { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: .5rem; background: var(--accent); color: var(--on-accent); font: 1.5rem Georgia, serif; }
+#service-status { font-size: .82rem; border: 1px solid var(--line); border-radius: 100vmax; padding: .35rem .7rem; }
+.welcome { padding: 1.6rem 0 1rem; }
+.eyebrow { text-transform: uppercase; letter-spacing: .1em; font-size: .75rem; font-weight: 750; }
+h1, h2, h3 { margin: 0; line-height: 1.18; letter-spacing: -.032em; }
+h1 { font-size: clamp(1.9rem, 5vw, 2.65rem); text-wrap: balance; }
+h2 { font-size: 1.35rem; }
+h3 { font-size: 1.05rem; }
+p { max-width: 65ch; line-height: 1.55; color: var(--muted); }
+#desk-nav:not([hidden]) { display: flex; flex-wrap: wrap; gap: .3rem; margin: 1.2rem 0; }
+#desk-nav a { padding: .5rem .75rem; border-radius: .375rem; color: var(--accent-ink); background: var(--accent-soft); font-weight: 650; text-decoration: none; }
+#desk-nav a:hover { text-decoration: underline; }
+.owner { margin: .9rem 0; padding: clamp(1rem, 3vw, 1.5rem); scroll-margin-top: 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: .5rem; }
+.owner label { display: block; margin-bottom: .5rem; font-weight: 650; }
+.owner input, .owner button, .owner select { color: var(--text); background: var(--surface-soft); font: inherit; max-width: 100%; padding: .55rem .7rem; border: 1px solid var(--line); border-radius: .375rem; }
+.owner button { cursor: pointer; margin-block: .25rem; }
+.owner a { color: var(--accent-ink); }
+.owner button:disabled { cursor: default; opacity: .62; }
+#draft-form { margin-block: 1rem; }
+.owner fieldset { border: 1px solid var(--line); border-radius: .5rem; padding: 1rem; min-inline-size: 0; }
+.draft-fields { display: flex; align-items: end; flex-wrap: wrap; gap: .75rem; }
+.draft-fields input { display: block; width: 100%; margin-top: .35rem; }
+#draft-groups ul, #inbox-items { list-style: none; padding: 0; }
+#draft-groups li { border-top: 1px solid var(--line); padding: .7rem .25rem; overflow-wrap: anywhere; }
+.draft-controls, .inbox-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .85rem; margin-top: .25rem; }
+#inbox-status:empty, #inbox-items:empty { margin: 0; }
+#inbox-items li { border: 1px solid var(--line); background: var(--surface-soft); border-radius: .5rem; padding: .85rem; margin-top: .55rem; overflow-wrap: anywhere; }
+.inbox-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: .45rem 0; color: var(--muted); font-size: .85rem; }
+.inbox-meta span { border-radius: .25rem; padding: .08rem .4rem; border: 1px solid var(--line); }
+.inbox-meta .inbox-unread { color: var(--accent-ink); background: var(--accent-soft); font-weight: 700; }

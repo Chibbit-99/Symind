@@ -11,14 +11,13 @@
   <body>
     <main>
       <header>
-        <span class="brand">Symind</span>
+        <span class="brand"><span class="brand-mark" aria-hidden="true">S</span><span>Symind<small>Study desk</small></span></span>
         <span id="service-status" role="status">Checking the Worker…</span>
       </header>
-      <section aria-labelledby="welcome">
+      <section class="welcome" aria-labelledby="welcome">
         <p class="eyebrow">Private study workspace</p>
         <h1 id="welcome">A calmer way to keep up.</h1>
         <p>Plan schoolwork, check approved sources, and see what changed between study sessions.</p>
-        <p class="note">Connections and schedules are not enabled yet. Use synthetic data while developing.</p>
       </section>
       <section class="owner" aria-labelledby="owner-heading">
         <h2 id="owner-heading">Owner access</h2>
@@ -29,6 +28,23 @@
           <button type="submit">Sign in</button>
         </form>
         <button id="owner-logout" type="button" hidden>Sign out</button>
+      </section>
+      <nav id="desk-nav" aria-label="Study desk" hidden>
+        <a href="#planner">Today</a>
+        <a href="#inbox">Inbox</a>
+        <a href="#school-goal">Goals</a>
+        <a href="#canvas-connection">Connections</a>
+        <a href="#calendar-preview">Calendar preview</a>
+      </nav>
+      <section id="inbox" class="owner" aria-labelledby="inbox-heading" hidden>
+        <div class="section-heading">
+          <h2 id="inbox-heading">Inbox</h2>
+          <button id="inbox-refresh" type="button">Refresh inbox</button>
+        </div>
+        <p>See what changed in your connected sources. This personal pilot does not send notifications.</p>
+        <p id="inbox-status" role="status"></p>
+        <ul id="inbox-items"></ul>
+        <button id="inbox-more" type="button" hidden>Show older updates</button>
       </section>
       <section id="planner" class="owner" aria-labelledby="planner-heading" hidden>
         <h2 id="planner-heading">Today and upcoming</h2>

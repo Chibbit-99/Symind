@@ -9,11 +9,11 @@ type Failure = 'configuration' | 'unavailable' | 'rate_limited' | 'rejected' | '
 export type Snapshot = { ok: true; records: CanvasRecord[] } | { ok: false; reason: Failure };
 const fail = (reason: Failure): Snapshot => ({ ok: false, reason });
 
-function canvasSource(raw: string | null, origin: string): { href: string; type: string; id: string } | null {
-  if (!raw) return null;
+export function canvasSource(raw: string | null, origin: string): { href: string; type: string; id: string } | null {
+  if (!raw || !URL.canParse(raw)) return null;
   const url = new URL(raw);
   const tag = /^#(assignment|calendar_event)_([0-9]+)$/.exec(url.hash);
-  if (url.origin !== origin || url.pathname !== '/calendar' || !tag?.[1] || !tag[2]) return null;
+  if (url.origin !== origin || url.username || url.password || url.pathname !== '/calendar' || !tag?.[1] || !tag[2]) return null;
   const clean = new URL('/calendar', origin);
   for (const [name, pattern] of [['include_contexts', /^(?:course|user|group)_[0-9]+$/],
     ['month', /^(?:0[1-9]|1[0-2])$/], ['year', /^[1-9][0-9]{3}$/]] as const) {

@@ -1,3 +1,4 @@
+import { inboxPage, inboxReadState } from './inbox.ts';
 import { schoolDayGoalStatus, updateSchoolDayGoal } from './school-day-goal.ts';
 import { canvasStatus, setCanvasConfig } from './canvas-config.ts';
 import type { CanvasEnv } from './canvas-config.ts';
@@ -9,6 +10,7 @@ const utf8 = new TextEncoder();
 export interface Statement {
   bind(...values: (string | number)[]): Statement;
   first<T>(): Promise<T | null>;
+  all<T>(): Promise<{ results: T[] }>;
   run(): Promise<unknown>;
 }
 export interface SessionDb {
@@ -84,7 +86,8 @@ export async function ownerRoute(request: Request, env: CanvasEnv, url: URL) {
   const path = url.pathname;
   const canvas = path === '/api/owner/connections/canvas';
   const schoolDayGoal = path === '/api/owner/goals/school-day';
-  const settingsRoute = canvas || schoolDayGoal;
+  const inbox = path === '/api/owner/inbox';
+  const settingsRoute = canvas || schoolDayGoal || inbox;
   const method = settingsRoute ? (request.method === 'POST' ? 'POST' : 'GET') : path === '/api/owner/session' || path === '/api/owner/settings' ? 'GET' :
     path === '/api/owner/login' || path === '/api/owner/logout' ? 'POST' : null;
   if (!method) return json({ error: 'not_found' }, 404);
@@ -130,6 +133,17 @@ export async function ownerRoute(request: Request, env: CanvasEnv, url: URL) {
       return json(session ? { authenticated: true, expiresAt: session.expires_at } : { authenticated: false });
     }
     if (!session) return json({ error: 'unauthorized' }, 401);
+    if (inbox) {
+      if (method === 'POST') {
+        const result = await inboxReadState(db, await smallJson(request), Date.now());
+        if (result === 'invalid') return json({ error: 'invalid_inbox_update' }, 400);
+        if (result === null) return json({ error: 'not_found' }, 404);
+        return json(result);
+      }
+      const result = await inboxPage(db, env, url.searchParams);
+      if (result === 'invalid') return json({ error: 'invalid_inbox_cursor' }, 400);
+      return json(result);
+    }
     if (canvas) {
       if (method === 'GET') return json(await canvasStatus(db, env));
       const result = await setCanvasConfig(db, env, await smallJson(request));

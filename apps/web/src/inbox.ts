@@ -1,0 +1,151 @@
+import type { InboxEntry, InboxPage } from '../../../packages/shared/src/contracts.ts';
+
+const endpoint = '/api/owner/inbox';
+const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+export function wireInbox() {
+  const panel = document.getElementById('inbox');
+  const nav = document.getElementById('desk-nav');
+  const list = document.getElementById('inbox-items');
+  const status = document.getElementById('inbox-status');
+  const refresh = document.querySelector<HTMLButtonElement>('#inbox-refresh');
+  const more = document.querySelector<HTMLButtonElement>('#inbox-more');
+  if (!panel || !list || !status || !refresh || !more) return (_signedIn: boolean) => {};
+  return mountInbox(panel, nav, list, status, refresh, more);
+}
+
+function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLElement,
+  status: HTMLElement, refresh: HTMLButtonElement, more: HTMLButtonElement) {
+
+  let session: AbortController | null = null;
+  let next: string | null = null;
+  let locked = false;
+
+  function controls(busy: boolean) {
+    locked = busy;
+    refresh.disabled = busy;
+    more.disabled = busy;
+    for (const button of list.querySelectorAll('button')) button.disabled = busy;
+  }
+
+  function isCurrent(task: AbortController) { return session === task && !task.signal.aborted; }
+
+  function forbidden() {
+    list.replaceChildren();
+    next = null;
+    more.hidden = true;
+    status.textContent = 'Your session has ended. Reload and sign in to see updates.';
+  }
+
+  function card(entry: InboxEntry) {
+    const item = document.createElement('li');
+    const title = document.createElement('h3');
+    title.textContent = entry.title;
+    const meta = document.createElement('div');
+    meta.className = 'inbox-meta';
+    const tag = document.createElement('span');
+    const time = document.createElement('time');
+    const date = new Date(entry.createdAt);
+    time.dateTime = date.toISOString();
+    time.textContent = dateTime.format(date);
+    meta.append(tag, time);
+    const actions = document.createElement('div');
+    actions.className = 'inbox-actions';
+    if (entry.sourceUrl) {
+      const url = new URL(entry.sourceUrl);
+      if (url.protocol === 'https:') {
+        const link = document.createElement('a');
+        link.href = url.href;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = 'Open in Canvas';
+        actions.append(link);
+      }
+    }
+    const button = document.createElement('button');
+    button.type = 'button';
+    const paint = () => {
+      const unread = entry.readAt === null;
+      tag.textContent = unread ? 'Unread' : 'Read';
+      tag.className = unread ? 'inbox-unread' : '';
+      button.textContent = unread ? 'Mark read' : 'Mark unread';
+    };
+    paint();
+    button.addEventListener('click', async () => {
+      const task = session;
+      if (!task || locked) return;
+      const shouldRestoreFocus = document.activeElement === button;
+      controls(true);
+      try {
+        const response = await fetch(endpoint, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: entry.id, read: entry.readAt === null }),
+          signal: task.signal,
+        });
+        if (!isCurrent(task)) return;
+        if (response.status === 401) return forbidden();
+        if (!response.ok) throw new Error('Inbox update failed');
+        const value: Pick<InboxEntry, 'id' | 'readAt'> = await response.json();
+        if (!isCurrent(task)) return;
+        entry.readAt = value.readAt;
+        paint();
+        status.textContent = value.readAt === null ? 'Update marked unread.' : 'Update marked read.';
+      } catch {
+        if (isCurrent(task)) status.textContent = 'Could not change the update. Refresh and try again.';
+      } finally {
+        if (isCurrent(task)) {
+          controls(false);
+          if (shouldRestoreFocus && item.isConnected && document.activeElement === document.body) button.focus();
+        }
+      }
+    });
+    actions.append(button);
+    item.append(title, meta, actions);
+    return item;
+  }
+
+  async function load(older = false) {
+    const task = session;
+    if (!task || locked || (older && !next)) return;
+    controls(true);
+    status.textContent = 'Loading updates…';
+    try {
+      const url = older && next ? `${endpoint}?before=${encodeURIComponent(next)}` : endpoint;
+      const response = await fetch(url, { cache: 'no-store', signal: task.signal });
+      if (!isCurrent(task)) return;
+      if (response.status === 401) return forbidden();
+      if (!response.ok) throw new Error('Inbox load failed');
+      const page: InboxPage = await response.json();
+      if (!isCurrent(task)) return;
+      const cards = page.entries.map(card);
+      if (!older) list.replaceChildren();
+      list.append(...cards);
+      next = page.nextBefore;
+      more.hidden = !next;
+      status.textContent = list.childElementCount ? '' : 'No updates yet.';
+      if (older && cards[0]) {
+        const heading = cards[0].querySelector('h3');
+        if (heading) { heading.tabIndex = -1; heading.focus(); }
+      }
+    } catch {
+      if (isCurrent(task)) status.textContent = 'Could not load updates. Try Refresh inbox.';
+    } finally {
+      if (isCurrent(task)) controls(false);
+    }
+  }
+
+  refresh.addEventListener('click', () => void load());
+  more.addEventListener('click', () => void load(true));
+  return (signedIn: boolean) => {
+    session?.abort();
+    session = signedIn ? new AbortController() : null;
+    panel.hidden = !signedIn;
+    if (nav) nav.hidden = !signedIn;
+    list.replaceChildren();
+    status.textContent = '';
+    next = null;
+    more.hidden = true;
+    controls(false);
+    if (signedIn) void load();
+  };
+}

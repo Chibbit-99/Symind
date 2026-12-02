@@ -20,6 +20,7 @@ function fixture() {
     const obj: Statement = {
       bind: (...next) => statement(sql, next),
       async first<T>() { return (raw.prepare(sql).get(...values) as T | undefined) ?? null; },
+      async all<T>() { return { results: raw.prepare(sql).all(...values) as T[] }; },
       async run() { return raw.prepare(sql).run(...values); },
     };
     ops.set(obj, () => raw.prepare(sql).run(...values));
@@ -87,4 +88,62 @@ test('missing setup, cross-origin access, incorrect tokens and expired or rotate
   assert.equal(local.status, 200);
   assert.match(local.headers.get('Set-Cookie') ?? '', /^symind_local=/);
   assert(!local.headers.get('Set-Cookie')?.includes('; Secure'));
+});
+
+test('inbox is private, bounded, safely linked and keeps read state across repeated updates', async t => {
+  const { raw, env } = fixture();
+  t.after(() => raw.close());
+  const canvas = 'https://symind-fixture.instructure.com';
+  raw.exec(`
+    INSERT INTO goals (id, title, schedule_json, time_zone, status) VALUES ('fixture', 'Fixture', '{}', 'UTC', 'paused');
+    INSERT INTO run_history (id, goal_id, goal_revision, scheduled_at, status, created_at)
+    VALUES ('run', 'fixture', 1, 42, 'completed', 42);
+  `);
+  const insert = raw.prepare(`
+    INSERT INTO inbox_items (id, run_id, change_id, title, source_url, created_at) VALUES (?, 'run', ?, ?, ?, ?)
+  `);
+  for (let n = 0; n < 33; n++) {
+    const id = `run:fixture_${String(n).padStart(2, '0')}`;
+    insert.run(id, id, n === 0 ? '<b>Fixture</b>' : 'Synthetic deadline', n === 0 ?
+      `${canvas}/calendar?month=02&private=redacted#assignment_41` :
+      n === 1 ? `${canvas}/feeds/calendars/not-a-source.ics` : n === 2 ? 'bad:link' : null, n < 32 ? 44 : 43);
+  }
+  const signedIn = await worker.fetch(new Request(`${origin}/api/owner/login`, {
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: env.OWNER_ACCESS_TOKEN }),
+  }), env);
+  const cookie = signedIn.headers.get('Set-Cookie')?.split(';')[0] ?? '';
+  const send = (query = '', init?: RequestInit) =>
+    worker.fetch(new Request(`${origin}/api/owner/inbox${query}`, init), { ...env, CANVAS_ORIGIN: canvas });
+  const read = (query = '') => send(query, { headers: { Cookie: cookie } });
+  const post = (id: string, state: unknown, from: string, auth = cookie) => send('', {
+    method: 'POST', headers: { Origin: from, Cookie: auth, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id, read: state }),
+  });
+  const id = 'run:fixture_00';
+  assert.equal((await send()).status, 401);
+  assert.equal((await post(id, true, origin, '')).status, 401);
+  assert.equal((await post(id, true, 'https://elsewhere.example.test')).status, 403);
+  assert.equal((await post(id, 'true', origin)).status, 400);
+  assert.equal((await post('run:missing', true, origin)).status, 404);
+  assert.equal((await read('?before=missing')).status, 400);
+  assert.equal((await read('?before=a&before=b')).status, 400);
+  const response = await read();
+  assert.equal(response.headers.get('Cache-Control'), 'no-store');
+  const first = await response.json();
+  assert.equal(first.entries.length, 30);
+  assert.equal(first.nextBefore, 'run:fixture_29');
+  assert.deepEqual(first.entries[0], { id, title: '<b>Fixture</b>', createdAt: 44, readAt: null,
+    sourceUrl: `${canvas}/calendar?month=02#assignment_41` });
+  assert.equal(first.entries[1].sourceUrl, null);
+  assert.equal(first.entries[2].sourceUrl, null);
+  const second = await (await read(`?before=${encodeURIComponent(first.nextBefore)}`)).json();
+  assert.deepEqual(second.entries.map((row: { id: string }) => row.id), ['run:fixture_30', 'run:fixture_31', 'run:fixture_32']);
+  assert.equal(second.nextBefore, null);
+  const marked = await (await post(id, true, origin)).json();
+  assert.equal(marked.id, id);
+  assert.equal(typeof marked.readAt, 'number');
+  assert.deepEqual(await (await post(id, true, origin)).json(), marked);
+  assert.equal((await (await read()).json()).entries[0].readAt, marked.readAt);
+  assert.deepEqual(await (await post(id, false, origin)).json(), { id, readAt: null });
 });
