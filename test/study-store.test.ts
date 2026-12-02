@@ -140,3 +140,67 @@ test('portable notes export restores searchable content without touching existin
     rmSync(folder, { recursive: true, force: true });
   }
 });
+
+test('a SQLite backup above the portable limit restores every note into a fresh profile', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'symind-full-recovery-'));
+  const profile = join(folder, 'new profile');
+  mkdirSync(profile);
+  const targetPath = join(profile, 'symind-study.sqlite');
+  try {
+    const source = openStudyStore(join(folder, 'original.sqlite'));
+    let saved: ReturnType<typeof source.create>;
+    let backup: string;
+    try {
+      source.create({ title: 'Archived example', body: 'Early example' }, 100);
+      const note = source.create({ title: 'Refraction', body: 'Synthetic optics note' }, 110);
+      saved = source.update(note.id, 1, { title: 'Refraction', body: 'Synthetic prism note' }, 120);
+      const largeBody = 'synthetic filler '.repeat(3855);
+      for (let i = 0; i < 258; i++) source.create({ title: `Archive fixture ${i}`, body: largeBody }, i + 200);
+      assert.throws(() => source.exportNotes(), /exceeds 16 MiB/);
+      backup = source.backupToNewFolder(join(folder, 'Backup'));
+      source.remove(note.id, 2);
+    } finally { source.close(); }
+
+    const restore = openStudyStore(targetPath);
+    try {
+      assert.equal(restore.restoreBackupIntoEmptyArchive(backup), 260);
+      assert.throws(() => restore.restoreBackupIntoEmptyArchive(backup), /requires an empty/);
+    } finally { restore.close(); }
+    const reopened = openStudyStore(targetPath);
+    try {
+      assert.deepEqual(reopened.read(saved.id), saved);
+      assert.equal(reopened.search('prism')[0]?.id, saved.id);
+    } finally { reopened.close(); }
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test('SQLite recovery rejects other files and rolls back when a backup row is invalid', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'symind-reject-recovery-'));
+  try {
+    const source = openStudyStore(join(folder, 'primary.sqlite'));
+    let backup: string;
+    let first: ReturnType<typeof source.create>;
+    try {
+      first = source.create({ title: 'Synthetic first note', body: 'Cold archive' });
+      source.create({ title: 'Second note', body: 'Synthetic' });
+      backup = source.backupToNewFolder(join(folder, 'Backup'));
+    } finally { source.close(); }
+
+    const unrelatedPath = join(folder, 'unrelated.sqlite');
+    const unrelated = new DatabaseSync(unrelatedPath);
+    unrelated.exec('CREATE TABLE notes (id TEXT)');
+    unrelated.close();
+
+    const tamper = new DatabaseSync(backup);
+    tamper.exec("UPDATE notes SET title = '' WHERE rowid = (SELECT MAX(rowid) FROM notes)");
+    tamper.close();
+
+    const target = openStudyStore(join(folder, 'new.sqlite'));
+    try {
+      assert.throws(() => target.restoreBackupIntoEmptyArchive(unrelatedPath), /not a supported/);
+      assert.throws(() => target.restoreBackupIntoEmptyArchive(backup), /up to 160/);
+      assert.equal(target.read(first.id), null);
+      assert.deepEqual(target.search('cold'), []);
+    } finally { target.close(); }
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});

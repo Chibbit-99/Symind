@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, fsyncSync, mkdirSync, openSync, renameSync, rmdirSync, unlinkSync } from 'node:fs';
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, rmdirSync, unlinkSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -141,6 +141,46 @@ function exportNotes(rows, now) {
   return `${prefix}${parts.join(',')}]}`;
 }
 
+function archiveNote(note) {
+  const { title, body } = noteContent(note);
+  const id = validId(note.id);
+  const createdAt = timestamp(note.createdAt);
+  const updatedAt = timestamp(note.updatedAt);
+  const revision = note.revision;
+  if (Object.keys(note).length !== 6 || title !== note.title ||
+      updatedAt < createdAt || !Number.isSafeInteger(revision) || revision < 1) {
+    throw new Error('Invalid note in archive.');
+  }
+  return { id, title, body, createdAt, updatedAt, revision };
+}
+
+function withBackupNotes(file, expectedSql, apply) {
+  if (typeof file !== 'string' || !isAbsolute(file) || !lstatSync(file).isFile()) {
+    throw new Error('Select a local Symind SQLite backup file.');
+  }
+  const source = new DatabaseSync(file, { readOnly: true });
+  try {
+    // Recover data only. Never copy schema, triggers, or index tables from
+    // an input file. The new, known local schema rebuilds search itself.
+    source.exec('PRAGMA trusted_schema = OFF; BEGIN');
+    const table = source.prepare("SELECT sql FROM sqlite_schema WHERE name = 'notes' AND type = 'table'").get();
+    if (source.prepare('PRAGMA application_id').get().application_id !== applicationId ||
+        source.prepare('PRAGMA user_version').get().user_version !== schemaVersion ||
+        table?.sql !== expectedSql ||
+        source.prepare("PRAGMA quick_check('notes')").get().quick_check !== 'ok') {
+      throw new Error('This is not a supported Symind SQLite backup.');
+    }
+    const notes = source.prepare(`
+      SELECT CASE WHEN length(id) = 36 THEN id END AS id,
+        CASE WHEN length(title) <= 160 THEN title END AS title,
+        CASE WHEN length(CAST(body AS BLOB)) <= ? THEN body END AS body,
+        created_at AS createdAt, updated_at AS updatedAt, revision
+      FROM main.notes ORDER BY rowid
+    `);
+    return apply(notes.iterate(maxNoteBytes));
+  } finally { source.close(); }
+}
+
 function readNotesExport(text) {
   if (typeof text !== 'string' || text.length > maxExportBytes || Buffer.byteLength(text, 'utf8') > maxExportBytes) {
     throw new Error('Choose a portable notes export under 16 MiB.');
@@ -153,17 +193,12 @@ function readNotesExport(text) {
     }
     timestamp(data.exportedAt);
     const seen = new Set();
-    return data.notes.map(note => {
-      const { title, body } = noteContent(note);
-      const id = validId(note.id);
-      const createdAt = timestamp(note.createdAt);
-      const updatedAt = timestamp(note.updatedAt);
-      const revision = note.revision;
-      const identity = id.toLowerCase();
-      if (seen.has(identity) || Object.keys(note).length !== 6 || title !== note.title ||
-          updatedAt < createdAt || !Number.isSafeInteger(revision) || revision < 1) throw new Error();
+    return data.notes.map(value => {
+      const note = archiveNote(value);
+      const identity = note.id.toLowerCase();
+      if (seen.has(identity)) throw new Error();
       seen.add(identity);
-      return { id, title, body, createdAt, updatedAt, revision };
+      return note;
     });
   } catch {
     throw new Error('This is not a supported Symind notes export.');
@@ -195,6 +230,23 @@ function studyStore(db) {
     const row = get.get(validId(id));
     return row ? { ...row } : null;
   };
+  const restore = rows => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (existing.get()) throw new Error('Restore requires an empty study archive. Existing notes were not changed.');
+      let count = 0;
+      for (const value of rows) {
+        const note = archiveNote(value);
+        restoreNote.run(note.id, note.title, note.body, note.createdAt, note.updatedAt, note.revision);
+        count++;
+      }
+      db.exec('COMMIT');
+      return count;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  };
   return {
     create(input, now = Date.now()) {
       const { title, body } = noteContent(input);
@@ -223,18 +275,11 @@ function studyStore(db) {
       return terms.length ? search.all(terms.map(term => `"${term}"`).join(' AND ')).map(row => ({ ...row })) : [];
     },
     exportNotes: (now = Date.now()) => exportNotes(portableRows.iterate(maxExportNotes + 1), now),
-    restoreNotesIntoEmptyArchive(text) {
-      const notes = readNotesExport(text);
-      db.exec('BEGIN IMMEDIATE');
-      try {
-        if (existing.get()) throw new Error('Restore requires an empty study archive. Existing notes were not changed.');
-        for (const note of notes) restoreNote.run(note.id, note.title, note.body, note.createdAt, note.updatedAt, note.revision);
-        db.exec('COMMIT');
-        return notes.length;
-      } catch (error) {
-        db.exec('ROLLBACK');
-        throw error;
-      }
+    restoreNotesIntoEmptyArchive: text => restore(readNotesExport(text)),
+    restoreBackupIntoEmptyArchive(file) {
+      if (existing.get()) throw new Error('Restore requires an empty study archive. Existing notes were not changed.');
+      const table = db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'notes' AND type = 'table'").get();
+      return withBackupNotes(file, table.sql, restore);
     },
     backupToNewFolder: folder => backupStudyStore(db, folder),
     close: () => db.close(),
