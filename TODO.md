@@ -43,7 +43,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [ ] Bound D1 snapshots, recent activity, and usage counters. Keep pending approvals, unread items and necessary deduplication state intact; show stale, waiting-for-device and quota states. Verify no notes, chat transcripts, or unapproved material are copied to D1.
 
 - [ ] Implement server-side OpenAI-compatible Chat Completions and Anthropic-compatible Messages adapters with custom HTTPS base URLs and model IDs. Bind keys to owner-approved public endpoints, keep them in Worker secrets, block private destinations and redirects, and redact prompts and secrets from logs.
-- [ ] Add free-tier setup presets for Gemini API, GroqCloud, and OpenRouter free models, with current pricing, terms, and quota links. Require the owner's key and never silently switch to a paid model on quota exhaustion.
+- [ ] Verify which free-tier endpoints permit the intended student audience, region, and school-data handling. Add presets only for verified options, link current terms, pricing and quota information, and never silently fall back to paid inference. Keep the no-AI path available. No student preset is confirmed yet.
 - [ ] Test both API profiles against synthetic endpoints and exercise custom URLs, redaction, missing optional capabilities, and rate limits. Make any live connection test owner-triggered, synthetic, and free of student data.
 - [ ] Add chat with clear states for a missing key, provider quota, and a temporary failure. Keep scheduling, sync, and rule-based recommendations available in each state.
 - [ ] Make interactive and background AI budgets separate. Default background AI to off, cap calls and output, and only generate a briefing after relevant changes.
