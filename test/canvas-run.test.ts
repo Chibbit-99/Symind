@@ -141,3 +141,34 @@ test('after a claim expires a replacement may finish and the old worker cannot c
     assert.equal(sql.prepare('SELECT count(*) AS n FROM inbox_items').get()?.n, 0);
   } finally { sql.close(); }
 });
+
+test('prioritizes the closest moved deadlines and reports overflow within the inbox cap', async () => {
+  const { db, sql } = setup();
+  try {
+    await arm(db);
+    const fixture = (moved: boolean) => {
+      const items = Array.from({ length: 13 }, (_, i) => {
+        // The earliest date is last in the feed, where a feed-order cap would drop it.
+        const dueDay = i === 12 ? 3 : 5 + i;
+        return ['BEGIN:VEVENT', `UID:event-assignment-${i}`, 'SEQUENCE:0',
+          `DTSTART;VALUE=DATE:202702${String(dueDay + Number(moved)).padStart(2, '0')}`,
+          `SUMMARY:Assignment ${i}`, `URL:${origin}/calendar#assignment_${i}`, 'END:VEVENT'].join('\r\n');
+      });
+      return new Response(['BEGIN:VCALENDAR', 'VERSION:2.0', ...items, 'END:VCALENDAR', ''].join('\r\n'),
+        { headers: { 'Content-Type': 'text/calendar' } });
+    };
+    for (const time of [friday, monday, tuesday]) {
+      assert.equal(await dispatchDueDeadline(db, workflow, time, time), 'dispatched');
+      assert.equal(await runCanvasOccurrence(db, env, idFor(time), {
+        clock: () => time + 50, transport: async () => fixture(time !== friday),
+      }), 'completed');
+    }
+    const rows = sql.prepare('SELECT change_id, title, source_url FROM inbox_items ORDER BY rowid').all();
+    assert.equal(rows.length, 12);
+    assert.equal(rows[0]?.change_id, 'event-assignment-12');
+    assert.ok(rows[0]?.source_url);
+    assert.equal(rows.at(-1)?.title, '2 other deadlines moved. Check your Canvas calendar for details.');
+    assert.equal(rows.at(-1)?.source_url, null);
+    assert.equal(sql.prepare('SELECT summary FROM run_history WHERE id = ?').get(idFor(tuesday))?.summary, 'no_change');
+  } finally { sql.close(); }
+});

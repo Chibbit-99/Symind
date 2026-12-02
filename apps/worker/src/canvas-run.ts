@@ -1,6 +1,6 @@
 import { nextWeekdayOccurrence } from '../../../packages/shared/src/weekday-schedule.ts';
 import type { SessionDb } from './auth.ts';
-import { canvasCachePayload } from './canvas-cache.ts';
+import { canvasCachePayload, prioritizeCanvasRecords } from './canvas-cache.ts';
 import { CANVAS_CONNECTION_ID } from './canvas-config.ts';
 import type { CanvasEnv } from './canvas-config.ts';
 import { movedDeadlines, readCanvasSnapshot } from './canvas-snapshot.ts';
@@ -60,11 +60,16 @@ export async function runCanvasOccurrence(
   if (!next) throw new Error('Current weekday schedule could not be resolved.');
   const payload = snapshot.ok ? canvasCachePayload(snapshot.records, observed, input.time_zone) :
     input.records_json ?? '[]';
-  const notices = snapshot.ok && input.last_ok !== null ?
+  const linkedMoves = snapshot.ok && input.last_ok !== null ?
     movedDeadlines(JSON.parse(input.records_json ?? '[]') as CanvasRecord[], snapshot.records)
-      .filter(item => item.sourceUrl !== null).slice(0, maxNotices).map(item => ({
-        key: item.uid, title: `Deadline moved: ${item.title}`, url: item.sourceUrl,
-      })) : [];
+      .filter(item => item.sourceUrl !== null) : [];
+  const prioritized = prioritizeCanvasRecords(linkedMoves, observed, input.time_zone);
+  const overflow = prioritized.length > maxNotices ? prioritized.length - (maxNotices - 1) : 0;
+  const notices = prioritized.slice(0, overflow ? maxNotices - 1 : maxNotices).map(item => ({
+    key: item.uid, title: `Deadline moved: ${item.title}`, url: item.sourceUrl,
+  }));
+  if (overflow) notices.push({ key: 'moved-deadline-overflow',
+    title: `${overflow} other deadlines moved. Check your Canvas calendar for details.`, url: null });
   const summary = snapshot.ok ? (input.last_ok === null ? 'baseline' : notices.length ? 'deadline_moved' : 'no_change') : snapshot.reason;
   const terminal = snapshot.ok ? 'completed' : 'failed';
 

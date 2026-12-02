@@ -13,7 +13,8 @@ type Stored = {
   records_json: string;
 };
 
-function project(source: CanvasRecord[], now: number, timeZone: string): CanvasRecord[] {
+export function prioritizeCanvasRecords(source: CanvasRecord[], now: number, timeZone: string,
+  nearTermOnly = false): CanvasRecord[] {
   const fmt = new Intl.DateTimeFormat('en-CA', { timeZone, calendar: 'gregory', numberingSystem: 'latn',
     year: 'numeric', month: '2-digit', day: '2-digit' });
   const civilDay = (ms: number): string => {
@@ -28,12 +29,16 @@ function project(source: CanvasRecord[], now: number, timeZone: string): CanvasR
     if (item.when.kind === 'floating') return [];
     const instant = item.when.kind === 'instant' ? Date.parse(item.when.value) : null;
     const localDay = instant === null ? item.when.value : civilDay(instant);
-    if (localDay < from || localDay > to) return [];
+    if (nearTermOnly && (localDay < from || localDay > to)) return [];
     const past = instant === null ? localDay < today : instant < now;
     return [{ item, localDay, rank: item.kind !== 'deadline' ? 2 : past ? 1 : 0 }];
   }).sort((a, b) => a.rank - b.rank || (a.rank === 1 ? -1 : 1) *
     (a.localDay.localeCompare(b.localDay) || a.item.when.value.localeCompare(b.item.when.value)) ||
-    a.item.uid.localeCompare(b.item.uid)).slice(0, maxRecords).map(entry => entry.item);
+    a.item.uid.localeCompare(b.item.uid)).map(entry => entry.item);
+}
+
+function project(source: CanvasRecord[], now: number, timeZone: string) {
+  return prioritizeCanvasRecords(source, now, timeZone, true).slice(0, maxRecords);
 }
 
 export function canvasCachePayload(input: CanvasRecord[], observedAt: number, timeZone: string) {
