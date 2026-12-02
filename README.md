@@ -109,3 +109,9 @@ IDs, including IDs outside Today, so an assignment merely entering Today is
 not called new. A return after an ID falls out of that bounded history may be
 reported as newly seen. Failed checks never replace that history, and
 disconnecting the feed clears it without deleting existing Inbox notices.
+
+If scheduled work was missed, Symind takes one fresh snapshot on recovery
+rather than replaying every missed weekday. A stuck dispatch has an hour
+from its first attempt to reach the Workflow; after that, an unclaimed or
+expired occurrence is marked failed and the next weekday remains scheduled.
+A running check with a live lease is not interrupted by that timeout.

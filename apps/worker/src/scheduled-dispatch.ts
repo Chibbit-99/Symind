@@ -10,6 +10,32 @@ export interface DeadlineWorkflow {
   get(id: string): Promise<{ status(): Promise<unknown> }>;
 }
 
+const dispatchWindow = 60 * 60_000;
+
+async function finishFailedDispatch(db: SessionDb, due: Due, id: string, tick: number, now: number, diagnostic: string) {
+  const schedule = JSON.parse(due.schedule_json) as { localTime: string };
+  const next = nextWeekdayOccurrence(Math.max(tick, now), { localTime: schedule.localTime, timeZone: due.time_zone });
+  if (!next) return 'retry' as const;
+  const timedOut = diagnostic === 'workflow_dispatch_timeout' ? 1 : 0;
+  await db.batch([
+    db.prepare(`UPDATE run_history AS r SET status = 'failed', finished_at = ?, summary = ?, lease_until = NULL
+      WHERE r.id = ? AND r.status IN ('pending', 'running')
+        AND (? = 0 OR (r.created_at <= ? AND (r.status = 'pending' OR COALESCE(r.lease_until, 0) <= ?)))
+        AND EXISTS (
+          SELECT 1 FROM goals AS g JOIN connections AS c ON c.id = g.source_id
+          WHERE g.id = r.goal_id AND g.status = 'active' AND g.revision = r.goal_revision
+            AND g.next_run_at = r.scheduled_at AND c.enabled = 1 AND c.config_revision = r.source_revision
+        )`).bind(now, diagnostic, id, timedOut, now - dispatchWindow, now),
+    db.prepare(`UPDATE goals SET next_run_at = ? WHERE EXISTS (
+      SELECT 1 FROM run_history AS r JOIN connections AS c ON c.id = goals.source_id
+      WHERE r.id = ? AND r.status = 'failed' AND r.summary = ? AND r.goal_id = goals.id
+        AND goals.status = 'active' AND goals.revision = r.goal_revision AND goals.next_run_at = r.scheduled_at
+        AND c.enabled = 1 AND c.config_revision = r.source_revision
+    )`).bind(next, id, diagnostic),
+  ]);
+  return 'terminal' as const;
+}
+
 export async function dispatchDueDeadline(db: SessionDb, workflow: DeadlineWorkflow, tick: number, now: number) {
   if (!Number.isSafeInteger(tick) || tick <= 0 || !Number.isSafeInteger(now) || now <= 0) return 'not_due';
   const due = await db.prepare(`
@@ -33,13 +59,18 @@ export async function dispatchDueDeadline(db: SessionDb, workflow: DeadlineWorkf
   `).bind(id, now, due.id, due.revision, due.next_run_at, CANVAS_CONNECTION_ID, due.config_revision).run();
 
   const pending = await db.prepare(`
-    SELECT r.id, r.status FROM run_history AS r JOIN goals AS g ON g.id = r.goal_id
+    SELECT r.status, r.created_at, r.lease_until FROM run_history AS r JOIN goals AS g ON g.id = r.goal_id
       JOIN connections AS c ON c.id = g.source_id
     WHERE r.id = ? AND r.status IN ('pending', 'running') AND g.status = 'active' AND g.revision = r.goal_revision
       AND g.next_run_at = r.scheduled_at AND c.config_revision = r.source_revision
       AND c.id = ? AND c.enabled = 1 AND c.encrypted_config IS NOT NULL
-  `).bind(id, CANVAS_CONNECTION_ID).first<{ id: string; status: 'pending' | 'running' }>();
+  `).bind(id, CANVAS_CONNECTION_ID).first<{ status: 'pending' | 'running'; created_at: number; lease_until: number | null }>();
   if (!pending) return 'superseded';
+  if (pending.created_at + dispatchWindow <= now && (pending.status === 'pending' || (pending.lease_until ?? 0) <= now)) {
+    // The budget begins at first dispatch, not the old scheduled time after an outage.
+    // The transaction rechecks the lease and revisions before retiring the occurrence.
+    return finishFailedDispatch(db, due, id, tick, now, 'workflow_dispatch_timeout');
+  }
   try {
     if (pending.status === 'pending') {
       await workflow.create({ id, params: { id } });
@@ -56,25 +87,8 @@ export async function dispatchDueDeadline(db: SessionDb, workflow: DeadlineWorkf
     if (status === 'errored' || status === 'terminated' || status === 'complete') {
       // "Complete" without D1 completion is not success. Advance past the current tick
       // rather than blocking future school days or replaying a backlog after an outage.
-      const schedule = JSON.parse(due.schedule_json) as { localTime: string };
-      const next = nextWeekdayOccurrence(Math.max(tick, now), { localTime: schedule.localTime, timeZone: due.time_zone });
-      if (!next) return 'retry';
       const diagnostic = status === 'complete' ? 'workflow_completed_without_commit' : `workflow_${status}`;
-      await db.batch([
-        db.prepare(`UPDATE run_history AS r SET status = 'failed', finished_at = ?, summary = ?
-          WHERE r.id = ? AND r.status IN ('pending', 'running') AND EXISTS (
-            SELECT 1 FROM goals AS g JOIN connections AS c ON c.id = g.source_id
-            WHERE g.id = r.goal_id AND g.status = 'active' AND g.revision = r.goal_revision
-              AND g.next_run_at = r.scheduled_at AND c.enabled = 1 AND c.config_revision = r.source_revision
-          )`).bind(now, diagnostic, id),
-        db.prepare(`UPDATE goals SET next_run_at = ? WHERE EXISTS (
-          SELECT 1 FROM run_history AS r JOIN connections AS c ON c.id = goals.source_id
-          WHERE r.id = ? AND r.status = 'failed' AND r.summary = ? AND r.goal_id = goals.id
-            AND goals.status = 'active' AND goals.revision = r.goal_revision AND goals.next_run_at = r.scheduled_at
-            AND c.enabled = 1 AND c.config_revision = r.source_revision
-        )`).bind(next, id, diagnostic),
-      ]);
-      return 'terminal';
+      return await finishFailedDispatch(db, due, id, tick, now, diagnostic);
     }
     if (status === 'queued' || status === 'running' || status === 'waiting' ||
         status === 'paused' || status === 'waitingForPause' || status === 'waitingForResume') return 'dispatched';
