@@ -15,7 +15,7 @@ function setup() {
   const sql = new DatabaseSync(':memory:');
   for (const path of ['migrations/0001_foundation.sql', 'migrations/0003_canvas_config_revision.sql',
     'migrations/0004_canvas_working_cache.sql', 'migrations/0005_pause_goal_on_feed_change.sql',
-    'migrations/0006_run_source_revision.sql', 'migrations/0007_canvas_run_claim.sql']) {
+    'migrations/0006_run_source_revision.sql', 'migrations/0007_canvas_run_claim.sql', 'migrations/0009_canvas_seen_deadlines.sql']) {
     sql.exec(readFileSync(new URL(`../${path}`, import.meta.url), 'utf8'));
   }
   const db = {

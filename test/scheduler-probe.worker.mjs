@@ -7,6 +7,7 @@ import moved from './fixtures/canvas-moved.ics';
 
 const friday = 1804855500000;
 const oversizedAt = Date.parse('2027-03-17T11:45:00Z');
+const addAt = Date.parse('2027-03-19T11:45:00Z');
 const origin = 'https://symind-fixture.instructure.com';
 const url = `${origin}/feeds/calendars/synthetic-only_123456.ics`;
 
@@ -24,6 +25,13 @@ export class SchedulerProbe extends WorkflowEntrypoint {
         .replaceAll('20270208', '20270319')
         .replaceAll('month=01', 'month=03')
         .replaceAll('month=02', 'month=03');
+      const assignment = (id, due, title) => [
+        'BEGIN:VEVENT', `UID:event-assignment-${id}`, `DTSTART;VALUE=DATE:${due}`,
+        `SUMMARY:${title}`, `URL:${origin}/calendar#assignment_${id}`, 'END:VEVENT',
+      ].join('\r\n');
+      const stable = assignment(44, planned >= addAt ? '20270323' : '20270620', 'Known beyond the window');
+      const news = planned >= addAt ? [assignment(45, '20270322', 'New synthetic project')] : [];
+      sample = sample.replace('END:VCALENDAR', [stable, ...news, 'END:VCALENDAR'].join('\r\n'));
       if (planned === oversizedAt) {
         const extras = Array.from({ length: 49 }, (_, i) =>
           `BEGIN:VEVENT\r\nUID:extra-${i}\r\nDTSTART;VALUE=DATE:20270317\r\nEND:VEVENT`);
