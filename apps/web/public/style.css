@@ -46,13 +46,13 @@ h2 { font-size: 1.35rem; }
 h3 { font-size: 1.05rem; }
 p { max-width: 65ch; line-height: 1.55; color: var(--muted); }
 #desk-nav:not([hidden]) { display: flex; flex-wrap: wrap; gap: .3rem; margin: 1.2rem 0; }
+.owner a { color: var(--accent-ink); }
 #desk-nav a { padding: .5rem .75rem; border-radius: .375rem; color: var(--accent-ink); background: var(--accent-soft); font-weight: 650; text-decoration: none; }
 #desk-nav a:hover { text-decoration: underline; }
 .owner { margin: .9rem 0; padding: clamp(1rem, 3vw, 1.5rem); scroll-margin-top: 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: .5rem; }
 .owner label { display: block; margin-bottom: .5rem; font-weight: 650; }
 .owner input, .owner button, .owner select { color: var(--text); background: var(--surface-soft); font: inherit; max-width: 100%; padding: .55rem .7rem; border: 1px solid var(--line); border-radius: .375rem; }
 .owner button { cursor: pointer; margin-block: .25rem; }
-.owner a { color: var(--accent-ink); }
 .owner button:disabled { cursor: default; opacity: .62; }
 #draft-form { margin-block: 1rem; }
 .owner fieldset { border: 1px solid var(--line); border-radius: .5rem; padding: 1rem; min-inline-size: 0; }
@@ -66,3 +66,8 @@ p { max-width: 65ch; line-height: 1.55; color: var(--muted); }
 .inbox-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: .45rem 0; color: var(--muted); font-size: .85rem; }
 .inbox-meta span { border-radius: .25rem; padding: .08rem .4rem; border: 1px solid var(--line); }
 .inbox-meta .inbox-unread { color: var(--accent-ink); background: var(--accent-soft); font-weight: 700; }
+
+#canvas-today { margin-block: 1rem; padding: .85rem; background: var(--surface-soft); border: 1px solid var(--line); border-radius: .5rem; }
+#today-canvas-freshness:empty, #today-canvas-deadlines:empty { margin: 0; }
+#today-canvas-deadlines { margin-block: .5rem 0; padding-inline-start: 1.3rem; overflow-wrap: anywhere; }
+#today-canvas-deadlines li { padding: .35rem 0; }

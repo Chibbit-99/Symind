@@ -1,3 +1,4 @@
+import { canvasToday } from './canvas-today.ts';
 import { inboxPage, inboxReadState } from './inbox.ts';
 import { schoolDayGoalStatus, updateSchoolDayGoal } from './school-day-goal.ts';
 import { canvasStatus, setCanvasConfig } from './canvas-config.ts';
@@ -82,13 +83,13 @@ async function smallJson(request: Request): Promise<unknown> {
   finally { reader.releaseLock(); }
 }
 
-export async function ownerRoute(request: Request, env: CanvasEnv, url: URL) {
+export async function ownerRoute(request: Request, env: CanvasEnv, url: URL, nowMs = Date.now()) {
   const path = url.pathname;
   const canvas = path === '/api/owner/connections/canvas';
   const schoolDayGoal = path === '/api/owner/goals/school-day';
   const inbox = path === '/api/owner/inbox';
   const settingsRoute = canvas || schoolDayGoal || inbox;
-  const method = settingsRoute ? (request.method === 'POST' ? 'POST' : 'GET') : path === '/api/owner/session' || path === '/api/owner/settings' ? 'GET' :
+  const method = settingsRoute ? (request.method === 'POST' ? 'POST' : 'GET') : path === '/api/owner/session' || path === '/api/owner/settings' || path === '/api/owner/today/canvas' ? 'GET' :
     path === '/api/owner/login' || path === '/api/owner/logout' ? 'POST' : null;
   if (!method) return json({ error: 'not_found' }, 404);
   if (request.method !== method) return json({ error: 'method_not_allowed' }, 405, { Allow: settingsRoute ? 'GET, POST' : method });
@@ -96,7 +97,7 @@ export async function ownerRoute(request: Request, env: CanvasEnv, url: URL) {
   const { DB: db, OWNER_ACCESS_TOKEN: secret } = env;
   if (!target || !db || !secret || !tokenPattern.test(secret)) return json({ error: 'owner_setup_required' }, 503);
   if (method === 'POST' && request.headers.get('Origin') !== url.origin) return json({ error: 'origin_not_allowed' }, 403);
-  const now = Math.floor(Date.now() / 1000);
+  const now = Math.floor(nowMs / 1000);
   const cookie = (value: string, age: number) => `${target.name}=${value}; Path=/; HttpOnly; SameSite=Strict${target.secure}; Max-Age=${age}`;
 
   try {
@@ -133,9 +134,10 @@ export async function ownerRoute(request: Request, env: CanvasEnv, url: URL) {
       return json(session ? { authenticated: true, expiresAt: session.expires_at } : { authenticated: false });
     }
     if (!session) return json({ error: 'unauthorized' }, 401);
+    if (path === '/api/owner/today/canvas') return json(await canvasToday(db, env, nowMs));
     if (inbox) {
       if (method === 'POST') {
-        const result = await inboxReadState(db, await smallJson(request), Date.now());
+        const result = await inboxReadState(db, await smallJson(request), nowMs);
         if (result === 'invalid') return json({ error: 'invalid_inbox_update' }, 400);
         if (result === null) return json({ error: 'not_found' }, 404);
         return json(result);
@@ -153,7 +155,7 @@ export async function ownerRoute(request: Request, env: CanvasEnv, url: URL) {
     }
     if (schoolDayGoal) {
       if (method === 'POST') {
-        const result = await updateSchoolDayGoal(db, env, await smallJson(request), Date.now());
+        const result = await updateSchoolDayGoal(db, env, await smallJson(request), nowMs);
         if (result === 'invalid') return json({ error: 'invalid_school_day_schedule' }, 400);
         if (result === 'source_needed') return json({ error: 'canvas_feed_required' }, 409);
       }

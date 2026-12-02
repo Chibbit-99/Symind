@@ -37,7 +37,7 @@ export function wireCanvasConnection() {
         'Canvas settings could not be updated. Sign in again if your session expired.');
       document.dispatchEvent(new Event('symind-canvas-settings'));
       await refresh(attempt, value.action === 'save' ?
-        'Private feed saved. Sync is not enabled yet.' : 'Canvas disconnected.');
+        'Private feed saved. Sync is not enabled yet.' : 'Canvas disconnected. Synced deadlines were cleared from Today. Previous Inbox notices are kept.');
     } catch (error) {
       if (cycle === attempt) status.textContent = error instanceof Error ? error.message : 'Canvas settings unavailable.';
     } finally {

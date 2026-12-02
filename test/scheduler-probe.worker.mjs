@@ -1,3 +1,4 @@
+import { ownerRoute } from '../apps/worker/src/auth.ts';
 import { WorkflowEntrypoint } from 'cloudflare:workers';
 import { runCanvasOccurrence } from '../apps/worker/src/canvas-run.ts';
 import { dispatchDueDeadline } from '../apps/worker/src/scheduled-dispatch.ts';
@@ -41,5 +42,11 @@ export default {
     ctx.waitUntil(dispatchDueDeadline(env.DB, env.DEADLINE_PROBE, event.scheduledTime, event.scheduledTime + 10)
       .then(state => { if (state === 'retry') throw new Error('Local workflow dispatch did not resolve.'); }));
   },
-  fetch() { return new Response(null, { status: 404 }); },
+  fetch(request, env) {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith('/api/owner/')) return new Response(null, { status: 404 });
+    // Isolated recorded schedule, no time override in the real Worker.
+    const now = Number(request.headers.get('X-Symind-Fixture-Time'));
+    return ownerRoute(request, env, url, Number.isSafeInteger(now) && now > 0 ? now : friday + 100);
+  },
 };

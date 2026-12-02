@@ -37,12 +37,12 @@ export function prioritizeCanvasRecords(source: CanvasRecord[], now: number, tim
     a.item.uid.localeCompare(b.item.uid)).map(entry => entry.item);
 }
 
-function project(source: CanvasRecord[], now: number, timeZone: string) {
+export function projectCanvasRecords(source: CanvasRecord[], now: number, timeZone: string) {
   return prioritizeCanvasRecords(source, now, timeZone, true).slice(0, maxRecords);
 }
 
 export function canvasCachePayload(input: CanvasRecord[], observedAt: number, timeZone: string) {
-  const records = project(input, observedAt, timeZone);
+  const records = projectCanvasRecords(input, observedAt, timeZone);
   // Bounded by bytes independently of row count, including JSON escaping and multibyte titles.
   const encoder = new TextEncoder();
   let cost = 2;
@@ -96,6 +96,6 @@ export async function readCanvasWorkingSet(db: SessionDb, now: number, timeZone:
     lastSuccess,
     diagnostic: result.diagnostic,
     stale: lastSuccess === null || Boolean(result.diagnostic) || now - lastSuccess >= 36 * 3_600_000,
-    records: project(JSON.parse(result.records_json) as CanvasRecord[], now, timeZone),
+    records: projectCanvasRecords(JSON.parse(result.records_json) as CanvasRecord[], now, timeZone),
   };
 }
