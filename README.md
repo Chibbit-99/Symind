@@ -43,11 +43,14 @@ connections or schedules are active at this stage.
 
 ### Preview a calendar export
 
-Sign in locally and choose a synthetic `.ics` file under **Preview a calendar
-file**. The preview reads at most 256 KiB and 250 event/task components in the
-browser; it does not persist or upload anything. Clear the selection or sign out
-to remove the preview. No requests are made to source links unless you open
-one. Previewing a file does not subscribe to a feed or schedule a goal.
+Sign in locally and choose a synthetic `.ics` file under **Calendar files**.
+The preview reads at most 256 KiB and 250 event/task components in the browser.
+It does not save automatically or upload anything. Choose **Save calendar on
+this browser** to keep one normalized copy and its import time in this
+browser profile. A new import may explicitly replace it; **Remove saved
+calendar** deletes the copy. Signing out hides it without deleting it.
+This copy is not backed up or synced. Source links are never fetched unless
+you open them. File imports do not subscribe to a feed or schedule a goal.
 
 The initial [iCalendar](https://www.rfc-editor.org/rfc/rfc5545.html) subset keeps
 all-day dates, floating local times, UTC instants, and explicit IANA time zones.

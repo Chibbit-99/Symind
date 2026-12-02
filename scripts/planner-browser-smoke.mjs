@@ -82,6 +82,37 @@ try {
   await page.setViewportSize({ width: 1280, height: 720 });
   console.log('Browser Inbox: escaped source title, safe link, persisted read state, and mobile light/dark shell passed.');
 
+  const calendar = page.locator('#calendar-preview');
+  const calendarFile = calendar.getByLabel('Choose a calendar export');
+  const savedCalendar = calendar.locator('#calendar-saved-items');
+  const loadCalendar = async (title, day) => {
+    const buffer = Buffer.from([
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:local-fixture',
+      `DTSTART;VALUE=DATE:${day}`, `SUMMARY:${title}`,
+      'URL:https://example.test/calendar/synthetic', 'END:VEVENT', 'END:VCALENDAR', '',
+    ].join('\r\n'));
+    await calendarFile.setInputFiles({ name: 'synthetic.ics', mimeType: 'text/calendar', buffer });
+    await calendar.locator('#calendar-items').getByText(title, { exact: false }).waitFor();
+  };
+  await loadCalendar('Synthetic calendar import', '20270311');
+  assert.equal(await savedCalendar.textContent(), '');
+  await page.reload();
+  await calendar.getByText('No calendar saved in this browser.').waitFor();
+  assert.equal(await calendar.locator('#calendar-items').textContent(), '');
+  await loadCalendar('Synthetic calendar import', '20270311');
+  await calendar.getByRole('button', { name: 'Save calendar on this browser' }).click();
+  await savedCalendar.getByText('Synthetic calendar import · 2027-03-11 (all day)').waitFor();
+  assert.equal(await calendar.locator('time').getAttribute('datetime'), '2027-03-10T23:59:00.000Z');
+  await page.reload();
+  await savedCalendar.getByText('Synthetic calendar import', { exact: false }).waitFor();
+  await calendarFile.setInputFiles({ name: 'invalid.ics', mimeType: 'text/calendar', buffer: Buffer.from('not a calendar') });
+  assert.equal(await calendar.getByRole('button', { name: 'Replace saved calendar' }).isDisabled(), true);
+  await savedCalendar.getByText('Synthetic calendar import', { exact: false }).waitFor();
+  await loadCalendar('Replacement calendar import', '20270312');
+  await calendar.getByRole('button', { name: 'Replace saved calendar' }).click();
+  await savedCalendar.getByText('Replacement calendar import', { exact: false }).waitFor();
+  assert.equal(await savedCalendar.locator('li').count(), 1);
+
   const title = 'Synthetic maths practice';
   const submit = page.getByRole('button', { name: 'Add draft' });
   await page.locator('#draft-form').getByLabel('Title').fill(title);
@@ -110,6 +141,8 @@ try {
   await page.getByText('Signed out.').waitFor();
   assert.equal(await page.locator('#planner').isVisible(), false);
   assert.equal(await page.locator('#draft-groups').textContent(), '');
+  assert.equal(await calendar.isVisible(), false);
+  assert.equal(await savedCalendar.textContent(), '');
   assert.equal(await inbox.isVisible(), false);
   assert.equal(await activity.isVisible(), false);
   assert.equal(await activity.locator('#activity-items').textContent(), '');
@@ -121,6 +154,13 @@ try {
 
   await page.getByLabel('Owner access token').fill(token);
   await page.getByRole('button', { name: 'Sign in' }).click();
+  await savedCalendar.getByText('Replacement calendar import', { exact: false }).waitFor();
+  await calendar.getByRole('button', { name: 'Remove saved calendar' }).click();
+  await calendar.getByText('Saved calendar removed.').waitFor();
+  await page.reload();
+  await calendar.getByText('No calendar saved in this browser.').waitFor();
+  assert.equal(await savedCalendar.textContent(), '');
+  console.log('Browser calendar: preview without saving, local import, replacement, sign-out, and deletion passed.');
   await page.getByRole('heading', { name: 'Completed' }).waitFor();
   await page.getByRole('button', { name: `Reopen: ${title}` }).click();
   await page.getByText('Due today or overdue').waitFor();

@@ -27,7 +27,8 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [x] Preview a one-time `.ics` file locally in the browser without uploading or saving it. Verify bounded parsing, skipped entries, all-day dates, and source links with synthetic calendar tests.
 - [x] Add owner-only save and disconnect for one encrypted Canvas feed, restricted to an explicitly configured hosted Canvas origin. No outbound requests yet.
 - [x] Implement a bounded internal Canvas reader and test synthetic snapshots for a changed deadline at unchanged UID and SEQUENCE. Keep it disconnected from runtime routes until the scheduled pipeline is ready.
-- [ ] Read permitted iCalendar feeds and add persistent one-time `.ics` imports with their import date. Verify local synthetic sync before using a real scheduled feed.
+- [x] Add one browser-local `.ics` import with an import timestamp, explicit save or replacement, and removal. Verify reload and sign-out without uploading the file.
+- [ ] Read permitted iCalendar feeds beyond the single Canvas pilot. Verify local synthetic sync before using a real scheduled feed.
 - [x] Keep a bounded internal Canvas snapshot in local D1 tests. Preserve the last successful data on refresh failure, but clear it on feed replacement or disconnect.
 - [x] Normalize Canvas dates and source IDs, preserve safe links, and show the bounded synced deadline snapshot in Today. Distinguish a failed or overdue check from a normal weekend gap. Disconnect clears Today while keeping prior Inbox notices.
 - [x] Add a school-day deadline-check template for Canvas. The owner can inspect, edit, arm, or pause the weekday schedule in an explicit time zone.
