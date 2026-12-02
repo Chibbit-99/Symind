@@ -1,8 +1,10 @@
 import { closeSync, fstatSync, fsyncSync, lstatSync, openSync, readSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
+import { desktopArchivePath } from '../apps/desktop/src/archive-path.mjs';
 import { MAX_NOTES_EXPORT_BYTES, openStudyStore } from '../apps/desktop/src/study-store.mjs';
 
 const usage = `Symind local archive tools (Node.js 24)
+  node scripts/study-archive.mjs path
   node scripts/study-archive.mjs backup <archive.sqlite> <new-folder>
   node scripts/study-archive.mjs export <archive.sqlite> <new-notes.json>
   node scripts/study-archive.mjs restore-sqlite <backup.sqlite> <new-archive.sqlite>
@@ -64,6 +66,10 @@ function restoreNew(command, source, target) {
 function main(args) {
   if (!args.length || (args.length === 1 && args[0] === '--help')) {
     console.log(usage);
+    return;
+  }
+  if (args.length === 1 && args[0] === 'path') {
+    console.log(desktopArchivePath());
     return;
   }
   const [command, input, output] = args;

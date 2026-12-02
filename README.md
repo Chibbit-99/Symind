@@ -145,3 +145,10 @@ local backup, export, and restore commands. Supply explicit absolute paths in
 private directories. Backup takes a path to a new folder; export and recovery
 take paths to new files. The CLI does not overwrite existing data or print
 note contents. The main archive remains local and no service is contacted.
+
+Run `node scripts/study-archive.mjs path` to print the proposed desktop archive
+path without creating a file. On Windows this uses per-user Local AppData; on
+Linux it uses an absolute XDG data directory or the account’s `.local/share`.
+Normal archives do not follow AppImage portable sidecars or the mounted payload.
+This path behavior is tested with synthetic launch environments. Installer
+upgrades and mounted AppImage launches are still separate acceptance tests.
