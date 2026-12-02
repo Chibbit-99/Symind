@@ -23,6 +23,7 @@ try {
   page.setDefaultTimeout(8_000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
+  await page.clock.setFixedTime(new Date('2027-03-10T23:59:00Z'));
   await page.goto(origin);
   await page.getByText('Sign in with your deployment’s access token.').waitFor();
   assert.equal(await page.locator('#planner').isVisible(), false);
@@ -40,8 +41,16 @@ try {
   await page.reload();
   await page.getByText(title, { exact: false }).first().waitFor();
   await page.getByLabel('Filter by subject').selectOption('Maths');
+  // Leave the rendered button untouched across midnight.
+  await page.clock.setFixedTime(new Date('2027-03-11T00:01:00Z'));
   await page.getByRole('button', { name: `Snooze until tomorrow: ${title}` }).click();
   await page.getByRole('heading', { name: 'Snoozed' }).waitFor();
+  await page.getByText('Snoozed until 2027-03-12').waitFor();
+  await page.clock.setFixedTime(new Date('2027-03-12T00:01:00Z'));
+  // Exercise the handler used when the already-open document becomes visible.
+  await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
+  await page.getByText('Due today or overdue').waitFor();
+  assert.equal(await page.getByRole('heading', { name: 'Snoozed' }).count(), 0);
   await page.getByRole('button', { name: `Mark done: ${title}` }).click();
   await page.getByRole('heading', { name: 'Completed' }).waitFor();
 

@@ -14,10 +14,12 @@ export function wirePlanner() {
   let tasks: DraftTask[] = [];
   let session = 0;
   let busy = false;
+  let drawnDay = '';
   let store: Awaited<ReturnType<typeof openDraftStore>> | null = null;
 
   const draw = () => {
     const today = localDay(new Date());
+    drawnDay = today;
     const active = filter.value;
     const subjects = [...new Set(tasks.map(task => task.subject).filter(Boolean))]
       .sort((a, b) => a.localeCompare(b));
@@ -38,12 +40,13 @@ export function wirePlanner() {
           (key === 'snoozed' ? ` · Snoozed until ${task.snoozedUntil}` : '');
         const controls = document.createElement('div');
         controls.className = 'draft-controls';
-        const control = (label: string, change: DraftChange) => {
+        const control = (label: string, action: DraftChange | (() => DraftChange)) => {
           const button = document.createElement('button');
           button.type = 'button';
           button.textContent = label;
           button.setAttribute('aria-label', `${label}: ${task.title}`);
           button.addEventListener('click', () => {
+            const change = typeof action === 'function' ? action() : action;
             if (change.kind !== 'remove' || window.confirm(`Remove this draft from this browser?\n\n${task.title}`)) {
               void apply(change, button.getAttribute('aria-label') ?? '');
             }
@@ -54,8 +57,10 @@ export function wirePlanner() {
         else {
           control('Mark done', { kind: 'complete', id: task.id });
           if (key === 'snoozed') control('Unsnooze', { kind: 'unsnooze', id: task.id });
-          else control('Snooze until tomorrow', { kind: 'snooze', id: task.id,
-            today, until: localDay(new Date(), 1) });
+          else control('Snooze until tomorrow', () => {
+            const now = new Date();
+            return { kind: 'snooze', id: task.id, today: localDay(now), until: localDay(now, 1) };
+          });
         }
         control('Remove', { kind: 'remove', id: task.id });
         li.append(text, controls);
@@ -96,6 +101,10 @@ export function wirePlanner() {
     }
   };
 
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && !panel.hidden && store && !busy &&
+      drawnDay !== localDay(new Date())) draw();
+  });
   filter.addEventListener('change', draw);
   form.addEventListener('submit', event => {
     event.preventDefault();
