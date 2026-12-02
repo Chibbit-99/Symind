@@ -27,6 +27,9 @@ jobs:
           curl --noproxy '*' --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 1             http://127.0.0.1:8787/api/health | grep -F '"service":"symind"'
           curl --noproxy '*' --fail --silent --show-error http://127.0.0.1:8787/ | grep -F '<title>Symind'
           curl --noproxy '*' --fail --silent --show-error http://127.0.0.1:8787/apps/web/src/main.js | grep -F 'isHealth'
+          curl -fsS http://127.0.0.1:8787/ | grep -F 'id="calendar-preview"'
+          curl -fsS http://127.0.0.1:8787/apps/web/src/calendar.js | grep -F 'file.arrayBuffer'
+          curl -fsS http://127.0.0.1:8787/packages/shared/src/calendar.js | grep -F 'export function previewCalendar'
           test "$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/api/owner)" = 404
           base=http://127.0.0.1:8787
           test "$(curl -s -o /dev/null -w '%{http_code}' "$base/api/owner/settings")" = 401
