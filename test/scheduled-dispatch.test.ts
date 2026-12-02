@@ -9,7 +9,7 @@ import { dispatchDueDeadline } from '../apps/worker/src/scheduled-dispatch.ts';
 function setup() {
   const sql = new DatabaseSync(':memory:');
   for (const path of ['migrations/0001_foundation.sql', 'migrations/0003_canvas_config_revision.sql',
-    'migrations/0006_run_source_revision.sql', 'test/fixtures/scheduler-seed.sql']) {
+    'migrations/0006_run_source_revision.sql', 'migrations/0007_canvas_run_claim.sql', 'test/fixtures/scheduler-seed.sql']) {
     sql.exec(readFileSync(new URL(`../${path}`, import.meta.url), 'utf8'));
   }
   const db = {
@@ -130,4 +130,37 @@ test('scheduler is inert without explicit opt-in, binding or an exact matching C
     { DB: db, CANVAS_SCHEDULE_ENABLED: '1', CANVAS_DEADLINES: wf }), 'disabled');
   assert.equal(await runCanvasStep({ DB: db, CANVAS_DEADLINES: wf }, { id: 'canvas-school-day-1804855500000' }), 'disabled');
   assert.equal(work, 0);
+});
+
+test('a stuck dispatch expires after an hour of retries, measured from first dispatch rather than planned time', async () => {
+  const { db, sql } = setup();
+  try {
+    const late = Date.parse('2027-03-17T12:00:00Z');
+    const next = Date.parse('2027-03-18T11:45:00Z');
+    let calls = 0;
+    const down = { async create() { calls++; throw new Error('unavailable'); }, async get() { throw new Error('unavailable'); } };
+    for (const offset of [0, 15, 30, 45]) {
+      const at = late + offset * 60_000;
+      assert.equal(await dispatchDueDeadline(db, down, at, at), 'retry');
+    }
+    assert.equal(await dispatchDueDeadline(db, down, late + 60 * 60_000, late + 60 * 60_000), 'terminal');
+    assert.equal(calls, 4);
+    assert.deepEqual({ ...sql.prepare('SELECT id, status, summary FROM run_history').get() },
+      { id: plannedId, status: 'failed', summary: 'workflow_dispatch_timeout' });
+    assert.equal(sql.prepare('SELECT next_run_at FROM goals').get()?.next_run_at, next);
+  } finally { sql.close(); }
+});
+
+test('dispatch timeout does not invalidate a still-held application lease', async () => {
+  const { db, sql } = setup();
+  try {
+    const live = { async create() {}, async get() { return { async status() { return { status: 'running' }; } }; } };
+    await dispatchDueDeadline(db, live, due, due);
+    const expiredDispatch = due + 60 * 60_000;
+    sql.prepare("UPDATE run_history SET status = 'running', lease_until = ? WHERE id = ?")
+      .run(expiredDispatch + 100, plannedId);
+    assert.equal(await dispatchDueDeadline(db, live, expiredDispatch, expiredDispatch), 'dispatched');
+    assert.equal(sql.prepare('SELECT status FROM run_history').get()?.status, 'running');
+    assert.equal(await dispatchDueDeadline(db, live, expiredDispatch + 100, expiredDispatch + 100), 'terminal');
+  } finally { sql.close(); }
 });

@@ -235,3 +235,19 @@ test('a Workflow lease conflict causes a safe retry and the replacement publishe
     assert.equal(sql.prepare('SELECT count(*) AS n FROM inbox_items').get()?.n, 0);
   } finally { sql.close(); }
 });
+
+test('a late successful check catches up once rather than replaying missed weekdays', async () => {
+  const { db, sql } = setup();
+  try {
+    const recovered = Date.parse('2027-02-04T13:00:00Z');
+    const next = Date.parse('2027-02-05T12:45:00Z');
+    await arm(db);
+    assert.equal(await dispatchDueDeadline(db, workflow, recovered, recovered), 'dispatched');
+    const options = { clock: () => recovered + 50, transport: async () => body('baseline') };
+    assert.equal(await runCanvasOccurrence(db, env, idFor(friday), options), 'completed');
+    assert.equal(await dispatchDueDeadline(db, workflow, recovered, recovered + 60), 'not_due');
+    assert.equal(await runCanvasOccurrence(db, env, idFor(friday), options), 'not_current');
+    assert.equal(sql.prepare('SELECT next_run_at FROM goals').get()?.next_run_at, next);
+    assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM run_history').get()?.n, 1);
+  } finally { sql.close(); }
+});

@@ -37,8 +37,10 @@ export class SchedulerProbe extends WorkflowEntrypoint {
           `BEGIN:VEVENT\r\nUID:extra-${i}\r\nDTSTART;VALUE=DATE:20270317\r\nEND:VEVENT`);
         sample = sample.replace('END:VCALENDAR', [...extras, 'END:VCALENDAR'].join('\r\n'));
       }
+      const attempt = await this.env.DB.prepare('SELECT created_at FROM run_history WHERE id = ?').bind(id).first();
+      const observed = Math.max(planned, attempt?.created_at ?? planned) + 50;
       const state = await runCanvasStep(this.env, { id }, {
-        clock: () => planned + 50,
+        clock: () => observed,
         transport: async destination => {
           if (destination !== url) throw new Error('Unexpected fixture destination');
           return new Response(sample, { headers: { 'Content-Type': 'text/calendar' } });
