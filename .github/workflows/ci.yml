@@ -41,3 +41,16 @@ jobs:
           curl -fsS -b /tmp/symind-cookies -H "Origin: $base" -X POST "$base/api/owner/logout" | grep -F '"authenticated":false'
           test "$(curl -s -b /tmp/symind-cookies -o /dev/null -w '%{http_code}' "$base/api/owner/settings")" = 401
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/planner-browser-smoke.mjs
+      - name: Verify real local Cron and Workflow dispatch
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          state="$(mktemp -d)"
+          config=wrangler.scheduler-test.jsonc
+          npx --no-install wrangler d1 migrations apply DB --local --config "$config" --persist-to "$state"
+          npx --no-install wrangler d1 execute DB --local --config "$config" --persist-to "$state" --file test/fixtures/scheduler-seed.sql
+          npx --no-install wrangler dev --local --ip 127.0.0.1 --port 8788 --config "$config" --persist-to "$state" > /tmp/symind-scheduler.log 2>&1 &
+          scheduler_pid=$!
+          trap 'kill "$scheduler_pid" 2>/dev/null || true; cat /tmp/symind-scheduler.log' EXIT
+          curl --noproxy '*' --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 --output /dev/null http://127.0.0.1:8788/
+          node scripts/scheduler-probe-smoke.mjs "$state"
