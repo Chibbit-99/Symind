@@ -14,6 +14,7 @@ const quarter = 15 * 60_000;
 const goalPath = '/api/owner/goals/school-day';
 const todayPath = '/api/owner/today/canvas';
 const inboxPath = '/api/owner/inbox';
+const activityPath = '/api/owner/activity';
 let cookie = '';
 
 function request(path, data) {
@@ -36,6 +37,7 @@ const health = await json('/api/health');
 assert.equal(health.service, 'symind');
 assert.equal((await request(todayPath)).status, 401);
 assert.equal((await request(inboxPath)).status, 401);
+assert.equal((await request(activityPath)).status, 401);
 const signIn = await request('/api/owner/login', { token });
 assert.equal(signIn.status, 200);
 cookie = signIn.headers.get('Set-Cookie').split(';')[0];
@@ -109,5 +111,11 @@ try {
   await runAt(switchAt + 2 * quarter, 'no_change');
   assert.equal((await json(inboxPath)).entries.length, 1);
   assert.equal(db.prepare('SELECT count(*) AS n FROM run_history').get().n, 3);
+  const activity = (await json(activityPath)).entries;
+  assert.deepEqual(activity.map(row => row.outcome), ['quiet', 'updated', 'baseline']);
+  assert.deepEqual(activity.map(row => row.scheduledAt),
+    [switchAt + 2 * quarter, switchAt + quarter, switchAt - quarter]);
+  assert(activity.every(row => Number.isSafeInteger(row.finishedAt)));
+  console.log('Rehearsal Activity: baseline, deadline change and quiet check are visible in order.');
   console.log('Enabled synthetic rehearsal: real local Cron, Workflow and D1 produced exactly one linked deadline move.');
 } finally { db.close(); }

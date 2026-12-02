@@ -1,3 +1,4 @@
+import { wireCanvasActivity } from './canvas-activity.ts';
 import { wireCanvasToday } from './canvas-today.ts';
 import { wireInbox } from './inbox.ts';
 import { wireGoals } from './goals.ts';
@@ -27,6 +28,7 @@ const showPlanner = wirePlanner();
 const showCanvas = wireCanvasConnection();
 const showGoals = wireGoals();
 const showInbox = wireInbox();
+const showActivity = wireCanvasActivity();
 const showCanvasToday = wireCanvasToday();
 
 async function ownerAccess() {
@@ -46,6 +48,7 @@ async function ownerAccess() {
     showCanvas(signedIn);
     showGoals(signedIn);
     showInbox(signedIn);
+    showActivity(signedIn);
     showCanvasToday(signedIn);
   };
 

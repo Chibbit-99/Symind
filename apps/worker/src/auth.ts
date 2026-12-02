@@ -1,3 +1,4 @@
+import { canvasActivity } from './canvas-activity.ts';
 import { canvasToday } from './canvas-today.ts';
 import { inboxPage, inboxReadState } from './inbox.ts';
 import { schoolDayGoalStatus, updateSchoolDayGoal } from './school-day-goal.ts';
@@ -89,7 +90,9 @@ export async function ownerRoute(request: Request, env: CanvasEnv, url: URL, now
   const schoolDayGoal = path === '/api/owner/goals/school-day';
   const inbox = path === '/api/owner/inbox';
   const settingsRoute = canvas || schoolDayGoal || inbox;
-  const method = settingsRoute ? (request.method === 'POST' ? 'POST' : 'GET') : path === '/api/owner/session' || path === '/api/owner/settings' || path === '/api/owner/today/canvas' ? 'GET' :
+  const activity = path === '/api/owner/activity';
+  const readRoute = activity || path === '/api/owner/session' || path === '/api/owner/settings' || path === '/api/owner/today/canvas';
+  const method = settingsRoute ? (request.method === 'POST' ? 'POST' : 'GET') : readRoute ? 'GET' :
     path === '/api/owner/login' || path === '/api/owner/logout' ? 'POST' : null;
   if (!method) return json({ error: 'not_found' }, 404);
   if (request.method !== method) return json({ error: 'method_not_allowed' }, 405, { Allow: settingsRoute ? 'GET, POST' : method });
@@ -135,6 +138,7 @@ export async function ownerRoute(request: Request, env: CanvasEnv, url: URL, now
     }
     if (!session) return json({ error: 'unauthorized' }, 401);
     if (path === '/api/owner/today/canvas') return json(await canvasToday(db, env, nowMs));
+    if (activity) return json(await canvasActivity(db));
     if (inbox) {
       if (method === 'POST') {
         const result = await inboxReadState(db, await smallJson(request), nowMs);

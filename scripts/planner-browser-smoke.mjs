@@ -12,7 +12,8 @@ try {
   const canvasApi = '/api/owner/connections/canvas';
   const todayApi = '/api/owner/today/canvas';
   const inboxApi = '/api/owner/inbox';
-  const allowed = new Set(['/api/owner/session', '/api/owner/login', '/api/owner/logout', '/api/health', canvasApi, goalApi, inboxApi, todayApi]);
+  const activityApi = '/api/owner/activity';
+  const allowed = new Set(['/api/owner/session', '/api/owner/login', '/api/owner/logout', '/api/health', canvasApi, goalApi, inboxApi, todayApi, activityApi]);
   await context.route('**/*', route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -35,6 +36,9 @@ try {
   assert.equal((await context.request.get(origin + inboxApi)).status(), 401);
   assert.equal((await context.request.get(origin + todayApi)).status(), 401);
   assert.equal(await page.locator('#inbox').isVisible(), false);
+  const activity = page.locator('#activity');
+  assert.equal(await activity.isVisible(), false);
+  assert.equal((await context.request.get(origin + activityApi)).status(), 401);
   assert.equal((await context.request.get(origin + canvasApi)).status(), 401);
   assert.equal((await context.request.get(origin + goalApi)).status(), 401);
   assert.equal((await context.request.post(origin + goalApi, {
@@ -46,6 +50,11 @@ try {
   await page.getByLabel('Owner access token').fill(token);
   await page.getByRole('button', { name: 'Sign in' }).click();
 
+  await page.getByRole('link', { name: 'Activity', exact: true }).click();
+  await activity.getByText('No deadline changes', { exact: true }).waitFor();
+  assert.equal(await activity.locator('time').count(), 2);
+  await activity.getByRole('button', { name: 'Refresh activity' }).click();
+  await activity.getByText('No deadline changes', { exact: true }).waitFor();
   const inbox = page.locator('#inbox');
   await page.getByRole('link', { name: 'Inbox', exact: true }).click();
   const notice = inbox.getByRole('heading', { name: 'Deadline moved: <em>Synthetic maths</em>' });
@@ -102,6 +111,10 @@ try {
   assert.equal(await page.locator('#planner').isVisible(), false);
   assert.equal(await page.locator('#draft-groups').textContent(), '');
   assert.equal(await inbox.isVisible(), false);
+  assert.equal(await activity.isVisible(), false);
+  assert.equal(await activity.locator('#activity-items').textContent(), '');
+  assert.equal((await context.request.get(origin + activityApi)).status(), 401);
+  console.log('Browser Activity: recent quiet check, refresh and private sign-out passed.');
   assert.equal(await inbox.locator('#inbox-items').textContent(), '');
   assert.equal((await context.request.get(origin + inboxApi)).status(), 401);
   assert.equal((await context.request.get(origin + todayApi)).status(), 401);
