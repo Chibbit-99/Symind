@@ -49,6 +49,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 
 - [ ] Add the companion's local SQLite database, local full-text index, and clear export, backup and restore controls before saving full notes, chat transcripts, or flashcard libraries. Keep local browser packaging separate until its milestone.
 - [ ] Define what leaves the device, with explicit opt-in for owner-selected data needed by an always-on goal. Sync approved records and eligible archives by stable IDs and revisions in bounded batches. Test offline edits, missed reconnection, duplicate delivery, and data removal.
+- [x] Prune old, quiet Canvas run summaries in bounded batches; preserve all Inbox items and their linked runs.
 - [ ] Bound D1 snapshots, recent activity, and usage counters. Keep pending approvals, unread items and necessary deduplication state intact; show stale, waiting-for-device and quota states. Verify no notes, chat transcripts, or unapproved material are copied to D1.
 
 - [ ] Implement server-side OpenAI-compatible Chat Completions and Anthropic-compatible Messages adapters with custom HTTPS base URLs and model IDs. Bind keys to owner-approved public endpoints, keep them in Worker secrets, block private destinations and redirects, and redact prompts and secrets from logs.
