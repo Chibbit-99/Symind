@@ -1,8 +1,9 @@
 import type { ApiError, Health } from '../../../packages/shared/src/contracts.ts';
 
-import { ownerRoute, type OwnerEnv } from './auth.ts';
+import { ownerRoute } from './auth.ts';
+import type { CanvasEnv } from './canvas-config.ts';
 
-interface Env extends OwnerEnv {
+interface Env extends CanvasEnv {
   ASSETS: { fetch(request: Request): Promise<Response> };
 }
 

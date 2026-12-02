@@ -21,6 +21,8 @@ jobs:
           npm run db:local
           TOKEN="$(node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))")"
           printf 'OWNER_ACCESS_TOKEN="%s"\nALLOW_LOCAL_HTTP="1"\n' "$TOKEN" > .dev.vars
+          KEY="$(node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))")"
+          printf 'CANVAS_ORIGIN="https://symind-fixture.instructure.com"\nCONNECTOR_ENCRYPTION_KEY="%s"\n' "$KEY" >> .dev.vars
           npx --no-install wrangler dev --local --ip 127.0.0.1 > /tmp/symind-worker.log 2>&1 &
           worker_pid=$!
           trap 'kill "$worker_pid" 2>/dev/null || true; cat /tmp/symind-worker.log' EXIT

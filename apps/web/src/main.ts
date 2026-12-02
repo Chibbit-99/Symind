@@ -1,3 +1,4 @@
+import { wireCanvasConnection } from './canvas.ts';
 import { wirePlanner } from './planner.ts';
 import { wireCalendarPreview } from './calendar.ts';
 import { isHealth } from '../../../packages/shared/src/contracts.ts';
@@ -20,6 +21,7 @@ async function showServiceState() {
 void showServiceState();
 const showCalendar = wireCalendarPreview();
 const showPlanner = wirePlanner();
+const showCanvas = wireCanvasConnection();
 
 async function ownerAccess() {
   const status = document.getElementById('owner-status');
@@ -35,6 +37,7 @@ async function ownerAccess() {
     logout.hidden = !signedIn;
     showCalendar(signedIn);
     showPlanner(signedIn);
+    showCanvas(signedIn);
   };
 
   form.addEventListener('submit', async event => {

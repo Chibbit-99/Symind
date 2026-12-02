@@ -1,3 +1,6 @@
+import { canvasStatus, setCanvasConfig } from './canvas-config.ts';
+import type { CanvasEnv } from './canvas-config.ts';
+
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const ttl = 12 * 60 * 60;
 const utf8 = new TextEncoder();
@@ -76,12 +79,13 @@ async function smallJson(request: Request): Promise<unknown> {
   finally { reader.releaseLock(); }
 }
 
-export async function ownerRoute(request: Request, env: OwnerEnv, url: URL) {
+export async function ownerRoute(request: Request, env: CanvasEnv, url: URL) {
   const path = url.pathname;
-  const method = path === '/api/owner/session' || path === '/api/owner/settings' ? 'GET' :
+  const canvas = path === '/api/owner/connections/canvas';
+  const method = canvas ? (request.method === 'POST' ? 'POST' : 'GET') : path === '/api/owner/session' || path === '/api/owner/settings' ? 'GET' :
     path === '/api/owner/login' || path === '/api/owner/logout' ? 'POST' : null;
   if (!method) return json({ error: 'not_found' }, 404);
-  if (request.method !== method) return json({ error: 'method_not_allowed' }, 405, { Allow: method });
+  if (request.method !== method) return json({ error: 'method_not_allowed' }, 405, { Allow: canvas ? 'GET, POST' : method });
   const target = cookieTarget(url, env);
   const { DB: db, OWNER_ACCESS_TOKEN: secret } = env;
   if (!target || !db || !secret || !tokenPattern.test(secret)) return json({ error: 'owner_setup_required' }, 503);
@@ -123,6 +127,13 @@ export async function ownerRoute(request: Request, env: OwnerEnv, url: URL) {
       return json(session ? { authenticated: true, expiresAt: session.expires_at } : { authenticated: false });
     }
     if (!session) return json({ error: 'unauthorized' }, 401);
+    if (canvas) {
+      if (method === 'GET') return json(await canvasStatus(db, env));
+      const result = await setCanvasConfig(db, env, await smallJson(request));
+      if (result === 'setup') return json({ error: 'canvas_setup_required' }, 503);
+      if (result === 'invalid') return json({ error: 'invalid_canvas_feed' }, 400);
+      return json({ saved: result === 'saved' });
+    }
     const settings = await db.prepare('SELECT time_zone FROM owner_settings WHERE singleton = 1').first<{ time_zone: string }>();
     return json({ timeZone: settings?.time_zone ?? null });
   } catch {

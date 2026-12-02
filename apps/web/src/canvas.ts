@@ -1,0 +1,69 @@
+const path = '/api/owner/connections/canvas';
+
+export function wireCanvasConnection() {
+  const panel = document.getElementById('canvas-connection');
+  const status = document.getElementById('canvas-status');
+  const form = document.querySelector<HTMLFormElement>('#canvas-form');
+  const input = document.querySelector<HTMLInputElement>('#canvas-url');
+  const remove = document.querySelector<HTMLButtonElement>('#canvas-remove');
+  const save = form?.querySelector('button');
+  if (!panel || !status || !form || !input || !remove || !save) return (_visible: boolean) => {};
+
+  let cycle = 0;
+  const setBusy = (busy: boolean) => { remove.disabled = busy; save.disabled = busy; };
+  const refresh = async (attempt: number, message?: string) => {
+    const response = await fetch(path, { cache: 'no-store' });
+    if (!response.ok) throw new Error('Canvas settings unavailable.');
+    const state: { available: boolean; saved: boolean; ready: boolean } = await response.json();
+    if (cycle !== attempt) return;
+    form.hidden = !state.available;
+    remove.hidden = !state.saved;
+    status.textContent = message ?? (state.ready ? 'Private feed saved. Sync is not enabled yet.' :
+      state.saved ? 'The saved feed must be re-entered or disconnected after a configuration change.' :
+      state.available ? 'No private feed is saved.' : 'Canvas is not configured for this deployment.');
+  };
+  const update = async (value: { action: 'save'; url: string } | { action: 'remove' }) => {
+    if (panel.hidden || save.disabled) return;
+    const attempt = ++cycle;
+    setBusy(true);
+    status.textContent = 'Updating Canvas settings…';
+    try {
+      const response = await fetch(path, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value),
+      });
+      if (cycle !== attempt) return;
+      if (!response.ok) throw new Error(response.status === 400 ?
+        'Use the HTTPS calendar feed link from this deployment’s approved Canvas school.' :
+        'Canvas settings could not be updated. Sign in again if your session expired.');
+      await refresh(attempt, value.action === 'save' ?
+        'Private feed saved. Sync is not enabled yet.' : 'Canvas disconnected.');
+    } catch (error) {
+      if (cycle === attempt) status.textContent = error instanceof Error ? error.message : 'Canvas settings unavailable.';
+    } finally {
+      if (cycle === attempt) setBusy(false);
+    }
+  };
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const url = input.value.trim();
+    input.value = '';
+    void update({ action: 'save', url });
+  });
+  remove.addEventListener('click', () => { void update({ action: 'remove' }); });
+
+  return (visible: boolean) => {
+    const attempt = ++cycle;
+    panel.hidden = !visible;
+    status.textContent = visible ? 'Checking Canvas settings…' : '';
+    form.hidden = true;
+    remove.hidden = true;
+    input.value = '';
+    setBusy(true);
+    if (!visible) return;
+    void refresh(attempt).catch(() => {
+      if (cycle === attempt) status.textContent = 'Canvas settings unavailable.';
+    }).finally(() => {
+      if (cycle === attempt) setBusy(false);
+    });
+  };
+}
