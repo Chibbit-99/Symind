@@ -118,3 +118,14 @@ rather than replaying every missed weekday. A stuck dispatch has an hour
 from its first attempt to reach the Workflow; after that, an unclaimed or
 expired occurrence is marked failed and the next weekday remains scheduled.
 A running check with a live lease is not interrupted by that timeout.
+
+### Local companion storage foundation
+
+The Node-only module `apps/desktop/src/study-store.mjs` opens a versioned SQLite
+database at an explicit absolute path. It is not wired into the web app,
+Worker, or an installer. It supports local note writes and full-text search.
+Run the synthetic checks with `node --test test/study-store.test.ts`.
+An eventual companion must put the database in a private per-user local folder,
+not a repository or synced folder. At-rest protection depends on the operating
+system; this module does not encrypt the database. Backup, export and restore
+controls are not enabled yet. Use synthetic data until those controls ship.

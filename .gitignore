@@ -10,3 +10,6 @@ dist/
 # Account-specific owner configs, never source-controlled.
 wrangler.rehearsal.local.jsonc
 wrangler.pilot.local.jsonc
+
+# Local companion archive files are not source-controlled.
+symind-study.sqlite*

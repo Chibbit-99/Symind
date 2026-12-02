@@ -120,3 +120,17 @@ jobs:
           curl --noproxy '*' --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 \
             --output /dev/null http://127.0.0.1:8791/api/health
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/rehearsal-worker-smoke.mjs "$state" "$SWITCH"
+
+  desktop-storage:
+    name: Local SQLite on ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test test/study-store.test.ts
