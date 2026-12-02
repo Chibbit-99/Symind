@@ -6,13 +6,15 @@ Start with **one calendar feed → one recurring goal → one source-linked upda
 
 ## 0. Set up the project and private deployment
 
-- [ ] Create a TypeScript workspace with a static web app, Cloudflare Worker, and shared contracts. Add desktop and Chrome extension packages when those milestones begin.
-- [ ] Set up linting, type checking, and a test command. Add test fixtures with synthetic calendar and student data.
+- [x] Create a TypeScript workspace with a static web app, Cloudflare Worker, and shared contracts. Add desktop and Chrome extension packages when those milestones begin.
+- [x] Set up linting, type checking, and a test command. Add test fixtures with synthetic calendar and student data.
 - [ ] Configure Wrangler for local development and the personal deployment. Serve compiled web assets alongside the Worker API.
 - [ ] Create and bind D1. Add migrations for owner settings, connections, source records, goals, run history, and inbox items. Index due goals and per-source record IDs.
 - [ ] Implement owner sign-in, session expiry, and authorization for student-data endpoints. Verify that requests from an unauthenticated client cannot read or change private data.
 - [ ] Define configuration and secrets for authentication and connector encryption. Add BYOK, OAuth, Browser Run, and Web Push settings when their features ship.
 - [ ] Document a fresh install, migration, deployment, and smoke test on the default Worker hostname where supported. Record which steps are provisioning, configuration, and local installs.
+
+Initial foundation: the local D1 binding applies `0001_foundation.sql` with the required planner tables and indexes. Remote D1 has not been provisioned. Access stays closed to student data until owner sign-in is implemented. CI builds and tests only; it does not deploy.
 
 ## 1. Ship the always-on planner
 

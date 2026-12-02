@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "dist/public"
+  },
+  "include": ["apps/web/src/**/*.ts", "packages/shared/src/**/*.ts"]
+}
