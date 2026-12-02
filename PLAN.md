@@ -52,6 +52,10 @@ A scheduled run reads the current goal and connection permissions, gathers only 
 
 Use a stable ID for each scheduled occurrence and for each external action. Recheck the goal, permission, and approval before acting, and reconcile uncertain write responses before attempting the write again. Stop future runs when a goal is paused. Keep manual tasks, synced deadlines, and rules-based reminders available if the AI key is missing or out of quota.
 
+## Web app design reference
+
+Use the archived [Symind UI Lab](docs/design/ui-lab/README.md) as the visual basis for the real web app. Reuse its layout, typography, colors, and responsive navigation while wiring real states from the private app. Keep sample data, simulated connections, and mock actions out of the production runtime.
+
 ## Bring your own AI endpoint
 
 Support **OpenAI-compatible Chat Completions** and **Anthropic-compatible Messages** as two server-side adapters. Neither requires an OpenAI or Anthropic account when using a compatible third-party service. A custom profile accepts the protocol, a base HTTPS URL reachable from the Worker, a model ID, and the owner’s own key. Document the supported request/auth contract. Start with ordinary chat and detect missing optional capabilities such as streaming, tool calls, or structured output instead of assuming every compatible endpoint supports them. No on-device inference or Symind-supplied API keys.
