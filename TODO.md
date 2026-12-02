@@ -51,7 +51,8 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 
 ## 2. Add local storage, BYOK chat, memory, and study tools
 
-- [ ] Add the companion's local SQLite database, local full-text index, and clear export, backup and restore controls before saving full notes, chat transcripts, or flashcard libraries. Keep local browser packaging separate until its milestone.
+- [x] Add a device-local SQLite foundation with versioned schema, revision-checked writes, and an FTS5 index. Verify Linux and Windows with synthetic notes.
+- [ ] Add clear export, backup and restore controls before enabling durable notes, chat transcripts, or flashcard libraries in the app. Keep local browser packaging separate.
 - [ ] Define what leaves the device, with explicit opt-in for owner-selected data needed by an always-on goal. Sync approved records and eligible archives by stable IDs and revisions in bounded batches. Test offline edits, missed reconnection, duplicate delivery, and data removal.
 - [x] Prune old, quiet Canvas run summaries in bounded batches; preserve all Inbox items and their linked runs.
 - [ ] Bound D1 snapshots, recent activity, and usage counters. Keep pending approvals, unread items and necessary deduplication state intact; show stale, waiting-for-device and quota states. Verify no notes, chat transcripts, or unapproved material are copied to D1.
