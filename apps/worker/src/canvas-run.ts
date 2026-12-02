@@ -1,18 +1,18 @@
+import { canvasDeadlineNotices } from './canvas-deadline-notices.ts';
 import { nextWeekdayOccurrence } from '../../../packages/shared/src/weekday-schedule.ts';
 import type { SessionDb } from './auth.ts';
-import { canvasCachePayload, prioritizeCanvasRecords } from './canvas-cache.ts';
+import { canvasCachePayload } from './canvas-cache.ts';
 import { CANVAS_CONNECTION_ID } from './canvas-config.ts';
 import type { CanvasEnv } from './canvas-config.ts';
-import { movedDeadlines, readCanvasSnapshot } from './canvas-snapshot.ts';
+import { readCanvasSnapshot } from './canvas-snapshot.ts';
 import type { CanvasRecord } from './canvas-snapshot.ts';
 import { SCHOOL_DAY_GOAL_ID } from './school-day-goal.ts';
 
 const leaseMs = 90_000;
-const maxNotices = 12;
 type Input = {
   created_at: number; scheduled_at: number; config_revision: number; encrypted_config: string;
   time_zone: string; schedule_json: string; prior_at: number | null; last_ok: number | null;
-  records_json: string | null;
+  records_json: string | null; goal_revision: number; previous_goal_revision: number | null;
 };
 type Transport = NonNullable<Parameters<typeof readCanvasSnapshot>[2]>;
 
@@ -42,7 +42,13 @@ export async function runCanvasOccurrence(
   }
   const input = await db.prepare(`
     SELECT r.created_at, r.scheduled_at, c.config_revision, c.encrypted_config,
-      g.time_zone, g.schedule_json, k.attempted_at AS prior_at, k.succeeded_at AS last_ok, k.records_json
+      g.time_zone, g.schedule_json, k.attempted_at AS prior_at, k.succeeded_at AS last_ok, k.records_json,
+      r.goal_revision,
+      (SELECT old.goal_revision FROM run_history old
+        WHERE old.goal_id = r.goal_id AND old.source_revision = r.source_revision
+          AND old.status = 'completed' AND old.finished_at <= k.succeeded_at
+          AND old.scheduled_at < r.scheduled_at AND old.scheduled_at >= r.scheduled_at - 32 * 86400000
+        ORDER BY old.scheduled_at DESC LIMIT 1) AS previous_goal_revision
     FROM run_history r JOIN goals g ON g.id = r.goal_id JOIN connections c ON c.id = g.source_id
     LEFT JOIN canvas_working_cache k ON k.connection_id = c.id AND k.config_revision = c.config_revision
     WHERE r.id = ? AND r.status = 'running' AND r.claim_token = ? AND r.lease_until > ?
@@ -60,17 +66,11 @@ export async function runCanvasOccurrence(
   if (!next) throw new Error('Current weekday schedule could not be resolved.');
   const payload = snapshot.ok ? canvasCachePayload(snapshot.records, observed, input.time_zone) :
     input.records_json ?? '[]';
-  const linkedMoves = snapshot.ok && input.last_ok !== null ?
-    movedDeadlines(JSON.parse(input.records_json ?? '[]') as CanvasRecord[], snapshot.records)
-      .filter(item => item.sourceUrl !== null) : [];
-  const prioritized = prioritizeCanvasRecords(linkedMoves, observed, input.time_zone);
-  const overflow = prioritized.length > maxNotices ? prioritized.length - (maxNotices - 1) : 0;
-  const notices = prioritized.slice(0, overflow ? maxNotices - 1 : maxNotices).map(item => ({
-    key: item.uid, title: `Deadline moved: ${item.title}`, url: item.sourceUrl,
-  }));
-  if (overflow) notices.push({ key: 'moved-deadline-overflow',
-    title: `${overflow} other deadlines moved. Check your Canvas calendar for details.`, url: null });
-  const summary = snapshot.ok ? (input.last_ok === null ? 'baseline' : notices.length ? 'deadline_moved' : 'no_change') : snapshot.reason;
+  const changes = snapshot.ok && input.last_ok !== null ?
+    canvasDeadlineNotices(JSON.parse(input.records_json ?? '[]') as CanvasRecord[], snapshot.records,
+      input.last_ok, observed, input.time_zone, input.goal_revision === input.previous_goal_revision) : { notices: [], summary: 'baseline' };
+  const { notices } = changes;
+  const summary = snapshot.ok ? changes.summary : snapshot.reason;
   const terminal = snapshot.ok ? 'completed' : 'failed';
 
   // Every downstream write selects this exact fenced terminal transition. The batch is

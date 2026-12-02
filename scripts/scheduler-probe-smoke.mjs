@@ -117,14 +117,25 @@ try {
   assert.deepEqual(limited.deadlines.find(row => row.title === chemistry.title), chemistry);
   assert.equal(db.prepare('SELECT count(*) AS count FROM inbox_items').get().count, 1);
   console.log('Local Canvas pilot: over-budget feed preserved the prior snapshot and generated no partial notice.');
-  const removed = await ownerRequest('/api/owner/connections/canvas', wednesday + 200, cookie, { action: 'remove' });
+  const fridayAfter = Date.parse('2027-03-19T11:45:00Z');
+  await trigger(thursday);
+  await waitForCompleted(thursday, fridayAfter);
+  const passed = db.prepare(`SELECT title, source_url FROM inbox_items
+    WHERE change_id = 'passed:event-assignment-41'`).get();
+  assert.equal(passed.title, 'Due date passed: Chemistry lab notes');
+  assert.equal(passed.source_url, notices[0].source_url);
+  await trigger(thursday);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM inbox_items').get().n, 2);
+  console.log('Local Canvas deadline crossing: one date-passed notice after a failed check; replay stayed quiet.');
+  await signInAt(thursday + 100);
+  const removed = await ownerRequest('/api/owner/connections/canvas', thursday + 200, cookie, { action: 'remove' });
   assert.equal(removed.status, 200);
-  const disconnected = await today(wednesday + 201);
+  const disconnected = await today(thursday + 201);
   assert.equal(disconnected.state, 'disconnected');
   assert.deepEqual(disconnected.deadlines, []);
-  const inbox = await ownerRequest('/api/owner/inbox', wednesday + 201, cookie);
+  const inbox = await ownerRequest('/api/owner/inbox', thursday + 201, cookie);
   assert.equal(inbox.status, 200);
-  assert.equal((await inbox.json()).entries[0].title, notices[0].title);
+  assert.equal((await inbox.json()).entries.some(entry => entry.title === notices[0].title), true);
   console.log('Local scheduled Canvas: baseline, one linked inbox update, replay, and next weekday across DST passed.');
   console.log('Local Today: authenticated projection, weekend gap, overdue tick, moved deadline and disconnect retaining Inbox passed.');
 } finally { db.close(); }
