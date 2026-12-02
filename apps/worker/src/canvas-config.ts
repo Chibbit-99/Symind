@@ -1,7 +1,7 @@
 import type { OwnerEnv, SessionDb } from './auth.ts';
 
 const utf8 = new TextEncoder();
-const id = 'canvas-pilot';
+export const CANVAS_CONNECTION_ID = 'canvas-pilot';
 const context = utf8.encode('symind:canvas-pilot:feed:v1');
 
 export interface CanvasEnv extends OwnerEnv {
@@ -70,7 +70,7 @@ export async function unsealCanvasUrl(sealed: string, env: CanvasEnv): Promise<s
 export async function canvasStatus(db: SessionDb, env: CanvasEnv) {
   const row = await db.prepare(
     "SELECT encrypted_config FROM connections WHERE id = ? AND kind = 'ical' AND enabled = 1",
-  ).bind(id).first<{ encrypted_config: string | null }>();
+  ).bind(CANVAS_CONNECTION_ID).first<{ encrypted_config: string | null }>();
   return {
     available: Boolean(await config(env)),
     saved: Boolean(row?.encrypted_config),
@@ -82,7 +82,7 @@ export async function setCanvasConfig(db: SessionDb, env: CanvasEnv, input: unkn
   if (!input || typeof input !== 'object' || !('action' in input)) return 'invalid';
   if (input.action === 'remove') {
     await db.prepare(`UPDATE connections SET enabled = 0, encrypted_config = NULL, last_success_at = NULL,
-      config_revision = config_revision + 1 WHERE id = ? AND kind = 'ical' AND enabled = 1`).bind(id).run();
+      config_revision = config_revision + 1 WHERE id = ? AND kind = 'ical' AND enabled = 1`).bind(CANVAS_CONNECTION_ID).run();
     return 'removed';
   }
   if (input.action !== 'save' || !('url' in input)) return 'invalid';
@@ -95,6 +95,6 @@ export async function setCanvasConfig(db: SessionDb, env: CanvasEnv, input: unkn
   await db.prepare(`INSERT INTO connections (id, kind, label, enabled, encrypted_config)
     VALUES (?, 'ical', 'Canvas calendar', 1, ?)
     ON CONFLICT(id) DO UPDATE SET enabled = 1, encrypted_config = excluded.encrypted_config,
-      last_success_at = NULL, config_revision = connections.config_revision + 1`).bind(id, sealed).run();
+      last_success_at = NULL, config_revision = connections.config_revision + 1`).bind(CANVAS_CONNECTION_ID, sealed).run();
   return 'saved';
 }

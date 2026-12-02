@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import type { Statement } from '../apps/worker/src/auth.ts';
+import { readCanvasWorkingSet, saveCanvasObservation } from '../apps/worker/src/canvas-cache.ts';
+import { setCanvasConfig } from '../apps/worker/src/canvas-config.ts';
+import type { CanvasRecord } from '../apps/worker/src/canvas-snapshot.ts';
+
+const time = Date.parse('2027-01-28T10:00:00Z');
+const origin = 'https://symind-fixture.instructure.com';
+const env = { CANVAS_ORIGIN: origin, CONNECTOR_ENCRYPTION_KEY: Buffer.alloc(32, 21).toString('base64url') };
+const link = `${origin}/feeds/calendars/synthetic-config_123456.ics`;
+const item = (uid: string, value = '2027-01-29', kind: CanvasRecord['kind'] = 'deadline'): CanvasRecord => ({
+  uid, title: 'Synthetic assignment', kind, when: { kind: 'date', value }, sourceUrl: null,
+});
+
+function fixture() {
+  const sql = new DatabaseSync(':memory:');
+  sql.exec('PRAGMA foreign_keys = ON');
+  for (const name of ['0001_foundation', '0002_owner_sessions', '0003_canvas_config_revision', '0004_canvas_working_cache']) {
+    sql.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), 'utf8'));
+  }
+  const db = {
+    prepare(query: string) {
+      const stmt = sql.prepare(query);
+      let args: (string | number)[] = [];
+      const handle: Statement = {
+        bind: (...values) => { args = values; return handle; },
+        first: async <T>() => (stmt.get(...args) ?? null) as T | null,
+        run: async () => stmt.run(...args),
+      };
+      return handle;
+    },
+    batch: async () => { throw new Error('Not expected'); },
+  };
+  return { sql, db };
+}
+
+test('keeps the last good normalized records when a refresh fails, marks them stale and recovers', async () => {
+  const { db, sql } = fixture();
+  try {
+    await setCanvasConfig(db, env, { action: 'save', url: link });
+    assert.equal(await readCanvasWorkingSet(db, time), null);
+    assert.equal(await saveCanvasObservation(db, 1, time, { ok: true, records: [item('first')] }), true);
+    assert.equal((await readCanvasWorkingSet(db, time))?.stale, false);
+    await saveCanvasObservation(db, 1, time + 1, { ok: false, reason: 'rate_limited' });
+    assert.deepEqual(await readCanvasWorkingSet(db, time + 1), {
+      attemptedAt: time + 1, lastSuccess: time, diagnostic: 'rate_limited', stale: true, records: [item('first')],
+    });
+    assert.equal(await saveCanvasObservation(db, 1, time + 2, { ok: true, records: [item('second')] }), true);
+    assert.equal((await readCanvasWorkingSet(db, time + 2))?.stale, false);
+    assert.equal((await readCanvasWorkingSet(db, time + 2))?.records[0]?.uid, 'second');
+    assert.equal((await readCanvasWorkingSet(db, time + 36 * 3_600_000 + 2))?.stale, true);
+  } finally { sql.close(); }
+});
+
+test('rejects old and duplicate attempts, purges data on revision changes and refuses disconnected writes', async () => {
+  const { db, sql } = fixture();
+  try {
+    await setCanvasConfig(db, env, { action: 'save', url: link });
+    assert.equal(await saveCanvasObservation(db, 1, time, { ok: false, reason: 'invalid_calendar' }), true);
+    assert.equal((await readCanvasWorkingSet(db, time))?.lastSuccess, null);
+    assert.equal(await saveCanvasObservation(db, 1, time, { ok: true, records: [item('duplicate')] }), false);
+    assert.equal(await saveCanvasObservation(db, 1, time - 1, { ok: true, records: [item('late')] }), false);
+    await setCanvasConfig(db, env, { action: 'save', url: link });
+    assert.equal(await readCanvasWorkingSet(db, time), null);
+    assert.equal(sql.prepare('SELECT count(*) AS n FROM canvas_working_cache').get()?.n, 0);
+    assert.equal(await saveCanvasObservation(db, 1, time + 5, { ok: true, records: [item('superseded')] }), false);
+    assert.equal(await saveCanvasObservation(db, 2, time + 4, { ok: true, records: [item('current')] }), true);
+    await setCanvasConfig(db, env, { action: 'remove' });
+    assert.equal(await readCanvasWorkingSet(db, time + 5), null);
+    assert.equal(sql.prepare('SELECT count(*) AS n FROM canvas_working_cache').get()?.n, 0);
+    assert.equal(await saveCanvasObservation(db, 3, time + 6, { ok: true, records: [item('disconnected')] }), false);
+  } finally { sql.close(); }
+});
+
+test('caps the near-term projection and gives deadlines priority without keeping a raw feed', async () => {
+  const { db, sql } = fixture();
+  try {
+    await setCanvasConfig(db, env, { action: 'save', url: link });
+    const events = Array.from({ length: 100 }, (_, i) => item(`meeting-${i}`, '2027-01-28', 'event'));
+    const subset = [item('too-old', '2026-10-03'), item('too-far', '2027-12-31'), ...events, item('priority')];
+    assert.equal(await saveCanvasObservation(db, 1, time, { ok: true, records: subset }), true);
+    const view = await readCanvasWorkingSet(db, time);
+    assert.equal(view?.records.length, 64);
+    assert.equal(view?.records[0]?.uid, 'priority');
+    assert.equal(view?.records.some(x => x.uid === 'too-old' || x.uid === 'too-far'), false);
+    const row = sql.prepare('SELECT records_json FROM canvas_working_cache').get();
+    assert.equal(String(row?.records_json).includes('synthetic-config'), false);
+    assert.equal((await readCanvasWorkingSet(db, time + 45 * 86_400_000))?.records.length, 0);
+  } finally { sql.close(); }
+});

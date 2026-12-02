@@ -4,9 +4,9 @@ import { canvasOrigin, unsealCanvasUrl } from './canvas-config.ts';
 import type { CanvasEnv } from './canvas-config.ts';
 
 type Transport = (url: string, init: RequestInit) => Promise<Response>;
-type Source = { uid: string; title: string; kind: 'event' | 'deadline'; when: CalendarTime; sourceUrl: string | null };
+export type CanvasRecord = { uid: string; title: string; kind: 'event' | 'deadline'; when: CalendarTime; sourceUrl: string | null };
 type Failure = 'configuration' | 'unavailable' | 'rate_limited' | 'rejected' | 'too_large' | 'invalid_calendar';
-export type Snapshot = { ok: true; records: Source[] } | { ok: false; reason: Failure };
+export type Snapshot = { ok: true; records: CanvasRecord[] } | { ok: false; reason: Failure };
 const fail = (reason: Failure): Snapshot => ({ ok: false, reason });
 
 function canvasSource(raw: string | null, origin: string): { href: string; type: string; id: string } | null {
@@ -71,7 +71,7 @@ async function collect(url: string, origin: string, transport: Transport, stop: 
     // A partially understood provider snapshot must not become the new authoritative baseline.
     if (parsed.skipped) return fail('invalid_calendar');
     const unique = new Set<string>();
-    const records: Source[] = [];
+    const records: CanvasRecord[] = [];
     for (const item of parsed.items) {
       if (item.when.kind === 'floating' || unique.has(item.uid)) return fail('invalid_calendar');
       unique.add(item.uid);
@@ -102,7 +102,7 @@ export async function readCanvasSnapshot(sealed: string, env: CanvasEnv,
   finally { clearTimeout(timer); }
 }
 
-export function movedDeadlines(previous: Source[], current: Source[]): Source[] {
+export function movedDeadlines(previous: CanvasRecord[], current: CanvasRecord[]): CanvasRecord[] {
   const byId = new Map(previous.map(item => [item.uid, item]));
   return current.filter(item => {
     const old = byId.get(item.uid);
