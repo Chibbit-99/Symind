@@ -2,7 +2,10 @@
 export const MAX_CALENDAR_BYTES = 256 * 1024;
 export const MAX_CALENDAR_ITEMS = 250;
 const MAX_LINE = 8192;
-const MAX_LINES = 16000;
+export const MAX_SNAPSHOT_BYTES = 512 * 1024;
+const MAX_SNAPSHOT_ITEMS = 1200;
+const PREVIEW_LIMITS = { bytes: MAX_CALENDAR_BYTES, items: MAX_CALENDAR_ITEMS, lines: 16000, strict: false };
+const SNAPSHOT_LIMITS = { bytes: MAX_SNAPSHOT_BYTES, items: MAX_SNAPSHOT_ITEMS, lines: 32000, strict: true };
 
 export type CalendarTime =
   | { kind: 'date'; value: string }
@@ -19,8 +22,8 @@ export type CalendarItem = {
 type Property = { value: string; parameters: Map<string, string> };
 export type CalendarPreview = { items: CalendarItem[]; skipped: number };
 
-function unfold(bytes: Uint8Array): string[] {
-  if (bytes.length > MAX_CALENDAR_BYTES) throw new Error('Choose a calendar file of 256 KiB or less.');
+function unfold(bytes: Uint8Array, limits: typeof PREVIEW_LIMITS): string[] {
+  if (bytes.length > limits.bytes) throw new Error(`Choose a calendar file of ${limits.bytes / 1024} KiB or less.`);
   // Unfold bytes before UTF-8 decoding: even a multibyte character may straddle a fold.
   const joined = new Uint8Array(bytes.length);
   let written = 0;
@@ -34,7 +37,7 @@ function unfold(bytes: Uint8Array): string[] {
   try { source = new TextDecoder('utf-8', { fatal: true }).decode(joined.subarray(0, written)); }
   catch { throw new Error('Calendar files must be UTF-8.'); }
   const lines = source.split(/\r?\n/);
-  if (lines.length > MAX_LINES || lines.some(line => line.length > MAX_LINE)) {
+  if (lines.length > limits.lines || lines.some(line => line.length > MAX_LINE)) {
     throw new Error('This calendar file has too many lines or a line is too long.');
   }
   return lines;
@@ -140,6 +143,14 @@ const fields = new Set(['UID', 'SEQUENCE', 'SUMMARY', 'URL', 'DTSTART', 'DUE', '
 const recurrenceFields = ['RRULE', 'RDATE', 'EXDATE', 'EXRULE', 'RECURRENCE-ID'];
 
 export function previewCalendar(bytes: Uint8Array): CalendarPreview {
+  return parseCalendar(bytes, PREVIEW_LIMITS);
+}
+
+export function parseCalendarSnapshot(bytes: Uint8Array): CalendarPreview {
+  return parseCalendar(bytes, SNAPSHOT_LIMITS);
+}
+
+function parseCalendar(bytes: Uint8Array, limits: typeof PREVIEW_LIMITS): CalendarPreview {
   const stack: string[] = [];
   const byId = new Map<string, {
     sequence: number; item: CalendarItem | null; signature: string; ambiguous?: boolean;
@@ -147,9 +158,10 @@ export function previewCalendar(bytes: Uint8Array): CalendarPreview {
   const parseMoment = moments();
   let current: { fields: Map<string, Property>; duplicate: boolean } | null = null;
   let rootSeen = false;
+  let version = false;
   let examined = 0;
   let skipped = 0;
-  for (const line of unfold(bytes)) {
+  for (const line of unfold(bytes, limits)) {
     if (!line) continue;
     const [key, field] = property(line);
     const component = field.value.toUpperCase();
@@ -160,7 +172,7 @@ export function previewCalendar(bytes: Uint8Array): CalendarPreview {
       if (!stack.length) rootSeen = true;
       stack.push(component);
       if (stack.length === 2 && (component === 'VEVENT' || component === 'VTODO')) {
-        if (++examined > MAX_CALENDAR_ITEMS) throw new Error('Choose a calendar with at most 250 events or tasks.');
+        if (++examined > limits.items) throw new Error(`Choose a calendar with at most ${limits.items} events or tasks.`);
         current = { fields: new Map(), duplicate: false };
       }
     } else if (key === 'END') {
@@ -195,12 +207,15 @@ export function previewCalendar(bytes: Uint8Array): CalendarPreview {
       else if (previous.sequence === sequence && previous.signature !== signature) previous.ambiguous = true;
     } else if (!stack.length) {
       throw new Error('Choose a single iCalendar export.');
+    } else if (limits.strict && stack.length === 1 && key === 'VERSION') {
+      if (version || field.value !== '2.0' || field.parameters.size) throw new Error('Unsupported calendar version.');
+      version = true;
     } else if (stack.length === 2 && current && fields.has(key)) {
       if (current.fields.has(key) && !recurrenceFields.includes(key)) current.duplicate = true;
       current.fields.set(key, field);
     }
   }
-  if (!rootSeen || stack.length) throw new Error('The calendar file is incomplete or not an iCalendar export.');
+  if (!rootSeen || stack.length || (limits.strict && !version)) throw new Error('The calendar file is incomplete or not an iCalendar export.');
   const items: CalendarItem[] = [];
   for (const row of byId.values()) {
     if (row.item && !row.ambiguous) items.push(row.item);
