@@ -13,27 +13,34 @@ type Stored = {
   records_json: string;
 };
 
-function project(source: CanvasRecord[], now: number): CanvasRecord[] {
-  const from = new Date(now - 30 * day).toISOString().slice(0, 10);
-  const to = new Date(now + 45 * day).toISOString().slice(0, 10);
-  const today = new Date(now).toISOString().slice(0, 10);
-  // Prefer upcoming deadlines, then recent overdue deadlines, then ordinary events.
-  const rank = (item: CanvasRecord) => item.kind !== 'deadline' ? 2 :
-    item.when.value.slice(0, 10) < today ? 1 : 0;
-  return source.filter(item => item.when.kind !== 'floating' &&
-    item.when.value.slice(0, 10) >= from && item.when.value.slice(0, 10) <= to)
-    .sort((a, b) => {
-      const r = rank(a);
-      return r - rank(b) || (r === 1 ? -1 : 1) * a.when.value.localeCompare(b.when.value) ||
-        a.uid.localeCompare(b.uid);
-    }).slice(0, maxRecords);
+function project(source: CanvasRecord[], now: number, timeZone: string): CanvasRecord[] {
+  const fmt = new Intl.DateTimeFormat('en-CA', { timeZone, calendar: 'gregory', numberingSystem: 'latn',
+    year: 'numeric', month: '2-digit', day: '2-digit' });
+  const civilDay = (ms: number): string => {
+    const parts = fmt.formatToParts(ms);
+    return ['year', 'month', 'day'].map(type => parts.find(part => part.type === type)?.value ?? '').join('-');
+  };
+  const today = civilDay(now);
+  const midnight = Date.parse(`${today}T00:00:00Z`);
+  const from = new Date(midnight - 30 * day).toISOString().slice(0, 10);
+  const to = new Date(midnight + 45 * day).toISOString().slice(0, 10);
+  return source.flatMap(item => {
+    if (item.when.kind === 'floating') return [];
+    const instant = item.when.kind === 'instant' ? Date.parse(item.when.value) : null;
+    const localDay = instant === null ? item.when.value : civilDay(instant);
+    if (localDay < from || localDay > to) return [];
+    const past = instant === null ? localDay < today : instant < now;
+    return [{ item, localDay, rank: item.kind !== 'deadline' ? 2 : past ? 1 : 0 }];
+  }).sort((a, b) => a.rank - b.rank || (a.rank === 1 ? -1 : 1) *
+    (a.localDay.localeCompare(b.localDay) || a.item.when.value.localeCompare(b.item.when.value)) ||
+    a.item.uid.localeCompare(b.item.uid)).slice(0, maxRecords).map(entry => entry.item);
 }
 
 export async function saveCanvasObservation(db: SessionDb, configRevision: number, attemptedAt: number,
-  snapshot: Snapshot): Promise<boolean> {
+  timeZone: string, snapshot: Snapshot): Promise<boolean> {
   if (!Number.isSafeInteger(configRevision) || configRevision < 1 ||
       !Number.isSafeInteger(attemptedAt) || attemptedAt <= 0 || attemptedAt > 253_398_000_000_000) return false;
-  const records = snapshot.ok ? project(snapshot.records, attemptedAt) : [];
+  const records = snapshot.ok ? project(snapshot.records, attemptedAt, timeZone) : [];
   // Bounded by bytes independently of row count, including JSON escaping and multibyte titles.
   const encoder = new TextEncoder();
   let cost = 2;
@@ -67,7 +74,7 @@ export async function saveCanvasObservation(db: SessionDb, configRevision: numbe
   return result !== null;
 }
 
-export async function readCanvasWorkingSet(db: SessionDb, now: number) {
+export async function readCanvasWorkingSet(db: SessionDb, now: number, timeZone: string) {
   const result = await db.prepare(`
     SELECT cache.attempted_at, cache.succeeded_at, cache.diagnostic, cache.records_json
       FROM canvas_working_cache AS cache JOIN connections AS conn ON conn.id = cache.connection_id
@@ -80,6 +87,6 @@ export async function readCanvasWorkingSet(db: SessionDb, now: number) {
     lastSuccess,
     diagnostic: result.diagnostic,
     stale: lastSuccess === null || Boolean(result.diagnostic) || now - lastSuccess >= 36 * 3_600_000,
-    records: project(JSON.parse(result.records_json) as CanvasRecord[], now),
+    records: project(JSON.parse(result.records_json) as CanvasRecord[], now, timeZone),
   };
 }
