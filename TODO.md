@@ -2,7 +2,7 @@
 
 [PLAN.md](PLAN.md) defines the product and architecture. This checklist orders the work around deployable milestones.
 
-Start with **one calendar feed → one recurring goal → one source-linked update while the computer is off**. Add an AI provider, school connectors, and browser runners after that loop works. The personal pilot targets Cloudflare Free. Every model call uses the deployment owner's BYOK provider.
+Start with **one calendar feed → one recurring goal → one source-linked update while the computer is off**. Add an AI provider, school connectors, and browser runners after that loop works. The personal pilot targets Cloudflare Free. Every model call uses the deployment owner's BYOK provider. Default to the owner's computer for full study data and long-term history. Cloudflare D1 is a bounded working store for jobs that must run with the computer off; do not mirror the local archive or require a third database service.
 
 ## 0. Set up the project and private deployment
 
@@ -18,7 +18,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 
 ## 1. Ship the always-on planner
 
-- [ ] Build Today, Subjects, Goals, and Activity views. Support manual deadlines, completion, snoozing, and preferred study hours.
+- [ ] Build Today, Subjects, Goals, and Activity views. Support manual deadlines, completion, snoozing, and preferred study hours. Leave manual data local unless explicitly needed by an enabled cloud goal.
 - [ ] Add read-only iCalendar feeds and one-time `.ics` imports. Support Canvas feeds as a pilot source, encrypt private feed URLs, and label one-time imports with their import date.
 - [ ] Normalize dates, source IDs, and time zones. Upsert changed records, preserve source links, and label cached data as stale after a failed sync.
 - [ ] Create a school-day deadline-check goal template. Let the owner inspect and edit the schedule and source, run it now, or pause it.
@@ -27,13 +27,17 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [ ] Add bounded retries and catch-up after missed ticks. Test duplicate invocations, edits to a goal while running, all-day deadlines, and daylight-saving transitions.
 - [ ] **Verify the first milestone.** With the computer off, change a test deadline in the feed. Confirm the next cloud sync updates Today and publishes one item with the source link.
 
-## 2. Add BYOK chat, memory, and study tools
+## 2. Add local storage, BYOK chat, memory, and study tools
+
+- [ ] Add the companion's local SQLite database, local full-text index, and clear export, backup and restore controls before saving full notes, chat transcripts, or flashcard libraries. Keep local browser packaging separate until its milestone.
+- [ ] Define what leaves the device, with explicit opt-in for owner-selected data needed by an always-on goal. Sync approved records and eligible archives by stable IDs and revisions in bounded batches. Test offline edits, missed reconnection, duplicate delivery, and data removal.
+- [ ] Bound D1 snapshots, recent activity, and usage counters. Keep pending approvals, unread items and necessary deduplication state intact; show stale, waiting-for-device and quota states. Verify no notes, chat transcripts, or unapproved material are copied to D1.
 
 - [ ] Implement one server-side provider adapter. Read the AI key from a Worker secret, allow only supported provider endpoints, and keep prompts and secrets out of operational logs.
 - [ ] Add chat with clear states for a missing key, provider quota, and a temporary failure. Keep scheduling, sync, and rule-based recommendations available in each state.
 - [ ] Make interactive and background AI budgets separate. Default background AI to off, cap calls and output, and only generate a briefing after relevant changes.
 - [ ] Let chat turn a natural-language request into a proposed goal. Show source, permissions, schedule, and allowed actions for review before enabling it.
-- [ ] Add editable memory for subjects, availability, and tutoring preferences. Index approved notes and task titles with D1 full-text search and pass only relevant excerpts to the model.
+- [ ] Add editable memory for subjects, availability, and tutoring preferences. Index approved notes and task titles with full-text search in local SQLite and pass only relevant excerpts to the model.
 - [ ] Implement hint-first tutoring and short practice sets. Save generated material for reuse and build review from saved flashcards, a focus timer, and a weekly study planner.
 - [ ] Add an installable web app shell and IndexedDB drafts. Use stable draft IDs so offline capture syncs once. Provide a clear pending-sync state.
 - [ ] **Verify AI fallback.** Revoke a test key or exhaust a test budget. Check that source sync, reminders, offline drafts, and saved study material remain usable.
@@ -69,6 +73,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [ ] Keep the static shell and drafts usable through backend limits. Back off on connector errors, show stale data, and defer eligible browser jobs. Show hosting, third-party connector, and BYOK costs separately.
 - [ ] Let the owner pause monitoring, clear memory, remove imported data, revoke paired devices, and disconnect sources. Verify the effect on queued work and explain any retained activity.
 - [ ] Document personal deployment, update, rollback, and recovery steps. Include optional setup guides for connector credentials, Web Push, Browser Run, the desktop companion, and the extension.
+- [ ] Verify the storage split using synthetic data: with the computer off, a cloud calendar goal still publishes once and local-only content is unavailable. Reconnect, confirm the same records transfer no more than once, and check that the D1 working set stays inside its configured bounds.
 - [ ] Run a week-long pilot with synthetic or personal test data. Confirm scheduled work while devices are off, connector and model caps, duplicate suppression, and acceptable cloud quota usage before widening access.
 
 ## Later, after the personal pilot
