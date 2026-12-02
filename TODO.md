@@ -28,6 +28,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [x] Add owner-only save and disconnect for one encrypted Canvas feed, restricted to an explicitly configured hosted Canvas origin. No outbound requests yet.
 - [x] Implement a bounded internal Canvas reader and test synthetic snapshots for a changed deadline at unchanged UID and SEQUENCE. Keep it disconnected from runtime routes until the scheduled pipeline is ready.
 - [ ] Read permitted iCalendar feeds and add persistent one-time `.ics` imports with their import date. Verify local synthetic sync before using a real scheduled feed.
+- [x] Keep a bounded internal Canvas snapshot in local D1 tests. Preserve the last successful data on refresh failure, but clear it on feed replacement or disconnect.
 - [ ] Normalize dates, source IDs, and time zones. Upsert changed records, preserve source links, and label cached data as stale after a failed sync.
 - [ ] Create a school-day deadline-check goal template. Let the owner inspect and edit the schedule and source, run it now, or pause it.
 - [ ] Add one Cron trigger that finds due goals and starts a Workflow only when work is due. Give each scheduled occurrence a stable ID and recheck its goal revision and status before publishing.
