@@ -36,6 +36,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [x] Measure and reduce the local CPU cost of Canvas snapshot normalization and projection. [Local benchmark and limits](docs/engineering/canvas-cpu.md).
 - [x] Rehearse a fail-closed scheduled pilot cap with synthetic cases, including named time zones and preserved snapshots on overflow.
 - [x] Prepare a separate [synthetic-only Cloudflare rehearsal](docs/engineering/synthetic-cloudflare-rehearsal.md) with no school source, no network fetch, and a disabled-by-default runtime.
+- [x] Verify the exact rehearsal entry point with local Cron, Workflow, and D1 across baseline, one change, replay, and an unchanged check.
 - [ ] Measure actual hosted Cron and Workflow CPU and bounded D1 usage on an owner-approved synthetic pilot before accepting live school feeds.
 - [x] Wire the opt-in quarter-hour Cron handler to the Workflow and verify it locally. Cron only dispatches due goals, with stable occurrence IDs and goal/source revision fencing. Keep hosted bindings off by default.
 - [x] Commit a synthetic baseline and one source-linked moved-deadline notice through the local Worker, Workflow, and D1. An unchanged or replayed run stays quiet.
