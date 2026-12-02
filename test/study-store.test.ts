@@ -106,3 +106,37 @@ test('device-local backup verifies one compact copy, keeps search intact, and ne
     assert.equal(existsSync(failed), false);
   } finally { rmSync(folder, { recursive: true, force: true }); }
 });
+
+test('portable notes export restores searchable content without touching existing notes', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'symind-portable-'));
+  const source = openStudyStore(join(folder, 'source.sqlite'));
+  const target = openStudyStore(join(folder, 'target.sqlite'));
+  try {
+    const created = source.create({ title: 'Synthetic notes', body: 'Day one' }, 120);
+    const edited = source.update(created.id, 1, { title: 'Revised notes', body: 'Unicode 藻類 café' }, 180);
+    const exportText = source.exportNotes(200);
+    const data = JSON.parse(exportText);
+    assert.deepEqual(data, { format: 'symind-notes', version: 1, exportedAt: 200, notes: [edited] });
+    const badRows = [
+      { ...data, version: 2 },
+      { ...data, notes: [edited, { ...edited, id: edited.id.toUpperCase() }] },
+      { ...data, notes: [{ ...edited, updatedAt: 119 }] },
+      { ...data, notes: [edited, { ...edited, id: 'bad', body: 'second item invalid' }] },
+    ];
+    for (const bad of badRows) {
+      assert.throws(() => target.restoreNotesIntoEmptyArchive(JSON.stringify(bad)), /not a supported/);
+      assert.equal(target.read(created.id), null);
+    }
+    assert.throws(() => target.restoreNotesIntoEmptyArchive('é'.repeat(8_388_609)), /16 MiB/);
+    assert.equal(target.restoreNotesIntoEmptyArchive(exportText), 1);
+    assert.deepEqual(target.read(created.id), edited);
+    assert.equal(target.search('cafe')[0]?.id, created.id);
+    assert.throws(() => target.restoreNotesIntoEmptyArchive(exportText), /requires an empty/);
+    assert.deepEqual(target.read(created.id), edited);
+    assert.equal(target.update(created.id, 2, { title: 'Recovered', body: 'Local' }, 201).revision, 3);
+  } finally {
+    target.close();
+    source.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});

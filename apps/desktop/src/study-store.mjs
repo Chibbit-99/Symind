@@ -6,6 +6,10 @@ import { DatabaseSync } from 'node:sqlite';
 const applicationId = 0x53594d44; // SYMD; distinct from the Worker D1 database.
 const schemaVersion = 1;
 const maxNoteBytes = 64 * 1024;
+const maxExportBytes = 16 * 1024 * 1024;
+const maxExportNotes = 5_000;
+const notesFormat = 'symind-notes';
+const notesFormatVersion = 1;
 const noteId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 function migrate(db) {
@@ -121,8 +125,59 @@ function backupStudyStore(db, folder) {
   }
 }
 
+function exportNotes(rows, now) {
+  const prefix = `${JSON.stringify({
+    format: notesFormat, version: notesFormatVersion, exportedAt: timestamp(now),
+  }).slice(0, -1)},"notes":[`;
+  let bytes = Buffer.byteLength(prefix) + 2; // Closing array and object.
+  const parts = [];
+  for (const row of rows) {
+    if (parts.length >= maxExportNotes) throw new Error('Too many notes for a portable export. Use a SQLite backup.');
+    const part = JSON.stringify(row);
+    bytes += Buffer.byteLength(part, 'utf8') + (parts.length ? 1 : 0);
+    if (bytes > maxExportBytes) throw new Error('The portable notes export exceeds 16 MiB. Use a SQLite backup.');
+    parts.push(part);
+  }
+  return `${prefix}${parts.join(',')}]}`;
+}
+
+function readNotesExport(text) {
+  if (typeof text !== 'string' || text.length > maxExportBytes || Buffer.byteLength(text, 'utf8') > maxExportBytes) {
+    throw new Error('Choose a portable notes export under 16 MiB.');
+  }
+  try {
+    const data = JSON.parse(text);
+    if (!data || data.format !== notesFormat || data.version !== notesFormatVersion ||
+        Object.keys(data).length !== 4 || !Array.isArray(data.notes) || data.notes.length > maxExportNotes) {
+      throw new Error();
+    }
+    timestamp(data.exportedAt);
+    const seen = new Set();
+    return data.notes.map(note => {
+      const { title, body } = noteContent(note);
+      const id = validId(note.id);
+      const createdAt = timestamp(note.createdAt);
+      const updatedAt = timestamp(note.updatedAt);
+      const revision = note.revision;
+      const identity = id.toLowerCase();
+      if (seen.has(identity) || Object.keys(note).length !== 6 || title !== note.title ||
+          updatedAt < createdAt || !Number.isSafeInteger(revision) || revision < 1) throw new Error();
+      seen.add(identity);
+      return { id, title, body, createdAt, updatedAt, revision };
+    });
+  } catch {
+    throw new Error('This is not a supported Symind notes export.');
+  }
+}
+
 function studyStore(db) {
   const get = db.prepare('SELECT id, title, body, created_at AS createdAt, updated_at AS updatedAt, revision FROM notes WHERE id = ?');
+  const portableRows = db.prepare(`
+    SELECT id, title, body, created_at AS createdAt, updated_at AS updatedAt, revision
+    FROM notes ORDER BY id LIMIT ?
+  `);
+  const existing = db.prepare('SELECT 1 FROM notes LIMIT 1');
+  const restoreNote = db.prepare('INSERT INTO notes (id, title, body, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?, ?)');
   const insert = db.prepare('INSERT INTO notes (id, title, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?)');
   const revise = db.prepare(`
     UPDATE notes SET title = ?, body = ?, updated_at = MAX(updated_at, ?), revision = revision + 1
@@ -150,7 +205,7 @@ function studyStore(db) {
     },
     read,
     update(id, revision, input, now = Date.now()) {
-      if (!Number.isSafeInteger(revision) || revision < 1) throw new Error('Invalid note revision.');
+      if (!Number.isSafeInteger(revision) || revision < 1 || revision === Number.MAX_SAFE_INTEGER) throw new Error('Invalid note revision.');
       const { title, body } = noteContent(input);
       const at = timestamp(now);
       const row = revise.get(title, body, at, validId(id), revision);
@@ -166,6 +221,20 @@ function studyStore(db) {
       if (terms.length > 12) throw new Error('Search up to 12 words at a time.');
       // FTS operators are never taken from user text; each token is literal.
       return terms.length ? search.all(terms.map(term => `"${term}"`).join(' AND ')).map(row => ({ ...row })) : [];
+    },
+    exportNotes: (now = Date.now()) => exportNotes(portableRows.iterate(maxExportNotes + 1), now),
+    restoreNotesIntoEmptyArchive(text) {
+      const notes = readNotesExport(text);
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        if (existing.get()) throw new Error('Restore requires an empty study archive. Existing notes were not changed.');
+        for (const note of notes) restoreNote.run(note.id, note.title, note.body, note.createdAt, note.updatedAt, note.revision);
+        db.exec('COMMIT');
+        return notes.length;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
     },
     backupToNewFolder: folder => backupStudyStore(db, folder),
     close: () => db.close(),
