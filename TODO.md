@@ -1,0 +1,78 @@
+# Symind implementation TODO
+
+[PLAN.md](PLAN.md) defines the product and architecture. This checklist orders the work around deployable milestones.
+
+Start with **one calendar feed → one recurring goal → one source-linked update while the computer is off**. Add an AI provider, school connectors, and browser runners after that loop works. The personal pilot targets Cloudflare Free. Every model call uses the deployment owner's BYOK provider.
+
+## 0. Set up the project and private deployment
+
+- [ ] Create a TypeScript workspace with a static web app, Cloudflare Worker, and shared contracts. Add desktop and Chrome extension packages when those milestones begin.
+- [ ] Set up linting, type checking, and a test command. Add test fixtures with synthetic calendar and student data.
+- [ ] Configure Wrangler for local development and the personal deployment. Serve compiled web assets alongside the Worker API.
+- [ ] Create and bind D1. Add migrations for owner settings, connections, source records, goals, run history, and inbox items. Index due goals and per-source record IDs.
+- [ ] Implement owner sign-in, session expiry, and authorization for student-data endpoints. Verify that requests from an unauthenticated client cannot read or change private data.
+- [ ] Define configuration and secrets for authentication and connector encryption. Add BYOK, OAuth, Browser Run, and Web Push settings when their features ship.
+- [ ] Document a fresh install, migration, deployment, and smoke test on the default Worker hostname where supported. Record which steps are provisioning, configuration, and local installs.
+
+## 1. Ship the always-on planner
+
+- [ ] Build Today, Subjects, Goals, and Activity views. Support manual deadlines, completion, snoozing, and preferred study hours.
+- [ ] Add read-only iCalendar feeds and one-time `.ics` imports. Support Canvas feeds as a pilot source, encrypt private feed URLs, and label one-time imports with their import date.
+- [ ] Normalize dates, source IDs, and time zones. Upsert changed records, preserve source links, and label cached data as stale after a failed sync.
+- [ ] Create a school-day deadline-check goal template. Let the owner inspect and edit the schedule and source, run it now, or pause it.
+- [ ] Add one Cron trigger that finds due goals and starts a Workflow only when work is due. Give each scheduled occurrence a stable ID and recheck its goal revision and status before publishing.
+- [ ] Use rules to flag new, moved, or overdue deadlines and overlapping study blocks. Publish one inbox item per meaningful change and record quiet runs in history.
+- [ ] Add bounded retries and catch-up after missed ticks. Test duplicate invocations, edits to a goal while running, all-day deadlines, and daylight-saving transitions.
+- [ ] **Verify the first milestone.** With the computer off, change a test deadline in the feed. Confirm the next cloud sync updates Today and publishes one item with the source link.
+
+## 2. Add BYOK chat, memory, and study tools
+
+- [ ] Implement one server-side provider adapter. Read the AI key from a Worker secret, allow only supported provider endpoints, and keep prompts and secrets out of operational logs.
+- [ ] Add chat with clear states for a missing key, provider quota, and a temporary failure. Keep scheduling, sync, and rule-based recommendations available in each state.
+- [ ] Make interactive and background AI budgets separate. Default background AI to off, cap calls and output, and only generate a briefing after relevant changes.
+- [ ] Let chat turn a natural-language request into a proposed goal. Show source, permissions, schedule, and allowed actions for review before enabling it.
+- [ ] Add editable memory for subjects, availability, and tutoring preferences. Index approved notes and task titles with D1 full-text search and pass only relevant excerpts to the model.
+- [ ] Implement hint-first tutoring and short practice sets. Save generated material for reuse and build review from saved flashcards, a focus timer, and a weekly study planner.
+- [ ] Add an installable web app shell and IndexedDB drafts. Use stable draft IDs so offline capture syncs once. Provide a clear pending-sync state.
+- [ ] **Verify AI fallback.** Revoke a test key or exhaust a test budget. Check that source sync, reminders, offline drafts, and saved study material remain usable.
+
+## 3. Connect school accounts and approve external actions
+
+- [ ] Define a common connector contract for scoped reads, freshness, source references, and errors. Keep permissions separate from tool names and model output.
+- [ ] Add Google Calendar with read-only scopes first. Validate OAuth callbacks, store encrypted refresh tokens, support reconnect and disconnect, and persist incremental sync tokens after all pages are processed.
+- [ ] Add student-scoped Google Classroom reads for assignment titles, due dates, courses, and source links. Confirm a scheduled read with a test school account. Show feed, import, or capture options when OAuth is unavailable.
+- [ ] Add a weekly study plan based on connected deadlines, calendar availability, and preferred study hours. Keep recommendations in-app until the owner approves an external action.
+- [ ] Add opt-in writes to a dedicated study calendar. Show the exact event details, calendar, and approval expiry. Revalidate permission and source data at execution time.
+- [ ] Track an action ID and the provider outcome for each write. Reconcile uncertain outcomes before retrying, and expire proposals that no longer match current data.
+- [ ] Add opt-in Web Push with quiet hours and neutral lock-screen text. Use the inbox item as the authoritative record and remove expired push subscriptions.
+- [ ] **Verify connected actions.** Test an expired approval, a revoked connector, and a retry after an uncertain calendar response. Confirm at most one approved event and one alert per test change.
+
+## 4. Add cloud browsing, local fallback, and tab capture
+
+- [ ] Add the Browser Run binding and a bounded, read-only Playwright runner for approved sites. Use connector or HTTP reads first where available.
+- [ ] Define a shared browser job contract for objective, starting URL, allowed sites and actions, time limit, checkpoint, status, and source-linked result. Keep page content separate from tool permissions.
+- [ ] Add visible run status, stop controls, and short-lived Live View handoff for the authenticated owner. Pause at sign-in or consent and permit human takeover.
+- [ ] Meter cloud browser time and close sessions promptly. Use the plan's eight-minute soft budget as an initial setting. Distinguish a daily cap from transient rate limiting.
+- [ ] Build and package a desktop companion that opens a visible local Chromium window with Playwright. Add pause, stop, takeover, and a separate profile that keeps sign-ins on the device.
+- [ ] Pair the desktop app with a revocable, narrowly scoped credential. Claim jobs over outbound HTTPS, renew time-limited claims, and reject late results from superseded claims.
+- [ ] Offer **Continue on this computer** when the cloud budget is exhausted. Support per-site opt-in for eligible read-only jobs. If the companion is offline, show **Waiting for your computer** and retry when a runner is available and the job is still current.
+- [ ] Resume from a safe URL and confirmed progress in a fresh local session. Ask for review when the previous run may already have produced an external effect.
+- [ ] Ship an independently installable Chrome extension using user-initiated tab access. Preview selected text and links before syncing, and queue approved captures offline.
+- [ ] **Verify the handoff.** Force budget exhaustion, complete a read-only task in the mini browser, and verify zero cloud browser sessions were used for the fallback. Repeat with the computer off and then reconnected. Test cloud takeover and confirm credentials, session cookies, and Live View links stay outside model inputs and logs.
+
+## 5. Validate the free-tier pilot
+
+- [ ] Add a usage view for Worker runs, Workflow steps, connector requests, browser minutes, and AI calls. Show which limit or authorization caused a delayed job.
+- [ ] Measure current quotas in the target accounts. Start with a 15-minute schedule check, four timed syncs per source per day, one optional background AI briefing per day, and one active browser job.
+- [ ] Keep the static shell and drafts usable through backend limits. Back off on connector errors, show stale data, and defer eligible browser jobs. Show hosting, third-party connector, and BYOK costs separately.
+- [ ] Let the owner pause monitoring, clear memory, remove imported data, revoke paired devices, and disconnect sources. Verify the effect on queued work and explain any retained activity.
+- [ ] Document personal deployment, update, rollback, and recovery steps. Include optional setup guides for connector credentials, Web Push, Browser Run, the desktop companion, and the extension.
+- [ ] Run a week-long pilot with synthetic or personal test data. Confirm scheduled work while devices are off, connector and model caps, duplicate suppression, and acceptable cloud quota usage before widening access.
+
+## Later, after the personal pilot
+
+- [ ] Add selected-file Google Drive access if usage warrants it. Confirm OAuth scope, verification, and cost implications before expanding.
+- [ ] Add approved RSS/Atom feeds and public-page monitoring with conditional fetches and source-linked changes.
+- [ ] Evaluate Teams for Education through delegated Microsoft Graph access with a test school account.
+- [ ] Add explicitly approved remote MCP adapters behind the existing permission, approval, and budget rules.
+- [ ] Evaluate shared-school deployment requirements separately, including tenant isolation, access control, retention, and operating cost.
