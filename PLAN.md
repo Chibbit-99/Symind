@@ -70,6 +70,20 @@ Use a single source repository with separate app, Worker, desktop, extension, an
 
 Suggested setup order. Deploy the private web app and Worker with D1, verify a calendar feed and a scheduled run, then add BYOK, Web Push, or OAuth connections as needed. Enable Browser Run once the cloud browser is ready to test. Install the desktop companion for the main local database and, later, local browser fallback. Install the extension only for tab capture. A VM, separate frontend host, and an always-on home server are unnecessary for the personal design.
 
+## Package and distribute without deploying
+
+GitHub Releases is the download location, not a deployment service. Start with 64-bit Windows and Linux, including Debian and Ubuntu. Use a non-publishing CI build for ordinary PRs and pushes; a separate GitHub Actions release workflow validates a deliberate owner-approved version tag and publishes all corresponding assets together. It never deploys the Worker, provisions resources, applies remote migrations, or installs/publishes an extension to a store. Do not create tags or publish live releases without the owner's approval.
+
+| Release asset | What it contains and how to verify it |
+| --- | --- |
+| Windows desktop installer (`.exe`) | Windows companion and local SQLite workspace. Verify install, launch, upgrade, and preservation of local profiles and data. Keep the optional browser runtime separate unless measurements justify bundling it. |
+| Linux desktop packages (`.AppImage` and `.deb`) | The same companion features. Verify the actual AppImage launches and the Debian package installs and launches on Debian and Ubuntu. Document required system libraries and any unsigned-package limitations. |
+| Cloudflare Worker ZIP | Worker application and reproducible build inputs, compiled web assets, versioned D1 migrations, sample Wrangler configuration, and owner-run setup instructions. Include no cloud credentials, live bindings, real data, or local settings. Smoke-test the extracted bundle locally; the owner deploys it independently. |
+| Chrome extension ZIP | Built extension with `manifest.json` at the archive root. Verify extraction and [Load unpacked](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked) in a clean browser profile. ZIP distribution does not publish to the Chrome Web Store. |
+| SHA-256 checksums and release notes | Record versions and platforms, publish checksums for all downloadable assets, and distinguish tested previews from stable releases. |
+
+Gate publication on all expected artifacts and local smoke tests from the exact tagged commit; fail if any asset is missing. Limit repository write permission to the final publishing job. Publish actual assets using the [GitHub Releases CLI](https://cli.github.com/manual/gh_release_create), not only Git tags or temporary workflow artifacts.
+
 ## How a goal runs and how data moves
 
 ```mermaid

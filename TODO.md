@@ -59,7 +59,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [ ] Define a shared browser job contract for objective, starting URL, allowed sites and actions, time limit, checkpoint, status, and source-linked result. Keep page content separate from tool permissions.
 - [ ] Add visible run status, stop controls, and short-lived Live View handoff for the authenticated owner. Pause at sign-in or consent and permit human takeover.
 - [ ] Meter cloud browser time and close sessions promptly. Use the plan's eight-minute soft budget as an initial setting. Distinguish a daily cap from transient rate limiting.
-- [ ] Build and package a desktop companion that opens a visible local Chromium window with Playwright. Add pause, stop, takeover, and a separate profile that keeps sign-ins on the device.
+- [ ] Build the Windows and Linux desktop companion with a visible local Chromium window through Playwright. Add pause, stop, takeover, and a separate profile that keeps sign-ins on the device.
 - [ ] Pair the desktop app with a revocable, narrowly scoped credential. Claim jobs over outbound HTTPS, renew time-limited claims, and reject late results from superseded claims.
 - [ ] Offer **Continue on this computer** when the cloud budget is exhausted. Support per-site opt-in for eligible read-only jobs. If the companion is offline, show **Waiting for your computer** and retry when a runner is available and the job is still current.
 - [ ] Resume from a safe URL and confirmed progress in a fresh local session. Ask for review when the previous run may already have produced an external effect.
@@ -75,6 +75,13 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [ ] Document personal deployment, update, rollback, and recovery steps. Include optional setup guides for connector credentials, Web Push, Browser Run, the desktop companion, and the extension.
 - [ ] Verify the storage split using synthetic data: with the computer off, a cloud calendar goal still publishes once and local-only content is unavailable. Reconnect, confirm the same records transfer no more than once, and check that the D1 working set stays inside its configured bounds.
 - [ ] Run a week-long pilot with synthetic or personal test data. Confirm scheduled work while devices are off, connector and model caps, duplicate suppression, and acceptable cloud quota usage before widening access.
+
+## Release packaging and distribution
+
+- [ ] Produce versioned Windows x64 installers, Linux x64 AppImages and Debian packages. Test Windows installation and upgrade, Debian and Ubuntu package installation, AppImage launch, and local database preservation.
+- [ ] Produce a self-deployment Worker ZIP with the Worker, compiled static assets, D1 migrations, a sanitized configuration template and reproducible setup instructions. Smoke-test it after extraction using local Wrangler, without cloud provisioning.
+- [ ] Produce an unpackable Chrome extension ZIP with the manifest at the archive root. Test loading it into a fresh Chrome profile. No Chrome Web Store publishing in this workflow.
+- [ ] Add a GitHub Actions release workflow with a deliberate owner-approved version gate. Publish the verified desktop packages, Worker ZIP, extension ZIP, and SHA-256 checksums under **GitHub Releases**, not only as CI artifacts or a tag. Do not publish anything on normal pushes/PRs, and never deploy the Worker from the workflow.
 
 ## Later, after the personal pilot
 
