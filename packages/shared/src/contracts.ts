@@ -19,7 +19,7 @@ export type InboxEntry = {
 export type InboxPage = { entries: InboxEntry[]; nextBefore: string | null };
 
 export type CanvasToday = {
-  state: 'disconnected' | 'waiting' | 'current' | 'failed' | 'overdue' | 'paused';
+  state: 'disconnected' | 'waiting' | 'current' | 'failed' | 'capacity' | 'overdue' | 'paused';
   lastSuccess: number | null;
   nextCheckAt: number | null;
   timeZone: string;

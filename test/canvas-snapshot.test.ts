@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { sealCanvasUrl } from '../apps/worker/src/canvas-config.ts';
 import { movedDeadlines, readCanvasSnapshot } from '../apps/worker/src/canvas-snapshot.ts';
-import { MAX_SNAPSHOT_BYTES, previewCalendar } from '../packages/shared/src/calendar.ts';
+import { MAX_PILOT_CALENDAR_BYTES, MAX_PILOT_CALENDAR_ITEMS, MAX_PILOT_NAMED_DATES, MAX_SNAPSHOT_BYTES, previewCalendar } from '../packages/shared/src/calendar.ts';
 
 const origin = 'https://symind-fixture.instructure.com';
 const privateCode = 'synthetic-only_123456';
@@ -95,4 +95,31 @@ test('provider headroom supports 1,000 synthetic events without raising the prev
   const result = await readCanvasSnapshot(encrypted, env, async () => calendar(body));
   assert.ok(result.ok);
   assert.equal(result.records.length, 1000);
+});
+
+test('scheduled pilot applies decoded-byte, event and named-zone budgets without partial records', async () => {
+  const pilot = (response: Response) => readCanvasSnapshot(encrypted, env, async () => response, undefined, 'pilot');
+  const ceiling = { ok: false, reason: 'too_large' };
+  assert.deepEqual(await pilot(new Response(new Uint8Array(MAX_PILOT_CALENDAR_BYTES + 1),
+    { headers: { 'Content-Type': 'text/calendar' } })), ceiling);
+  let read = false;
+  const stream = new ReadableStream({ pull(controller) { read = true; controller.close(); } }, { highWaterMark: 0 });
+  assert.deepEqual(await pilot(new Response(stream, { headers: {
+    'Content-Type': 'text/calendar', 'Content-Length': String(MAX_PILOT_CALENDAR_BYTES + 1),
+  } })), ceiling);
+  assert.equal(read, false);
+  const sample = (count: number, named: number) => ['BEGIN:VCALENDAR', 'VERSION:2.0',
+    ...Array.from({ length: count }, (_, i) => [
+      'BEGIN:VEVENT', `UID:event-assignment-${i}`,
+      i < named ? 'DTSTART;TZID=Australia/Sydney:20270312T233000' : 'DTSTART;VALUE=DATE:20270312',
+      `URL:${origin}/calendar#assignment_${i}`, 'SUMMARY:Synthetic', 'END:VEVENT',
+    ].join('\r\n')), 'END:VCALENDAR', ''].join('\r\n');
+  const allowed = await pilot(calendar(sample(MAX_PILOT_CALENDAR_ITEMS, MAX_PILOT_NAMED_DATES)));
+  assert.ok(allowed.ok);
+  assert.equal(allowed.records.length, MAX_PILOT_CALENDAR_ITEMS);
+  assert.deepEqual(allowed.records[0]?.when, { kind: 'instant', value: '2027-03-12T12:30:00.000Z', timeZone: 'Australia/Sydney' });
+  assert.deepEqual(await pilot(calendar(sample(MAX_PILOT_CALENDAR_ITEMS + 1, 0))), ceiling);
+  assert.deepEqual(await pilot(calendar(sample(MAX_PILOT_NAMED_DATES + 1, MAX_PILOT_NAMED_DATES + 1))), ceiling);
+  const manyLines = ['BEGIN:VCALENDAR', 'VERSION:2.0', ...Array.from({ length: 1024 }, () => 'X-A:x'), 'END:VCALENDAR', ''];
+  assert.deepEqual(await pilot(calendar(manyLines.join('\r\n'))), ceiling);
 });

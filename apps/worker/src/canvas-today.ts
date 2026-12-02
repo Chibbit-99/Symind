@@ -42,7 +42,7 @@ export async function canvasToday(db: SessionDb, env: CanvasEnv, now: number): P
     (row.latest_failed_at !== null && row.latest_failed_at >= (row.attempted_at ?? 0));
   // Leave one full Cron interval after the first eligible tick for dispatch and completion.
   const overdue = nextCheckAt !== null && now >= Math.ceil(nextCheckAt / quarterHour) * quarterHour + quarterHour;
-  const state = failed ? 'failed' : overdue ? 'overdue' :
+  const state = row.diagnostic === 'too_large' ? 'capacity' : failed ? 'failed' : overdue ? 'overdue' :
     lastSuccess === null ? 'waiting' : nextCheckAt === null ? 'paused' : 'current';
 
   const records = JSON.parse(row.records_json ?? '[]') as CanvasRecord[];

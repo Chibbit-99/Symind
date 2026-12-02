@@ -182,3 +182,31 @@ test('prioritizes the closest moved deadlines and reports overflow within the in
     assert.equal(sql.prepare('SELECT summary FROM run_history WHERE id = ?').get(idFor(tuesday))?.summary, 'no_change');
   } finally { sql.close(); }
 });
+
+
+test('an oversized scheduled feed keeps the last successful snapshot and does not publish partial changes', async () => {
+  const { db, sql } = setup();
+  try {
+    await arm(db);
+    await dispatchDueDeadline(db, workflow, friday, friday);
+    assert.equal(await runCanvasOccurrence(db, env, idFor(friday), {
+      clock: () => friday + 50, transport: async () => body('baseline'),
+    }), 'completed');
+    const before = await canvasToday(db, env, friday + 100);
+    await dispatchDueDeadline(db, workflow, monday, monday);
+    const extras = Array.from({ length: 49 }, (_, i) => [
+      'BEGIN:VEVENT', `UID:extra-${i}`, 'DTSTART;VALUE=DATE:20270201', 'END:VEVENT',
+    ].join('\r\n'));
+    const oversized = (await body('moved').text()).replace('END:VCALENDAR', [...extras, 'END:VCALENDAR'].join('\r\n'));
+    assert.equal(await runCanvasOccurrence(db, env, idFor(monday), {
+      clock: () => monday + 50,
+      transport: async () => new Response(oversized, { headers: { 'Content-Type': 'text/calendar' } }),
+    }), 'failed');
+    const after = await canvasToday(db, env, monday + 100);
+    assert.equal(after.state, 'capacity');
+    assert.equal(after.lastSuccess, before.lastSuccess);
+    assert.deepEqual(after.deadlines.map(row => row.title).sort(), before.deadlines.map(row => row.title).sort());
+    assert.equal(after.nextCheckAt, tuesday);
+    assert.equal(sql.prepare('SELECT count(*) AS n FROM inbox_items').get()?.n, 0);
+  } finally { sql.close(); }
+});

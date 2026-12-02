@@ -1,8 +1,9 @@
-import { MAX_SNAPSHOT_BYTES, parseCalendarSnapshot } from '../../../packages/shared/src/calendar.ts';
+import { CalendarBudgetError, MAX_PILOT_CALENDAR_BYTES, MAX_SNAPSHOT_BYTES, parseCalendarSnapshot } from '../../../packages/shared/src/calendar.ts';
 import type { CalendarTime } from '../../../packages/shared/src/calendar.ts';
 import { canvasOrigin, unsealCanvasUrl } from './canvas-config.ts';
 import type { CanvasEnv } from './canvas-config.ts';
 
+export type CanvasSnapshotProfile = 'standard' | 'pilot';
 type Transport = (url: string, init: RequestInit) => Promise<Response>;
 export type CanvasRecord = { uid: string; title: string; kind: 'event' | 'deadline'; when: CalendarTime; sourceUrl: string | null };
 type Failure = 'configuration' | 'unavailable' | 'rate_limited' | 'rejected' | 'too_large' | 'invalid_calendar';
@@ -25,9 +26,9 @@ export function canvasSource(raw: string | null, origin: string): { href: string
   return { href: clean.href, type: tag[1], id: tag[2] };
 }
 
-async function cappedBody(response: Response, stop: AbortController): Promise<Uint8Array | null> {
+async function cappedBody(response: Response, stop: AbortController, byteLimit: number): Promise<Uint8Array | null> {
   if (!response.body) return new Uint8Array(0);
-  const max = new Uint8Array(MAX_SNAPSHOT_BYTES);
+  const max = new Uint8Array(byteLimit);
   const reader = response.body.getReader();
   let size = 0;
   try {
@@ -47,7 +48,9 @@ async function cappedBody(response: Response, stop: AbortController): Promise<Ui
   }
 }
 
-async function collect(url: string, origin: string, transport: Transport, stop: AbortController): Promise<Snapshot> {
+async function collect(url: string, origin: string, transport: Transport, stop: AbortController,
+  profile: CanvasSnapshotProfile): Promise<Snapshot> {
+  const byteLimit = profile === 'pilot' ? MAX_PILOT_CALENDAR_BYTES : MAX_SNAPSHOT_BYTES;
   const response = await transport(url, {
     method: 'GET', redirect: 'manual', credentials: 'omit', cache: 'no-store',
     headers: { Accept: 'text/calendar' }, signal: stop.signal,
@@ -64,11 +67,11 @@ async function collect(url: string, origin: string, transport: Transport, stop: 
   // Some Canvas versions render the iCalendar response as plain text.
   if (type !== 'text/calendar' && type !== 'text/plain') return reject('invalid_calendar');
   const size = response.headers.get('Content-Length');
-  if (size && (!/^\d+$/.test(size) || Number(size) > MAX_SNAPSHOT_BYTES)) return reject('too_large');
-  const bytes = await cappedBody(response, stop);
+  if (size && (!/^\d+$/.test(size) || Number(size) > byteLimit)) return reject('too_large');
+  const bytes = await cappedBody(response, stop, byteLimit);
   if (!bytes) return fail('too_large');
   try {
-    const parsed = parseCalendarSnapshot(bytes);
+    const parsed = parseCalendarSnapshot(bytes, profile);
     // A partially understood provider snapshot must not become the new authoritative baseline.
     if (parsed.skipped) return fail('invalid_calendar');
     const unique = new Set<string>();
@@ -84,12 +87,12 @@ async function collect(url: string, origin: string, transport: Transport, stop: 
         when: item.when, sourceUrl: source?.href ?? null });
     }
     return { ok: true, records };
-  } catch { return fail('invalid_calendar'); }
+  } catch (error) { return fail(error instanceof CalendarBudgetError ? 'too_large' : 'invalid_calendar'); }
 }
 
-// Internal only. No settings, browser action, scheduled event, or HTTP route invokes this yet.
+// Internal only. A scheduled runner may use the conservative pilot admission profile.
 export async function readCanvasSnapshot(sealed: string, env: CanvasEnv,
-  transport: Transport = fetch, timeoutMs = 8000): Promise<Snapshot> {
+  transport: Transport = fetch, timeoutMs = 8000, profile: CanvasSnapshotProfile = 'standard'): Promise<Snapshot> {
   const origin = canvasOrigin(env.CANVAS_ORIGIN);
   const url = origin && await unsealCanvasUrl(sealed, env);
   if (!origin || !url) return fail('configuration');
@@ -98,7 +101,7 @@ export async function readCanvasSnapshot(sealed: string, env: CanvasEnv,
   const timeout = new Promise<Snapshot>(resolve => {
     timer = setTimeout(() => { stop.abort(); resolve(fail('unavailable')); }, timeoutMs);
   });
-  try { return await Promise.race([timeout, collect(url, origin, transport, stop)]); }
+  try { return await Promise.race([timeout, collect(url, origin, transport, stop, profile)]); }
   catch { return fail('unavailable'); }
   finally { clearTimeout(timer); }
 }
