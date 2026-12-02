@@ -1,9 +1,11 @@
 import { strict as assert } from 'node:assert';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { openStudyStore } from '../apps/desktop/src/study-store.mjs';
 
 test('the local archive survives restart and updates its full-text index transactionally', () => {
@@ -202,5 +204,46 @@ test('SQLite recovery rejects other files and rolls back when a backup row is in
       assert.equal(target.read(first.id), null);
       assert.deepEqual(target.search('cold'), []);
     } finally { target.close(); }
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test('archive CLI exports and recovers by explicit local paths without replacing any file', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'symind-archive-cli-'));
+  const cli = fileURLToPath(new URL('../scripts/study-archive.mjs', import.meta.url));
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
+  const input = join(folder, 'primary.sqlite');
+  const output = join(folder, 'Study backup');
+  const exportPath = join(folder, 'symind-notes.json');
+  try {
+    const store = openStudyStore(input);
+    const note = store.create({ title: 'Synthetic CLI note', body: 'Never print this content' });
+    store.close();
+    const backup = run('backup', input, output);
+    assert.equal(backup.status, 0, backup.stderr);
+    assert.match(backup.stdout, /Backup verified/);
+    const portable = run('export', input, exportPath);
+    assert.equal(portable.status, 0, portable.stderr);
+    assert(!portable.stdout.includes(note.body));
+    assert.equal(run('export', input, exportPath).status, 1);
+    assert.equal(run('backup', input, output).status, 1);
+    for (const [command, file] of [
+      ['restore-json', exportPath], ['restore-sqlite', join(output, 'symind-study.sqlite')],
+    ]) {
+      const targetPath = join(folder, `${command}.sqlite`);
+      const restored = run(command, file, targetPath);
+      assert.equal(restored.status, 0, restored.stderr);
+      assert.match(restored.stdout, /Restored 1 note/);
+      assert.equal(run(command, file, targetPath).status, 1);
+      const recovered = openStudyStore(targetPath);
+      try { assert.deepEqual(recovered.read(note.id), note); }
+      finally { recovered.close(); }
+    }
+    const invalid = join(folder, 'bad.json');
+    writeFileSync(invalid, 'not a notes export');
+    const failedTarget = join(folder, 'failed.sqlite');
+    const rejected = run('restore-json', invalid, failedTarget);
+    assert.equal(rejected.status, 1);
+    assert.match(rejected.stderr, /not a supported Symind notes export/);
+    assert.equal(existsSync(failedTarget), false);
   } finally { rmSync(folder, { recursive: true, force: true }); }
 });

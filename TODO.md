@@ -55,7 +55,8 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [x] Write and verify a compact, non-overwriting local SQLite backup from the companion storage module.
 - [x] Verify portable local JSON export and atomic restore of notes into an empty archive, preserving IDs, timestamps, revisions and full-text search.
 - [x] Recover an SQLite backup beyond the portable JSON limit into an empty archive, preserving note IDs, revisions and search on Windows and Linux.
-- [ ] Add clear export, backup and restore controls before enabling durable notes, chat transcripts, or flashcard libraries in the app. Keep local browser packaging separate.
+- [x] Add local command-line backup, export, and recovery into a new file without overwrites.
+- [ ] Add desktop UI export, backup and restore controls before enabling durable notes, chat transcripts, or flashcard libraries in the app. Keep local browser packaging separate.
 - [ ] Define what leaves the device, with explicit opt-in for owner-selected data needed by an always-on goal. Sync approved records and eligible archives by stable IDs and revisions in bounded batches. Test offline edits, missed reconnection, duplicate delivery, and data removal.
 - [x] Prune old, quiet Canvas run summaries in bounded batches; preserve all Inbox items and their linked runs.
 - [ ] Bound D1 snapshots, recent activity, and usage counters. Keep pending approvals, unread items and necessary deduplication state intact; show stale, waiting-for-device and quota states. Verify no notes, chat transcripts, or unapproved material are copied to D1.

@@ -6,11 +6,16 @@ import { DatabaseSync } from 'node:sqlite';
 const applicationId = 0x53594d44; // SYMD; distinct from the Worker D1 database.
 const schemaVersion = 1;
 const maxNoteBytes = 64 * 1024;
-const maxExportBytes = 16 * 1024 * 1024;
+export const MAX_NOTES_EXPORT_BYTES = 16 * 1024 * 1024;
 const maxExportNotes = 5_000;
 const notesFormat = 'symind-notes';
 const notesFormatVersion = 1;
 const noteId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+function supportedSchema(db) {
+  return db.prepare('PRAGMA application_id').get().application_id === applicationId &&
+    db.prepare('PRAGMA user_version').get().user_version === schemaVersion;
+}
 
 function migrate(db) {
   db.exec('BEGIN IMMEDIATE');
@@ -82,14 +87,16 @@ function timestamp(now) {
 
 // The caller selects the private device-local path. This module has no network,
 // cloud credentials, import-from-D1 path, or file-backed archive in the Worker.
-export function openStudyStore(filename) {
+export function openStudyStore(filename, { readOnly = false } = {}) {
   if (typeof filename !== 'string' || !isAbsolute(filename)) {
     throw new Error('An absolute path in a private local directory is required.');
   }
-  const db = new DatabaseSync(filename);
+  const db = new DatabaseSync(filename, { readOnly });
   try {
     db.exec('PRAGMA busy_timeout = 3000');
-    migrate(db);
+    if (readOnly) {
+      if (!supportedSchema(db)) throw new Error('This is not a supported Symind study database.');
+    } else migrate(db);
     return studyStore(db);
   } catch (error) { db.close(); throw error; }
 }
@@ -135,7 +142,7 @@ function exportNotes(rows, now) {
     if (parts.length >= maxExportNotes) throw new Error('Too many notes for a portable export. Use a SQLite backup.');
     const part = JSON.stringify(row);
     bytes += Buffer.byteLength(part, 'utf8') + (parts.length ? 1 : 0);
-    if (bytes > maxExportBytes) throw new Error('The portable notes export exceeds 16 MiB. Use a SQLite backup.');
+    if (bytes > MAX_NOTES_EXPORT_BYTES) throw new Error('The portable notes export exceeds 16 MiB. Use a SQLite backup.');
     parts.push(part);
   }
   return `${prefix}${parts.join(',')}]}`;
@@ -182,7 +189,7 @@ function withBackupNotes(file, expectedSql, apply) {
 }
 
 function readNotesExport(text) {
-  if (typeof text !== 'string' || text.length > maxExportBytes || Buffer.byteLength(text, 'utf8') > maxExportBytes) {
+  if (typeof text !== 'string' || text.length > MAX_NOTES_EXPORT_BYTES || Buffer.byteLength(text, 'utf8') > MAX_NOTES_EXPORT_BYTES) {
     throw new Error('Choose a portable notes export under 16 MiB.');
   }
   try {
