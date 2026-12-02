@@ -139,3 +139,9 @@ backup that exceeds the JSON limit. It reads the backup, copies validated notes
 into an empty archive and rebuilds search without replacing a current library.
 Backup, export and restore are not yet exposed in the desktop UI. Use synthetic
 data until those controls ship.
+
+For a synthetic archive, run `node scripts/study-archive.mjs --help` for the
+local backup, export, and restore commands. Supply explicit absolute paths in
+private directories. Backup takes a path to a new folder; export and recovery
+take paths to new files. The CLI does not overwrite existing data or print
+note contents. The main archive remains local and no service is contacted.
