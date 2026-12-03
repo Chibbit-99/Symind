@@ -131,7 +131,8 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [ ] Verify native JSON restore chooser coverage, Windows installed dialogs, portal/KDE environments, and hands-on installed desktop acceptance. Keep durable local notes gated.
 - [ ] Produce versioned Windows x64 installers, Linux x64 AppImages and Debian packages. Test Windows installation and upgrade, Debian and Ubuntu package installation, AppImage launch, local database preservation, and backup recovery into a fresh installed profile. Test two actual versioned AppImage filenames with the same archive, record normal mounted launch separately from extract-and-run, and verify the note and search result. Test the real Windows desktop installer in addition to Windows CI.
 - [x] Build the [self-deployment Worker ZIP](docs/engineering/worker-zip.md) with compiled assets, D1 migrations, a sanitized template and setup instructions. Verify the extracted ZIP in local Wrangler with synthetic data; cloud setup and publication remain separate.
-- [ ] Produce an unpackable Chrome extension ZIP with the manifest at the archive root. Test loading it into a fresh Chrome profile. No Chrome Web Store publishing in this workflow.
+- [x] Build and independently extract the [Chrome selection preview ZIP](docs/engineering/extension-zip.md), with `manifest.json` at the archive root. No Chrome Web Store publishing.
+- [ ] Load the extracted ZIP into a fresh Chrome profile as an unpacked extension and verify the actual toolbar action and temporary tab permission with synthetic content.
 - [ ] Add a GitHub Actions release workflow with a deliberate owner-approved version gate. Publish the verified desktop packages, Worker ZIP, extension ZIP, and SHA-256 checksums under **GitHub Releases**, not only as CI artifacts or a tag. Do not publish anything on normal pushes/PRs, and never deploy the Worker from the workflow.
 
 ## Later, after the personal pilot

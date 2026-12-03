@@ -1,0 +1,66 @@
+# Build and test the Chrome extension ZIP
+
+The ZIP contains the five files needed by Symind's local selection preview.
+It does not include a cloud connection, capture queue, or background service.
+Building it does not upload or publish anything.
+
+## Build and extract
+
+From the repository root with Node.js 24, run:
+
+```sh
+node scripts/package-extension-zip.mjs /tmp/symind-extension.zip
+```
+
+On Windows, use the same script with a new path, for example
+`node scripts/package-extension-zip.mjs "$env:TEMP/symind-extension.zip"` in PowerShell.
+The script will not overwrite an existing file. It prints the size and
+SHA-256. Identical source bytes produce identical ZIP bytes regardless of file
+modification times. Extract your generated ZIP into an empty folder. The
+folder itself should contain `manifest.json`, `popup.html`, `popup.css`,
+`popup.js` and `selection.js`, with no intermediate `apps/extension` folder.
+
+## Test with a fresh Chrome profile
+
+Use a fresh, unsigned-in Chrome profile containing no personal or school tabs.
+Follow [Chrome's Load unpacked instructions](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked)
+and select the folder containing the extracted `manifest.json`. Loading the ZIP
+directly is not supported. Check that Chrome lists **Symind Selection Preview**
+without an installation error, then pin it using the extensions menu.
+
+Use a synthetic HTTP page. For example, save this as `index.html` in a separate
+empty fixture folder (not the extracted extension folder):
+
+```html
+<!doctype html>
+<title>Symind synthetic smoke fixture</title>
+<p>Synthetic selected text and a <a href="/sample?test=1#demo">sample link</a>.</p>
+<p>Unselected synthetic text.</p>
+<textarea>Synthetic editor text.</textarea>
+```
+
+From only that fixture folder, run `python3 -m http.server 8765 --bind 127.0.0.1`
+(or `py -m http.server 8765 --bind 127.0.0.1` on Windows). Open
+`http://127.0.0.1:8765/` in the clean Chrome profile.
+
+1. Select the first paragraph through the sample link, then click the pinned
+   Symind action. The popup should not show a preview yet. Chrome can grant
+   [temporary tab access](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab)
+   on the action click, but Symind should not read the page until you click
+   **Preview selection**.
+2. Click **Preview selection**. Confirm the popup shows the selected text, not
+   the second paragraph, and displays the `/sample` link without `?test=1`
+   or `#demo`. Click **Clear preview** and confirm it disappears.
+3. Select the dummy editor text, reopen the action and click **Preview
+   selection**. Confirm no editor text appears. Close and reopen the popup
+   to check that it did not keep any previous preview.
+4. Record the Chrome version and OS, the ZIP SHA-256, and which checks passed.
+   Remove the extension and disposable profile, stop the fixture server and
+   remove the temporary files.
+
+Use `node --test test/extension-zip.test.ts` for reproducibility, exact
+archive content and failure checks. The Linux extraction test invokes an
+independent `unzip` on the ZIP it just generated. Neither these static checks
+nor the separate DOM smoke load the extension into branded Chrome or verify
+its toolbar grant. Keep the manual result separate; there is no Chrome Web
+Store publication step.
