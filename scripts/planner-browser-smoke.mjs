@@ -18,12 +18,13 @@ async function assertFocused(locator) {
 
 async function assertOwnerPresentationCleared(page) {
   for (const panel of ['desk-nav', 'planner', 'subjects', 'focus-timer', 'quick-review', 'canvas-connection',
-    'canvas-today', 'school-goal', 'calendar-preview', 'inbox', 'activity']) {
+    'canvas-today', 'school-goal', 'calendar-preview', 'saved-calendar-agenda', 'inbox', 'activity']) {
     assert.equal(await page.locator('#' + panel).isVisible(), false, 'Owner panel must be hidden: ' + panel);
   }
   for (const item of ['draft-groups', 'subjects-summary', 'subjects-status', 'weekly-agenda-days', 'weekly-preferred-status',
     'next-study-status', 'study-block-list', 'study-slot-status', 'draft-capacity', 'study-block-capacity',
-    'calendar-saved-items', 'calendar-saved-meta',
+    'calendar-saved-items', 'calendar-saved-meta', 'saved-calendar-agenda-status', 'saved-calendar-agenda-imported',
+    'saved-calendar-agenda-items',
     'calendar-items', 'canvas-status', 'goal-status', 'today-canvas-deadlines', 'today-canvas-freshness',
     'inbox-items', 'activity-items', 'focus-status', 'quick-review-prompt', 'quick-review-answer', 'quick-review-status']) {
     assert.equal(await page.locator('#' + item).textContent(), '', 'Owner content must be cleared: ' + item);
@@ -1939,7 +1940,7 @@ try {
     await bootstrapRace.close();
   }
 
-  const handoffContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  const handoffContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'America/Los_Angeles' });
   try {
     const offOrigin = [];
     await handoffContext.route('**/*', route => {
@@ -1972,6 +1973,10 @@ try {
     const add = manual.getByRole('button', { name: 'Add draft', exact: true });
     const draftRows = handoffPage.locator('#draft-groups');
     const saved = handoffPage.locator('#calendar-saved-items');
+    const agenda = handoffPage.getByRole('region', { name: 'Saved calendar deadlines · next 7 days' });
+    const agendaStatus = agenda.getByRole('status');
+    const agendaItems = agenda.getByRole('list');
+    const recheckDates = agenda.getByRole('button', { name: 'Recheck date window', exact: true });
     const eligible = 'Synthetic all-day reading <literal>';
     const newer = 'Synthetic replaced all-day deadline';
     const latest = 'Synthetic copy in another tab';
@@ -1980,7 +1985,7 @@ try {
       'BEGIN:VCALENDAR', 'VERSION:2.0',
       'BEGIN:VTODO', 'UID:all-day', 'DUE;VALUE=DATE:20270313', 'SUMMARY:' + title,
       'URL:https://example.test/calendar/local-only', 'END:VTODO',
-      'BEGIN:VTODO', 'UID:timed', 'DUE:20270313T100000Z', 'SUMMARY:Synthetic timed task', 'END:VTODO',
+      'BEGIN:VTODO', 'UID:timed', 'DUE:20270313T060000Z', 'SUMMARY:Synthetic timed task', 'END:VTODO',
       'BEGIN:VEVENT', 'UID:event', 'DTSTART;VALUE=DATE:20270313', 'SUMMARY:Synthetic regular event', 'END:VEVENT',
       'BEGIN:VTODO', 'UID:long', 'DUE;VALUE=DATE:20270313', 'SUMMARY:' + 'T'.repeat(161), 'END:VTODO',
       'END:VCALENDAR', '',
@@ -1995,12 +2000,45 @@ try {
     await add.waitFor();
     await selectFile(handoffPage, eligible);
     await waitPreview(handoffPage, eligible);
+    await agendaStatus.getByText('No saved calendar to show.', { exact: true }).waitFor();
+    assert.equal(await agendaItems.getByRole('listitem').count(), 0, 'An unsaved preview must not appear in Today.');
+    assert.equal(await recheckDates.isDisabled(), true);
     assert.equal(await handoffPage.locator('#calendar-items').getByRole('button', { name: /Use in manual planner/ }).count(), 0);
     assert.equal(await title.inputValue(), '');
     await handoffCalendar.getByRole('button', { name: 'Save calendar on this browser' }).click();
     await selectUse(eligible).waitFor();
     assert.equal(await saved.getByRole('listitem').count(), 4);
     assert.equal(await saved.getByRole('button', { name: /Use in manual planner/ }).count(), 1);
+    await agendaItems.getByText(eligible + ' · Due 2027-03-13 (all day)', { exact: true }).waitFor();
+    assert.equal(await agendaItems.getByRole('listitem').count(), 3);
+    assert.equal(await agendaItems.getByRole('listitem').first().textContent(), 'Synthetic timed task · Due 2027-03-12 22:00');
+    assert.equal(await agendaItems.getByText('Synthetic regular event', { exact: false }).count(), 0);
+    assert.equal(await agendaItems.locator('literal, a').count(), 0, 'Today must render literal titles and not expose source URLs.');
+    assert.equal(await draftRows.getByText(eligible, { exact: false }).count(), 0);
+    assert.equal(await agenda.getByRole('link', { name: 'Open calendar files', exact: true }).getAttribute('href'), '#calendar-preview');
+    assert.ok(await agenda.locator('time').getAttribute('datetime'));
+
+    await handoffPage.evaluate(() => {
+      const real = IDBFactory.prototype.open;
+      window.agendaRecheckStorage = { opens: 0, restore: () => { IDBFactory.prototype.open = real; } };
+      IDBFactory.prototype.open = function (...args) {
+        window.agendaRecheckStorage.opens++;
+        return real.apply(this, args);
+      };
+    });
+    try {
+      await handoffPage.clock.setFixedTime(new Date('2027-03-14T12:01:00Z'));
+      await recheckDates.press('Enter');
+      await agendaStatus.getByText('No saved calendar deadlines from 2027-03-14 through 2027-03-20.', { exact: true }).waitFor();
+      assert.equal(await agendaItems.getByRole('listitem').count(), 0);
+      await assertFocused(recheckDates);
+      await handoffPage.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
+      await recheckDates.press('Enter');
+      await agendaItems.getByText(eligible + ' · Due 2027-03-13 (all day)', { exact: true }).waitFor();
+      assert.equal(await handoffPage.evaluate(() => window.agendaRecheckStorage.opens), 0);
+    } finally {
+      await handoffPage.evaluate(() => { window.agendaRecheckStorage.restore(); delete window.agendaRecheckStorage; });
+    }
 
     // Hold delivery of the committed synthetic planner write so the normal
     // app stays busy while a same-tab Calendar action is genuinely attempted.
@@ -2056,6 +2094,8 @@ try {
     await waitPreview(handoffPage, newer);
     await handoffCalendar.getByRole('button', { name: 'Replace saved calendar' }).click();
     await selectUse(newer).waitFor();
+    await agendaItems.getByText(newer + ' · Due 2027-03-13 (all day)', { exact: true }).waitFor();
+    assert.equal(await agendaItems.getByText(eligible, { exact: false }).count(), 0);
     await detachedSource.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     assert.equal(await title.inputValue(), '');
     assert.equal(await due.inputValue(), '2027-03-10');
@@ -2072,9 +2112,14 @@ try {
       await handoffCalendar.getByText('The saved calendar changed. Reload to review it before copying a deadline.',
         { exact: true }).waitFor();
       assert.equal(await title.inputValue(), '');
+      await agendaStatus.getByText('This tab could not verify the saved calendar. Review Calendar files.', { exact: true }).waitFor();
+      assert.equal(await agendaItems.getByRole('listitem').count(), 0);
+      assert.equal(await recheckDates.isDisabled(), true);
       await calendarRegion(other).getByRole('button', { name: 'Remove saved calendar', exact: true }).press('Enter');
       await calendarRegion(other).getByRole('button', { name: 'Confirm removal', exact: true }).press('Enter');
       await calendarRegion(other).getByText('Saved calendar removed.', { exact: true }).waitFor();
+      await other.getByRole('region', { name: 'Saved calendar deadlines · next 7 days' })
+        .getByText('No saved calendar to show.', { exact: true }).waitFor();
       await selectUse(newer).press('Enter');
       await handoffCalendar.getByText('The saved calendar changed. Reload to review it before copying a deadline.',
         { exact: true }).waitFor();
@@ -2110,6 +2155,7 @@ try {
     await handoffPage.goto(origin);
     await manualItem.waitFor();
     await selectUse(latest).waitFor();
+    await agendaItems.getByText(latest + ' · Due 2027-03-13 (all day)', { exact: true }).waitFor();
     await handoffPage.evaluate(() => {
       const original = IDBFactory.prototype.open;
       IDBFactory.prototype.open = function (name, ...args) {
@@ -2139,6 +2185,7 @@ try {
     assert.equal(await handoffPage.locator('#calendar-storage-status').textContent(), '');
     assert.deepEqual(offOrigin, []);
     console.log('Browser saved calendar handoff: supported manual copy, explicit Add, local busy/stale/locked guards and no transfer passed.');
+    console.log('Browser saved calendar agenda: saved-only deadlines, local dates, recheck without IO, replacement and lock cleanup passed.');
   } finally {
     await handoffContext.close();
   }

@@ -74,6 +74,18 @@
           <p id="weekly-preferred-status" role="status"></p>
           <div id="weekly-agenda-days"></div>
         </section>
+        <section id="saved-calendar-agenda" aria-labelledby="saved-calendar-agenda-heading" hidden>
+          <h3 id="saved-calendar-agenda-heading">Saved calendar deadlines · next 7 days</h3>
+          <p>Today and the next six dates from your saved .ics copy in this browser. This isn't a live feed or part of your manual plans.
+            Zoned times use this browser's time zone; dates and times without a zone stay as written.</p>
+          <p id="saved-calendar-agenda-status" role="status"></p>
+          <p id="saved-calendar-agenda-imported"></p>
+          <ul id="saved-calendar-agenda-items"></ul>
+          <div class="draft-controls">
+            <button id="saved-calendar-agenda-recheck" type="button" disabled>Recheck date window</button>
+            <a href="#calendar-preview">Open calendar files</a>
+          </div>
+        </section>
         <section id="focus-timer" aria-labelledby="focus-heading" hidden>
           <h3 id="focus-heading">Focus timer</h3>
           <p id="focus-help">A countdown in this tab only. Closing or reloading the page resets it.

@@ -3,6 +3,7 @@ import { MAX_CALENDAR_BYTES, MAX_CALENDAR_ITEMS, previewCalendar } from '../../.
 import { calendarStorage } from './calendar-import-store.ts';
 import type { ImportedItem, SavedCalendar } from './calendar-import-store.ts';
 import type { PrepareCalendarDeadline } from './planner.ts';
+import { localDay } from './planner-store.ts';
 
 function label(time: CalendarTime): string {
   switch (time.kind) {
@@ -47,6 +48,95 @@ function render(items: ImportedItem[], use?: (title: string, date: string) => vo
 const counts = ({ items, skipped }: Pick<SavedCalendar, 'items' | 'skipped'>) =>
   `${items.length} item(s) · ${skipped} skipped (unsupported, inactive, or incomplete)`;
 
+const AGENDA_LIMIT = 10;
+
+// Use wall dates, not a duration in milliseconds. An all-day or floating date
+// never goes through UTC. Offset-bearing instants are shown in the browser zone.
+export function savedCalendarDeadlines(items: readonly ImportedItem[], now: Date) {
+  const first = localDay(now);
+  const last = localDay(now, 6);
+  const rows = items.flatMap(item => {
+    if (item.kind !== 'deadline') return [];
+    const when = item.when;
+    let day = when.value.slice(0, 10);
+    let clock = when.kind === 'floating' ? when.value.slice(11, 16) : '';
+    if (when.kind === 'instant') {
+      const date = new Date(when.value);
+      if (!Number.isFinite(date.getTime())) return [];
+      day = localDay(date);
+      clock = [date.getHours(), date.getMinutes()].map(value => String(value).padStart(2, '0')).join(':');
+    }
+    if (day < first || day > last) return [];
+    return [{ title: item.title, day, clock, kind: when.kind }];
+  });
+  // Equal local dates and minutes preserve the normalized snapshot's order.
+  rows.sort((a, b) => a.day.localeCompare(b.day) || a.clock.localeCompare(b.clock));
+  return { first, last, rows: rows.slice(0, AGENDA_LIMIT), additional: Math.max(0, rows.length - AGENDA_LIMIT) };
+}
+
+function wireSavedCalendarAgenda() {
+  const panel = document.getElementById('saved-calendar-agenda');
+  const status = document.getElementById('saved-calendar-agenda-status');
+  const imported = document.getElementById('saved-calendar-agenda-imported');
+  const list = document.getElementById('saved-calendar-agenda-items');
+  const recheck = document.querySelector<HTMLButtonElement>('#saved-calendar-agenda-recheck');
+  if (!panel || !status || !imported || !list || !recheck) return null;
+
+  let snapshot: SavedCalendar | null | undefined;
+  const formatTimestamp = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const draw = () => {
+    if (panel.hidden || !snapshot) return;
+    const { first, last, rows, additional } = savedCalendarDeadlines(snapshot.items, new Date());
+    status.textContent = (rows.length === 0 ? 'No saved calendar deadlines' :
+      `Showing ${rows.length} saved calendar deadline(s)` + (additional ? ` (${additional} more in Calendar files)` : '')) +
+      ` from ${first} through ${last}.`;
+    const nodes = rows.map(({ title, day, clock, kind }) => {
+      const li = document.createElement('li');
+      const timing = kind === 'date' ? `${day} (all day)` :
+        `${day} ${clock}` + (kind === 'floating' ? ' (no time zone in file)' : '');
+      li.textContent = `${title} · Due ${timing}`;
+      return li;
+    });
+    list.replaceChildren(...nodes);
+  };
+
+  recheck.addEventListener('click', draw);
+  return {
+    show(visible: boolean) {
+      panel.hidden = !visible;
+      snapshot = undefined;
+      recheck.disabled = true;
+      list.replaceChildren();
+      imported.replaceChildren();
+      status.textContent = visible ? 'Reading the saved calendar on this browser…' : '';
+    },
+    unavailable() {
+      if (panel.hidden) return;
+      snapshot = undefined;
+      recheck.disabled = true;
+      list.replaceChildren();
+      imported.replaceChildren();
+      status.textContent = 'This tab could not verify the saved calendar. Review Calendar files.';
+    },
+    set(value: SavedCalendar | null) {
+      if (panel.hidden) return;
+      snapshot = value;
+      recheck.disabled = !value;
+      imported.replaceChildren();
+      if (!value) {
+        list.replaceChildren();
+        status.textContent = 'No saved calendar to show.';
+        return;
+      }
+      const time = document.createElement('time');
+      time.dateTime = new Date(value.importedAt).toISOString();
+      time.textContent = formatTimestamp.format(value.importedAt);
+      imported.append('Imported ', time);
+      draw();
+    },
+  };
+}
+
 export function wireCalendarPreview(prepare: PrepareCalendarDeadline) {
   const section = document.getElementById('calendar-preview');
   const input = document.querySelector<HTMLInputElement>('#calendar-file');
@@ -74,6 +164,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline) {
   let preview: CalendarPreview | undefined;
   let saved: SavedCalendar | null = null;
   let reviewedRemoval: SavedCalendar | null = null;
+  const agenda = wireSavedCalendarAgenda();
   const controls = () => {
     save.textContent = saved ? 'Replace saved calendar' : 'Save calendar on this browser';
     save.disabled = !ready || busy || !preview?.items.length;
@@ -98,6 +189,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline) {
       const current = await calendarStorage(window.indexedDB).read();
       if (session !== access || section.hidden || saved !== source) return;
       if (!current || current.items.length > MAX_CALENDAR_ITEMS || JSON.stringify(current) !== JSON.stringify(source)) {
+        agenda?.unavailable();
         storageStatus.textContent = 'The saved calendar changed. Reload to review it before copying a deadline.';
         return;
       }
@@ -106,7 +198,10 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline) {
         outcome === 'dirty' ? 'Your manual planner already has unfinished input. Nothing was changed.' :
           'The manual planner is not ready to accept this deadline. Nothing was changed.';
     } catch {
-      if (session === access) storageStatus.textContent = 'Could not check the saved calendar. Nothing was copied.';
+      if (session === access) {
+        agenda?.unavailable();
+        storageStatus.textContent = 'Could not check the saved calendar. Nothing was copied.';
+      }
     } finally {
       if (session === access) { busy = false; controls(); }
     }
@@ -115,6 +210,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline) {
     const rows = value ? render(value.items, (title, date) => { void useSavedDeadline(value, title, date); }) : null;
     saved = value;
     reviewedRemoval = null;
+    agenda?.set(value);
     savedMeta.replaceChildren();
     savedItems.replaceChildren();
     if (!value || !rows) { savedMeta.textContent = 'No calendar saved in this browser.'; return; }
@@ -176,7 +272,10 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline) {
       storageStatus.textContent = typeof message === 'string' ? message : message();
       ready = true;
     } catch {
-      if (session === access) storageStatus.textContent = 'Calendar storage is unavailable. You can still preview files.';
+      if (session === access) {
+        if (!saved) agenda?.unavailable();
+        storageStatus.textContent = 'Calendar storage is unavailable. You can still preview files.';
+      }
     } finally {
       if (session === access) { busy = false; controls(); }
     }
@@ -225,6 +324,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline) {
 
   return (visible: boolean) => {
     section.hidden = !visible;
+    agenda?.show(visible);
     access++;
     change++;
     busy = ready = false;
