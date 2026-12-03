@@ -425,6 +425,79 @@ try {
   } finally {
     await offline.close();
   }
+
+  // Use a separate signed-in browser context and virtual monotonic clock for
+  // the in-tab timer so the existing planner and offline fixtures are unchanged.
+  const timerContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  try {
+    const timerPage = await timerContext.newPage();
+    timerPage.setDefaultTimeout(8_000);
+    await timerPage.clock.install({ time: new Date('2027-03-10T12:00:00Z') });
+    await timerPage.goto(origin);
+    const focus = timerPage.getByRole('region', { name: 'Focus timer' });
+    assert.equal(await timerPage.locator('#focus-timer').isVisible(), false);
+    await timerPage.getByLabel('Owner access token').fill(token);
+    await timerPage.getByRole('button', { name: 'Sign in' }).click();
+    await focus.waitFor();
+    await timerPage.clock.pauseAt(new Date('2027-03-10T12:01:00Z'));
+    const time = focus.getByRole('timer');
+    const minutes = focus.getByLabel('Focus minutes');
+    const start = focus.getByRole('button', { name: 'Start focus timer', exact: true });
+    const pause = focus.getByRole('button', { name: 'Pause focus timer' });
+    const reset = focus.getByRole('button', { name: 'Reset focus timer' });
+    const timerRequests = [];
+    const recordTimerRequest = request => timerRequests.push(request.method());
+    timerPage.on('request', recordTimerRequest);
+    assert.equal(await time.textContent(), '25:00');
+    await minutes.fill('1');
+    assert.equal(await time.textContent(), '01:00');
+    await start.click();
+    await timerPage.clock.fastForward(30_000);
+    assert.equal(await time.textContent(), '00:30');
+    await pause.click();
+    await timerPage.clock.fastForward(35_000);
+    assert.equal(await time.textContent(), '00:30');
+    await focus.getByRole('button', { name: 'Resume focus timer' }).click();
+    await timerPage.clock.fastForward(31_000);
+    await focus.getByText('Focus session complete.', { exact: true }).waitFor();
+    assert.equal(await time.textContent(), '00:00');
+    await reset.click();
+    assert.equal(await time.textContent(), '01:00');
+    assert.equal(await focus.getByRole('status').textContent(), '');
+    await start.click();
+    timerPage.off('request', recordTimerRequest);
+    assert.deepEqual(timerRequests, [], 'Focus controls must not make network requests.');
+
+    // Hold only this synthetic logout response; the timer must hide before it
+    // resolves and stay reset if the server cannot sign the owner out.
+    let finishFailedLogout;
+    const heldLogout = new Promise(resolve => { finishFailedLogout = resolve; });
+    await timerPage.route('**/api/owner/logout', async route => {
+      await heldLogout;
+      await route.fulfill({ status: 503 });
+    }, { times: 1 });
+    const logoutRequest = timerPage.waitForRequest(`${origin}/api/owner/logout`);
+    try {
+      await timerPage.getByRole('button', { name: 'Sign out' }).click();
+      await logoutRequest;
+      assert.equal(await timerPage.locator('#focus-timer').isVisible(), false);
+      assert.equal(await timerPage.locator('#focus-status').textContent(), '');
+    } finally {
+      finishFailedLogout();
+    }
+    await timerPage.getByText('Unable to sign out. Try again when connected.', { exact: true }).waitFor();
+    await focus.waitFor();
+    assert.equal(await time.textContent(), '25:00');
+    await start.click();
+    await timerPage.getByRole('button', { name: 'Sign out' }).click();
+    await timerPage.getByText('Signed out.', { exact: true }).waitFor();
+    assert.equal(await timerPage.locator('#focus-timer').isVisible(), false);
+    await timerPage.clock.fastForward(26 * 60_000);
+    assert.equal(await timerPage.locator('#focus-status').textContent(), '');
+    console.log('Browser focus timer: pause, resume, completion, no requests and reset on failed or successful sign-out passed.');
+  } finally {
+    await timerContext.close();
+  }
 } finally {
   await browser.close();
 }
