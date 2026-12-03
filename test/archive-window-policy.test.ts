@@ -1,7 +1,10 @@
+import { mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import {
-  ARCHIVE_ORIGIN, archiveAssetResponse, isArchiveRequest, trustedArchiveFrame,
+  ARCHIVE_ORIGIN, archiveAssetResponse, disposableExportSelection, isArchiveRequest, trustedArchiveFrame,
 } from '../apps/desktop/dev/archive-window-policy.mjs';
 import { ARCHIVE_PANEL_URL } from '../apps/desktop/src/archive-host.mjs';
 
@@ -50,4 +53,20 @@ test('archive preload identity accepts only the attached native window and exact
   }
   const destroyed = { ...contents, isDestroyed: () => true };
   assert.equal(trustedArchiveFrame(destroyed, destroyed, frame), null);
+});
+
+test('manual native chooser accepts cancellation or its exact canonical disposable destination only', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'symind-export-policy-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const output = join(root, 'nativechooser.json');
+  assert.equal(await disposableExportSelection(output, null), null);
+  assert.equal(await disposableExportSelection(output, output), output);
+  await assert.rejects(disposableExportSelection(output, join(root, 'different.json')), /one disposable export/);
+  await assert.rejects(disposableExportSelection(output, join(dirname(root), 'nativechooser.json')), /one disposable export/);
+  await assert.rejects(disposableExportSelection(output, 'nativechooser.json'), /one disposable export/);
+  await assert.rejects(disposableExportSelection(output, `${output}\0fake`), /one disposable export/);
+
+  const alias = join(root, 'alias');
+  await symlink(root, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(disposableExportSelection(join(alias, 'nativechooser.json'), join(alias, 'nativechooser.json')), /one disposable export/);
 });

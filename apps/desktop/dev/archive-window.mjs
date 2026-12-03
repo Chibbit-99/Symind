@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain, protocol, session } from 'electron';
 import { ARCHIVE_PANEL_URL, createArchiveHost } from '../src/archive-host.mjs';
 import {
-  ARCHIVE_CHANNEL, NOTES_CHANNEL, ARCHIVE_ELECTRON_VERSION, archiveAssetResponse, isArchiveRequest, trustedArchiveFrame,
+  ARCHIVE_CHANNEL, NOTES_CHANNEL, ARCHIVE_ELECTRON_VERSION, archiveAssetResponse, disposableExportSelection, isArchiveRequest, trustedArchiveFrame,
 } from './archive-window-policy.mjs';
 
 if (process.versions.electron !== ARCHIVE_ELECTRON_VERSION) {
@@ -18,33 +18,37 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'symind', privileges: { standard
 
 export const archivePreload = fileURLToPath(new URL('./archive-preload.cjs', import.meta.url));
 
-function windowDialogs(window, archivePath) {
+function windowDialogs(window, archivePath, disposableExport) {
   const directory = dirname(archivePath);
   const filters = extensions => [{ name: 'Symind files', extensions }];
   const pickOne = result => !result.canceled && result.filePaths.length === 1 ? result.filePaths[0] : null;
 
   return {
     async selectFolder({ title, detail }) {
+      if (disposableExport) return null;
       return pickOne(await dialog.showOpenDialog(window, {
         title, message: detail, defaultPath: directory, properties: ['openDirectory', 'dontAddToRecent'],
       }));
     },
     async openFile({ title, extensions }) {
+      if (disposableExport) return null;
       return pickOne(await dialog.showOpenDialog(window, {
         title, defaultPath: directory, filters: filters(extensions), properties: ['openFile', 'dontAddToRecent'],
       }));
     },
     async saveFile({ title, detail, suggestedName, extensions }) {
       const result = await dialog.showSaveDialog(window, {
-        title, message: detail, defaultPath: join(directory, suggestedName),
+        title, message: detail, defaultPath: disposableExport ?? join(directory, suggestedName),
         filters: filters(extensions), properties: ['dontAddToRecent'],
       });
-      return result.canceled ? null : result.filePath ?? null;
+      const picked = result.canceled ? null : result.filePath ?? null;
+      return disposableExport ? disposableExportSelection(disposableExport, picked) : picked;
     },
   };
 }
 
-export async function openArchiveWindow({ archivePath, dialogs, show = true, progress = () => {} }) {
+export async function openArchiveWindow({ archivePath, dialogs, disposableExport, show = true, progress = () => {} }) {
+  if (disposableExport && dialogs) throw new Error('A disposable export must use the real native dialog.');
   progress('waiting for Electron ready');
   await app.whenReady();
   progress('Electron is ready; applying archive session policy');
@@ -128,8 +132,8 @@ export async function openArchiveWindow({ archivePath, dialogs, show = true, pro
     host = createArchiveHost({
       archivePath, windowToken, documentToken,
       readLivePanel: () => contents.isDestroyed() ? null : identify(contents, contents.mainFrame),
-      dialogs: dialogs ?? windowDialogs(window, archivePath),
-      notesEnabled: true,
+      dialogs: dialogs ?? windowDialogs(window, archivePath, disposableExport),
+      notesEnabled: !disposableExport,
     });
     for (const [channel, method] of [[ARCHIVE_CHANNEL, 'dispatch'], [NOTES_CHANNEL, 'dispatchNotes']]) {
       ipcMain.handle(channel, async (event, ...args) => {

@@ -1,4 +1,5 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
+import { dirname, isAbsolute, relative } from 'node:path';
 import { ARCHIVE_PANEL_URL } from '../src/archive-host.mjs';
 
 export const ARCHIVE_ELECTRON_VERSION = '44.12.0';
@@ -48,4 +49,17 @@ export function trustedArchiveFrame(contents, sender, frame) {
   } catch {
     return null;
   }
+}
+
+// For operator-only synthetic acceptance: keep the native dialog, but never
+// hand its result to storage unless it resolves to this one fixture name in
+// the canonical fixture directory. Cancellation still comes from the OS.
+export async function disposableExportSelection(expected, picked) {
+  if (picked === null) return null;
+  if (typeof picked !== 'string' || typeof expected !== 'string' || !isAbsolute(picked) || !isAbsolute(expected) ||
+      picked.includes('\0') || expected.includes('\0') || relative(expected, picked) !== '' ||
+      await realpath(dirname(expected)) !== dirname(expected)) {
+    throw new Error('The manual preview can only write its one disposable export.');
+  }
+  return expected;
 }
