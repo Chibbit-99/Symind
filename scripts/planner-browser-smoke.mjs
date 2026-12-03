@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 
 const origin = 'http://127.0.0.1:8787';
@@ -415,4 +418,57 @@ try {
   }
 } finally {
   await browser.close();
+}
+
+// Off-the-record contexts cannot prove app eligibility; use a disposable
+// regular Chrome profile here, without changing any owner/offline test state.
+const appProfile = await mkdtemp(join(tmpdir(), 'symind-pwa-smoke-'));
+let appBrowser;
+try {
+  appBrowser = await chromium.launchPersistentContext(appProfile, {
+    channel: 'chrome', headless: true, timeout: 20_000,
+  });
+  const appPage = appBrowser.pages()[0] ?? await appBrowser.newPage();
+  await appPage.goto(origin, { timeout: 8_000 });
+  await appPage.waitForFunction(scriptURL => navigator.serviceWorker.getRegistration().then(registration =>
+    registration?.active?.scriptURL === scriptURL && registration.active.state === 'activated'),
+  `${origin}/symind-sw.js`, { timeout: 8_000 });
+  const manifestCDP = await appBrowser.newCDPSession(appPage);
+  try {
+    const metadata = await manifestCDP.send('Page.getAppManifest');
+    assert.equal(metadata.url, `${origin}/manifest.webmanifest`);
+    assert.deepEqual(metadata.errors, []);
+    const app = JSON.parse(metadata.data ?? '');
+    assert.deepEqual(
+      { name: app.name, shortName: app.short_name, id: app.id, startURL: app.start_url, scope: app.scope, display: app.display },
+      { name: 'Symind', shortName: 'Symind', id: '/', startURL: '/', scope: '/', display: 'standalone' },
+    );
+    const expectedIcons = [192, 512].map(size => ({
+      src: `/icons/symind-${size}.png`, sizes: `${size}x${size}`, type: 'image/png', purpose: 'any',
+    }));
+    assert.deepEqual(app.icons, expectedIcons);
+    const dimensions = await appPage.evaluate(async icons => Promise.all(icons.map(async ({ src }) => {
+      const image = new Image();
+      image.src = src;
+      await image.decode();
+      return [image.naturalWidth, image.naturalHeight];
+    })), expectedIcons);
+    assert.deepEqual(dimensions, [[192, 192], [512, 512]]);
+
+    try {
+      const result = await manifestCDP.send('Page.getInstallabilityErrors');
+      assert.deepEqual(result.installabilityErrors, [], 'Chrome reported installability errors.');
+      console.log('Browser PWA metadata: Chrome parsed the public manifest, decoded icons and reported no installability errors.');
+    } catch (error) {
+      // Older CDP versions may lack the experimental method. Parse and icon
+      // validation above still run; real errors from supported browsers fail.
+      if (!(error instanceof Error) || !/['"]Page\.getInstallabilityErrors['"] (?:wasn.t found|is not supported)/.test(error.message)) throw error;
+      console.log('Browser PWA metadata: Chrome parsed the manifest and decoded icons; installability diagnostics unsupported.');
+    }
+  } finally {
+    await manifestCDP.detach();
+  }
+} finally {
+  try { await appBrowser?.close(); }
+  finally { await rm(appProfile, { recursive: true, force: true }); }
 }
