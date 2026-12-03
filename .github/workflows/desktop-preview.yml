@@ -84,6 +84,13 @@ jobs:
           export TMPDIR="$root"
           xvfb-run -a -s '-screen 0 1280x1024x24 -nolisten tcp' \
             node scripts/desktop-native-dialog-acceptance.mjs "$RUNNER_TEMP/symind-electron"
+      - name: Exercise the actual GTK backup folder chooser on a private display
+        run: |
+          root=$(mktemp -d "$RUNNER_TEMP/symind-gtk-backup.XXXXXX")
+          trap 'rm -rf -- "$root"' EXIT
+          export TMPDIR="$root"
+          xvfb-run -a -s '-screen 0 1280x1024x24 -nolisten tcp' \
+            node scripts/desktop-native-dialog-acceptance.mjs "$RUNNER_TEMP/symind-electron" backup
   windows:
     runs-on: windows-2025
     timeout-minutes: 12

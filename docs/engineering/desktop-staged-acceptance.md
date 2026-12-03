@@ -104,8 +104,7 @@ JSON, checks the exact made-up note, and confirms the original SQLite bytes
 are unchanged. Unexpected chooser absence, focus or export outcomes fail CI.
 
 This checks the GTK 3 / X11 fallback only, not an installed/physical desktop,
-Windows, KDE, Wayland portals, or the native open and folder pickers used by
-backup/recovery. The existing injected-path installer tests do not mark any
+Windows, KDE, Wayland portals, or the native open picker used by recovery. The existing injected-path installer tests do not mark any
 of those as complete. The AppImage test separately verified both non-root
 read-only FUSE-mounted launches and extract-and-run for its two synthetic
 versions on hosted Ubuntu; this is not production packaging acceptance.
@@ -144,3 +143,17 @@ profile paths. It does not install anything or open an existing study archive.
 
 A successful run verifies a staged Windows native **export** chooser, not
 installed-app dialogs, native open/folder pickers, or production readiness.
+
+
+### Ubuntu GTK backup folder chooser
+
+A second private hosted Ubuntu/Xvfb scenario, separate from the export
+chooser, exercises the real staged backup-folder dialog. The driver operates
+only on the owned GtkDialog with the known title, Electron PID and native
+transient parent. It cancels the first dialog and explicitly clicks the GTK
+Open action on the second after entering the canonical synthetic destination.
+The trusted host rejects other paths before opening a storage job. Cancellation
+must leave the destination empty; acceptance must create exactly one new dated
+folder with a SQLite copy containing the original note and working full-text
+search, without changing the source bytes. The default Ubuntu export scenario
+still runs on its own display. Restore open/save pickers remain unverified.
