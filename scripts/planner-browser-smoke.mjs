@@ -25,6 +25,8 @@ async function assertOwnerPresentationCleared(page) {
     'next-study-status', 'study-block-list', 'study-slot-status', 'draft-capacity', 'study-block-capacity',
     'calendar-saved-items', 'calendar-saved-meta', 'saved-calendar-agenda-status', 'saved-calendar-agenda-imported',
     'saved-calendar-agenda-items', 'draft-cleanup-scope', 'draft-cleanup-items', 'manual-planner-copy-status',
+    'manual-planner-inspect-status', 'manual-planner-inspect-hours', 'manual-planner-inspect-deadlines',
+    'manual-planner-inspect-blocks', 'manual-planner-inspect-more-deadlines', 'manual-planner-inspect-more-blocks',
     'calendar-items', 'canvas-status', 'goal-status', 'today-canvas-deadlines', 'today-canvas-freshness',
     'inbox-items', 'activity-items', 'focus-status', 'quick-review-prompt', 'quick-review-answer', 'quick-review-status']) {
     assert.equal(await page.locator('#' + item).textContent(), '', 'Owner content must be cleared: ' + item);
@@ -1801,8 +1803,8 @@ try {
     const [file] = await Promise.all([copyPage.waitForEvent('download'), download.press('Enter')]);
     assert.equal(file.suggestedFilename(), 'symind-manual-planner.json');
     assert.equal(await file.failure(), null);
-    const bytes = await readFile(await file.path(), 'utf8');
-    const result = JSON.parse(bytes);
+    const downloadedBytes = await readFile(await file.path());
+    const result = JSON.parse(downloadedBytes.toString('utf8'));
     assert.deepEqual(Object.keys(result), ['kind', 'version', 'deadlines', 'studyBlocks', 'preferredStudyHours']);
     assert.equal(result.kind, 'symind-manual-planner-copy');
     assert.equal(result.version, 1);
@@ -1845,6 +1847,107 @@ try {
     assert.equal(downloads, 1);
     assert.deepEqual(offOrigin, []);
     console.log('Browser manual planner copy: exact file, frozen reviewed bytes, three readonly keys, no network and lock cleanup passed.');
+
+    const inspectContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+    try {
+      const blocked = [];
+      await inspectContext.route('**/*', route => {
+        const candidate = new URL(route.request().url()).origin;
+        if (candidate === origin) return route.continue();
+        blocked.push(candidate);
+        return route.abort();
+      });
+      const inspectPage = await inspectContext.newPage();
+      inspectPage.setDefaultTimeout(8_000);
+      await inspectPage.goto(origin);
+      await inspectPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+      await inspectPage.getByLabel('Owner access token').fill(token);
+      const initialRequests = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+        const response = await inspectPage.waitForResponse(candidate =>
+          candidate.url() === origin + path && candidate.request().method() === 'GET');
+        assert.equal(response.status(), 200);
+        assert.equal(await response.finished(), null);
+      });
+      await Promise.all([...initialRequests, inspectPage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+      await inspectPage.getByText('Manual deadlines in this browser: 0 of 200 saved, including completed and snoozed. Last loaded count.',
+        { exact: true }).waitFor();
+      await inspectPage.getByText('Manual study blocks in this browser: 0 of 100 saved. Last loaded count.', { exact: true }).waitFor();
+      await inspectPage.waitForFunction(() => document.querySelector('#study-hours-form fieldset:enabled') !== null);
+      assert.equal(await inspectPage.locator('#study-hours-form').getByLabel('Start time', { exact: true }).inputValue(), '');
+      const inspection = inspectPage.getByRole('region', { name: 'Inspect a manual planner JSON copy', exact: true });
+      const chooser = inspection.getByLabel('Choose an original manual planner copy', { exact: true });
+      const clear = inspection.getByRole('button', { name: 'Clear file preview', exact: true });
+      const previewRows = inspection.locator('#manual-planner-inspect-deadlines');
+      const selected = 'synthetic-file-name-not-echoed.json';
+      const pick = (buffer = downloadedBytes) => chooser.setInputFiles({ name: selected, mimeType: 'application/json', buffer });
+      const rowText = label + ' · Due 2027-03-10 · General · Completed';
+      const localRequests = [];
+      const observeInspection = request => localRequests.push(request.method());
+      inspectPage.on('request', observeInspection);
+      await inspectPage.evaluate(() => {
+        window.plannerInspectionIO = [];
+        const open = IDBFactory.prototype.open;
+        const transaction = IDBDatabase.prototype.transaction;
+        IDBFactory.prototype.open = function (name, ...args) {
+          window.plannerInspectionIO.push('open');
+          return open.call(this, name, ...args);
+        };
+        IDBDatabase.prototype.transaction = function (names, mode, options) {
+          window.plannerInspectionIO.push(mode ?? 'readonly');
+          return transaction.call(this, names, mode, options);
+        };
+      });
+
+      await pick();
+      await inspection.getByText('File preview: 1 deadline(s), 0 study block(s). Nothing was saved.', { exact: true }).waitFor();
+      await previewRows.getByText(rowText, { exact: true }).waitFor();
+      assert.equal(await previewRows.locator('literal, a').count(), 0);
+      await inspection.getByText('Preferred study hours in the file: 14:00–16:00.', { exact: true }).waitFor();
+      const rendered = await inspection.textContent();
+      assert.equal(rendered.includes(id) || rendered.includes(selected), false);
+      assert.equal(await chooser.inputValue(), '');
+      assert.equal(await inspectPage.locator('#draft-groups').getByText(label, { exact: false }).count(), 0);
+
+      await pick(Buffer.from('{"kind":"foreign","secret":"synthetic-invalid-marker"}'));
+      await inspection.getByText('Could not read this copy. Choose an original, unedited export of 512 KiB or less.',
+        { exact: true }).waitFor();
+      assert.equal(await previewRows.textContent(), '');
+      assert.equal((await inspection.textContent()).includes('synthetic-invalid-marker'), false);
+      await clear.press('Enter');
+      await assertFocused(chooser);
+
+      await inspectPage.evaluate(() => {
+        const original = File.prototype.arrayBuffer;
+        File.prototype.arrayBuffer = async function () {
+          const bytes = await original.call(this);
+          File.prototype.arrayBuffer = original;
+          return await new Promise(resolve => { window.releasePlannerInspection = () => resolve(bytes); });
+        };
+      });
+      await pick();
+      await inspectPage.waitForFunction(() => typeof window.releasePlannerInspection === 'function');
+      await clear.press('Enter');
+      await inspectPage.evaluate(() => { window.releasePlannerInspection(); });
+      await inspection.getByText('File preview cleared.', { exact: true }).waitFor();
+      assert.equal(await previewRows.textContent(), '');
+      await pick();
+      await previewRows.getByText(rowText, { exact: true }).waitFor();
+      assert.deepEqual(await inspectPage.evaluate(() => window.plannerInspectionIO), []);
+      assert.deepEqual(localRequests, [], 'Inspection must not contact the Worker, use browser storage or upload a file.');
+      inspectPage.off('request', observeInspection);
+      await inspectPage.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pagehide')); });
+      assert.equal(await previewRows.textContent(), '');
+      assert.equal(await chooser.inputValue(), '');
+      await pick();
+      await previewRows.getByText(rowText, { exact: true }).waitFor();
+      await inspectPage.getByRole('button', { name: 'Sign out', exact: true }).click();
+      await inspectPage.getByText('Signed out.', { exact: true }).waitFor();
+      await assertOwnerPresentationCleared(inspectPage);
+      assert.deepEqual(blocked, []);
+      console.log('Browser manual planner inspection: actual downloaded file in a fresh browser profile, no storage, no upload and lifecycle cleanup passed.');
+    } finally {
+      await inspectContext.close();
+    }
   } finally {
     await copyContext.close();
   }

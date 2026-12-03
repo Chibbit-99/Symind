@@ -1,5 +1,6 @@
 import {
-  isLocalDay, localDay, MAX_DRAFTS, MAX_STUDY_BLOCKS, openDraftStore, orderedStudyBlocks, overlappingStudyBlocks, tasksForView,
+  inspectManualPlannerCopy, isLocalDay, localDay, MAX_DRAFTS, MAX_MANUAL_PLANNER_COPY_BYTES, MAX_STUDY_BLOCKS,
+  openDraftStore, orderedStudyBlocks, overlappingStudyBlocks, tasksForView,
 } from './planner-store.ts';
 import type { DraftChange, DraftTask, StudyBlock, StudyBlockChange, StudyHours } from './planner-store.ts';
 import { nextStudyAction } from './next-study-action.ts';
@@ -424,6 +425,83 @@ function wireManualPlannerCopy(panel: HTMLElement) {
   return (next: PlannerStore | null) => { store = next; clear(); };
 }
 
+function wirePlannerCopyInspection(panel: HTMLElement) {
+  const chooser = panel.querySelector<HTMLInputElement>('#manual-planner-inspect-file');
+  const dismiss = panel.querySelector<HTMLButtonElement>('#manual-planner-inspect-clear');
+  const status = panel.querySelector<HTMLElement>('#manual-planner-inspect-status');
+  const result = panel.querySelector<HTMLElement>('#manual-planner-inspect-result');
+  const hours = panel.querySelector<HTMLElement>('#manual-planner-inspect-hours');
+  const deadlines = panel.querySelector<HTMLElement>('#manual-planner-inspect-deadlines');
+  const blocks = panel.querySelector<HTMLElement>('#manual-planner-inspect-blocks');
+  const moreDeadlines = panel.querySelector<HTMLElement>('#manual-planner-inspect-more-deadlines');
+  const moreBlocks = panel.querySelector<HTMLElement>('#manual-planner-inspect-more-blocks');
+  if (!chooser || !dismiss || !status || !result || !hours || !deadlines || !blocks || !moreDeadlines || !moreBlocks) {
+    return () => {};
+  }
+
+  let generation = 0;
+  const clear = () => {
+    generation++;
+    chooser.value = '';
+    dismiss.hidden = true;
+    result.hidden = true;
+    status.textContent = '';
+    hours.textContent = '';
+    moreDeadlines.textContent = '';
+    moreBlocks.textContent = '';
+    deadlines.replaceChildren();
+    blocks.replaceChildren();
+  };
+  const renderRows = (items: string[]) => items.map(text => {
+    const row = document.createElement('li');
+    row.textContent = text;
+    return row;
+  });
+
+  chooser.addEventListener('change', async () => {
+    const file = chooser.files?.[0];
+    clear();
+    if (!file || panel.hidden) return;
+    const current = generation;
+    dismiss.hidden = false;
+    status.textContent = 'Reading the selected file on this browser…';
+    try {
+      if (file.size > MAX_MANUAL_PLANNER_COPY_BYTES) throw new Error('Unverified copy');
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (current !== generation || panel.hidden) return;
+      const copy = inspectManualPlannerCopy(bytes);
+      const deadlineRows = copy.deadlines.map(({ title, subject, dueDate, completed, snoozedUntil }) =>
+        `${title} · Due ${dueDate} · ${subject || 'No subject'} · ` +
+        (completed ? 'Completed' : snoozedUntil ? `Snoozed until ${snoozedUntil}` : 'Open'));
+      const blockRows = copy.blocks.map(({ title, day, start, end }) => `${title} · ${day} · ${start}–${end}`);
+      deadlines.replaceChildren(...renderRows(deadlineRows));
+      blocks.replaceChildren(...renderRows(blockRows));
+      const moreDeadlineCount = copy.deadlineCount - deadlineRows.length;
+      const moreBlockCount = copy.blockCount - blockRows.length;
+      moreDeadlines.textContent = moreDeadlineCount ? `${moreDeadlineCount} more deadline(s) not shown.` : '';
+      moreBlocks.textContent = moreBlockCount ? `${moreBlockCount} more study block(s) not shown.` : '';
+      hours.textContent = copy.preferredStudyHours
+        ? `Preferred study hours in the file: ${copy.preferredStudyHours.start}–${copy.preferredStudyHours.end}.`
+        : 'No preferred study hours in the file.';
+      status.textContent = `File preview: ${copy.deadlineCount} deadline(s), ${copy.blockCount} study block(s). Nothing was saved.`;
+      result.hidden = false;
+    } catch {
+      if (current === generation && !panel.hidden) {
+        status.textContent = 'Could not read this copy. Choose an original, unedited export of 512 KiB or less.';
+      }
+    }
+  });
+  dismiss.addEventListener('click', () => {
+    if (dismiss.hidden || panel.hidden) return;
+    const restoreFocus = document.activeElement === dismiss;
+    clear();
+    status.textContent = 'File preview cleared.';
+    if (restoreFocus) chooser.focus();
+  });
+  window.addEventListener('pagehide', clear);
+  return clear;
+}
+
 export function wirePlanner() {
   const panel = document.getElementById('planner');
   const form = document.querySelector<HTMLFormElement>('#draft-form');
@@ -463,6 +541,7 @@ export function wirePlanner() {
   }
 
   const showManualCopy = wireManualPlannerCopy(panel);
+  const clearCopyInspection = wirePlannerCopyInspection(panel);
   const subjectsSummary = wireSubjectsSummary(panel, subject => {
     if (panel.hidden || filter.disabled) return;
     filter.value = subject ?? '';
@@ -920,6 +999,7 @@ export function wirePlanner() {
     const attempt = ++session;
     panel.hidden = !visible;
     showManualCopy(null);
+    clearCopyInspection();
     studyHours?.reset();
     studyBlocks?.reset();
     slot?.reset(visible);

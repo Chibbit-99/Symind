@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { IDBFactory } from 'fake-indexeddb';
 import {
-  isLocalDay, localDay, MAX_DRAFTS, MAX_STUDY_BLOCKS, openDraftStore,
+  inspectManualPlannerCopy, isLocalDay, localDay, MAX_DRAFTS, MAX_MANUAL_PLANNER_COPY_BYTES, MAX_STUDY_BLOCKS, openDraftStore,
   orderedStudyBlocks, overlappingStudyBlocks, tasksForView, validateStudyHours,
 } from '../apps/web/src/planner-store.ts';
 
@@ -347,6 +347,16 @@ test('manual planner copy freezes only allowed saved data, and rejects malformed
       preferredStudyHours: { start: '14:00', end: '16:00' },
     });
     assert(!copy.json.includes('excluded'));
+    const inspected = inspectManualPlannerCopy(new TextEncoder().encode(copy.json));
+    assert.deepEqual(inspected, {
+      deadlineCount: 2, blockCount: 1,
+      deadlines: [
+        { title: completed.title, dueDate: completed.dueDate, subject: 'General', completed: true, snoozedUntil: null },
+        { title: snoozed.title, dueDate: snoozed.dueDate, subject: '', completed: false, snoozedUntil: '2027-03-12' },
+      ],
+      blocks: [{ title: block.title, day: block.day, start: block.start, end: block.end }],
+      preferredStudyHours: { start: '14:00', end: '16:00' },
+    });
     await other.update({ kind: 'reopen', id: 'copied' });
     assert.equal(JSON.parse(copy.json).deadlines[0].completed, true);
     assert.equal(JSON.parse((await store.prepareManualCopy()).json).deadlines[0].completed, false);
@@ -368,4 +378,38 @@ test('manual planner copy freezes only allowed saved data, and rejects malformed
     store.close();
     other.close();
   }
+});
+
+test('manual planner inspection accepts only a bounded original v1 file and never reveals internal IDs', () => {
+  const deadlines = Array.from({ length: 12 }, (_, index) => ({
+    id: `synthetic-private-id-${index}`, title: `Deadline <literal> ${index} 🧪`, subject: 'General',
+    dueDate: '2027-03-10', completed: false, snoozedUntil: null,
+  }));
+  const studyBlocks = Array.from({ length: 11 }, (_, index) => ({
+    id: `internal-block-id-${index}`, day: '2027-03-12', title: `Study ${index}`, start: '14:00', end: '15:00',
+  }));
+  const canonical = JSON.stringify({
+    kind: 'symind-manual-planner-copy', version: 1, deadlines, studyBlocks, preferredStudyHours: null,
+  }, null, 2) + '\n';
+  const encode = (value: string) => new TextEncoder().encode(value);
+  const preview = inspectManualPlannerCopy(encode(canonical));
+  assert.deepEqual([preview.deadlineCount, preview.deadlines.length, preview.blockCount, preview.blocks.length], [12, 10, 11, 10]);
+  assert.equal(preview.deadlines[0]?.title, deadlines[0]?.title);
+  assert.equal(preview.preferredStudyHours, null);
+  assert.doesNotMatch(JSON.stringify(preview), /synthetic-private-id|internal-block-id/);
+  for (const invalid of [
+    '', '{}', '\uFEFF' + canonical, canonical.trimEnd(), canonical.replace('"version": 1', '"version": 2'),
+    canonical.replace('"version": 1,', '"version": 1,\n  "version": 1,'),
+    canonical.replace('"deadlines": [', '"extra": "hidden marker",\n  "deadlines": ['),
+    canonical.replace('"title": "Deadline', '"secret": "another hidden marker", "title": "Deadline'),
+    canonical.replace('synthetic-private-id-1"', 'synthetic-private-id-0"'),
+    canonical.replace('2027-03-10"', '2027-02-29"'),
+    canonical.replace('symind-manual-planner-copy', 'symind-desktop-archive'),
+  ]) {
+    assert.throws(() => inspectManualPlannerCopy(encode(invalid)), /^Error: Choose an original, unedited Symind manual planner JSON copy of 512 KiB or less\.$/);
+  }
+  const malformedUtf8 = encode(canonical);
+  malformedUtf8[0] = 0xc0;
+  assert.throws(() => inspectManualPlannerCopy(malformedUtf8), /Choose an original/);
+  assert.throws(() => inspectManualPlannerCopy(new Uint8Array(MAX_MANUAL_PLANNER_COPY_BYTES + 1)), /Choose an original/);
 });
