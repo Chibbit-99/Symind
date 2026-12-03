@@ -1,5 +1,5 @@
-import { isLocalDay, localDay, orderedStudyBlocks } from './planner-store.ts';
-import type { StudyBlock, StudyHours } from './planner-store.ts';
+import { isLocalDay, localDay, orderedStudyBlocks, tasksForView } from './planner-store.ts';
+import type { DraftTask, StudyBlock, StudyHours } from './planner-store.ts';
 
 type ProposedSlot = { kind: 'slot'; day: string; start: string; end: string };
 type PrepareSlot = (slot: ProposedSlot) => 'prepared' | 'dirty' | 'unavailable';
@@ -70,6 +70,104 @@ export function findStudySlot(
     if (remaining) return remaining;
   }
   return { kind: 'no-fit' };
+}
+
+export function previewPrepSessions(
+  hours: StudyHours, blocks: readonly StudyBlock[], dueDate: string, duration: number, requested: number, now: Date,
+) {
+  if (!isLocalDay(dueDate) || !Number.isInteger(duration) || duration < 5 || duration > 120 ||
+      !Number.isInteger(requested) || requested < 1 || requested > 3) return null;
+  const slots: ProposedSlot[] = [];
+  const examinedDays = new Set<string>();
+  for (let offset = 0; offset < 7 && slots.length < requested; offset++) {
+    const day = localDay(now, offset);
+    if (day >= dueDate) break;
+    if (examinedDays.has(day)) continue;
+    examinedDays.add(day);
+    // Give the existing DST-safe finder only this one date. Never use the
+    // deadline date: the manual record has no time of day.
+    const start = offset === 0 ? now : new Date(`${day}T00:00:00`);
+    const result = findStudySlot(hours, blocks, duration, day, start);
+    if (result.kind === 'slot' && result.day === day) slots.push(result);
+  }
+  return { slots, shortfall: requested - slots.length };
+}
+
+export function wireDeadlinePrepPlan(panel: HTMLElement) {
+  const form = panel.querySelector<HTMLFormElement>('#deadline-prep-form');
+  const fieldset = form?.querySelector('fieldset');
+  const deadline = form?.querySelector<HTMLSelectElement>('[name=deadline]');
+  const duration = form?.querySelector<HTMLInputElement>('[name=minutes]');
+  const requested = form?.querySelector<HTMLSelectElement>('[name=sessions]');
+  const status = panel.querySelector<HTMLElement>('#deadline-prep-status');
+  const results = panel.querySelector<HTMLElement>('#deadline-prep-results');
+  if (!form || !fieldset || !deadline || !duration || !requested || !status || !results) return null;
+
+  let tasks: DraftTask[] | undefined;
+  let hours: StudyHours | null | undefined;
+  let blocks: StudyBlock[] | undefined;
+  let failed = false;
+  const candidates = (now: Date) => tasksForView(tasks ?? [], localDay(now)).later;
+  const clearResult = (message = '') => {
+    results.replaceChildren();
+    status.textContent = message;
+  };
+  const refresh = () => {
+    const previous = deadline.value;
+    const available = panel.hidden || failed ? [] : candidates(new Date());
+    deadline.replaceChildren(new Option('Choose a future manual deadline', ''),
+      ...available.map(task => new Option(
+        `${task.title} · Due ${task.dueDate}${task.subject ? ` · ${task.subject}` : ''}`, task.id,
+      )));
+    deadline.value = available.some(task => task.id === previous) ? previous : '';
+    fieldset.disabled = panel.hidden || failed || tasks === undefined || blocks === undefined || !hours || !available.length;
+    if (panel.hidden) clearResult();
+    else if (failed) clearResult('Your saved manual deadlines, preferred hours or study blocks could not be read.');
+    else if (tasks === undefined || blocks === undefined || hours === undefined) clearResult('Reading your saved manual plan…');
+    else if (hours === null) clearResult('Save preferred study hours before previewing prep sessions.');
+    else if (!available.length) clearResult('Add a future, open manual deadline that is not snoozed.');
+    else clearResult();
+  };
+
+  form.addEventListener('input', () => { if (!fieldset.disabled && !panel.hidden) clearResult(); });
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (panel.hidden || fieldset.disabled || !hours || blocks === undefined) return;
+    const now = new Date();
+    const selected = candidates(now).find(task => task.id === deadline.value);
+    if (!selected) {
+      refresh();
+      if (!fieldset.disabled) clearResult('Choose a future, open manual deadline that is not snoozed.');
+      return;
+    }
+    const count = Number(requested.value);
+    const result = previewPrepSessions(hours, blocks, selected.dueDate, duration.valueAsNumber, count, now);
+    if (!result) { clearResult('Choose 1–3 sessions of 5–120 whole minutes each.'); return; }
+    const rows = result.slots.map(slot => {
+      const li = document.createElement('li');
+      li.textContent = `${slot.day} · ${slot.start}–${slot.end} local time`;
+      return li;
+    });
+    results.replaceChildren(...rows);
+    status.textContent = `Found ${rows.length} of ${count} requested sessions before ${selected.dueDate}.` +
+      (result.shortfall ? ` ${result.shortfall} did not fit in the date window.` : '') + ' Nothing was added.';
+  });
+
+  return {
+    refresh,
+    reset() {
+      tasks = undefined;
+      blocks = undefined;
+      hours = undefined;
+      failed = false;
+      form.reset();
+      refresh();
+    },
+    setTasks(value: DraftTask[]) { tasks = value; refresh(); },
+    setHours(value: StudyHours | null) { hours = value; refresh(); },
+    setBlocks(value: StudyBlock[]) { blocks = value; refresh(); },
+    unavailable() { failed = true; refresh(); },
+  };
 }
 
 export function wireStudySlot(panel: HTMLElement, prepare: PrepareSlot) {

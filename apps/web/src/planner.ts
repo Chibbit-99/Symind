@@ -5,7 +5,7 @@ import {
 import type { DraftChange, DraftTask, StudyBlock, StudyBlockChange, StudyHours } from './planner-store.ts';
 import type { SavedFileDeadlineScope } from './calendar.ts';
 import { nextStudyAction } from './next-study-action.ts';
-import { wireStudySlot } from './study-slot.ts';
+import { wireDeadlinePrepPlan, wireStudySlot } from './study-slot.ts';
 import { summarizeManualSubjects, wireSubjectsSummary } from './subjects-summary.ts';
 import { manualAgendaForWeek, wireWeeklyAgenda } from './weekly-agenda.ts';
 import type { AgendaHours } from './weekly-agenda.ts';
@@ -554,6 +554,7 @@ export function wirePlanner() {
     filter.focus();
   });
   const slot = wireStudySlot(panel, proposal => studyBlocks?.prepare(proposal) ?? 'unavailable');
+  const prep = wireDeadlinePrepPlan(panel);
   const agenda = wireWeeklyAgenda(panel);
   const nextAction = wireNextStudyAction(panel);
   let tasks: DraftTask[] = [];
@@ -578,14 +579,16 @@ export function wirePlanner() {
     drawWeek(now);
     drawNextAction(now);
   };
-  agenda?.refresh.addEventListener('click', () => drawWeek());
+  agenda?.refresh.addEventListener('click', () => { drawWeek(); prep?.refresh(); });
   const studyHours = wireStudyHours(panel, value => {
     agendaHours = value;
     slot?.setHours(value);
+    prep?.setHours(value);
     drawWeek();
   }, () => {
     agendaHours = 'unavailable';
     slot?.unavailable();
+    prep?.unavailable();
     drawWeek();
   });
   const studyBlocks = wireStudyBlocks(panel, blocks => {
@@ -593,12 +596,14 @@ export function wirePlanner() {
     const full = blocks.length >= MAX_STUDY_BLOCKS ? ' Remove a block to make room.' : '';
     setCapacity(blockCapacity, `Manual study blocks in this browser: ${blocks.length} of ${MAX_STUDY_BLOCKS} saved. Last loaded count.${full}`);
     slot?.setBlocks(blocks);
+    prep?.setBlocks(blocks);
     drawAgenda();
   }, () => {
     setCapacity(blockCapacity, 'Manual study block count unavailable.');
     agenda?.unavailable();
     nextAction?.clear('Your local plan could not be read.');
     slot?.unavailable();
+    prep?.unavailable();
   });
   let session = 0;
   let busy = false;
@@ -702,6 +707,7 @@ export function wirePlanner() {
     drawnDay = today;
     drawAgenda(now);
     if (agendaTasksReady) {
+      prep?.setTasks(tasks);
       const full = tasks.length >= MAX_DRAFTS ? ' Remove a draft to make room.' : '';
       setCapacity(draftCapacity, `Manual deadlines in this browser: ${tasks.length} of ${MAX_DRAFTS} saved, ` +
         `including completed and snoozed. Last loaded count.${full}`);
@@ -967,6 +973,7 @@ export function wirePlanner() {
       agenda?.unavailable();
       subjectsSummary?.clear('Manual subjects could not be read from browser storage.');
       nextAction?.clear('Your local plan could not be read.');
+      prep?.unavailable();
     } finally {
       if (attempt === session) {
         opening = false;
@@ -979,6 +986,7 @@ export function wirePlanner() {
     if (retry.hidden || opening || store || panel.hidden) return;
     // A root open failure never provided a usable local handle or form values.
     slot?.reset(true);
+    prep?.reset();
     agenda?.clear();
     subjectsSummary?.clear('Reading manual deadlines from this browser…');
     nextAction?.clear('Reading your local plan…');
@@ -1008,6 +1016,7 @@ export function wirePlanner() {
     studyHours?.reset();
     studyBlocks?.reset();
     slot?.reset(visible);
+    prep?.reset();
     agendaTasksReady = false;
     agendaBlocks = null;
     agendaHours = 'reading';

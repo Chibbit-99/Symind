@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { findStudySlot } from '../apps/web/src/study-slot.ts';
+import { findStudySlot, previewPrepSessions } from '../apps/web/src/study-slot.ts';
 import type { StudyBlock } from '../apps/web/src/planner-store.ts';
 
 const hours = { start: '09:00', end: '11:00' };
@@ -67,7 +67,7 @@ test('skips missing, unequal-elapsed and ambiguous repeated wall times in named 
   for (const { zone, spring, autumn, repeatStart, repeatEnd } of cases) {
     const script = `
       import assert from 'node:assert/strict';
-      import { findStudySlot } from ${JSON.stringify(moduleUrl)};
+      import { findStudySlot, previewPrepSessions } from ${JSON.stringify(moduleUrl)};
       assert.equal(Intl.DateTimeFormat().resolvedOptions().timeZone, ${JSON.stringify(zone)});
       const spring = ${JSON.stringify(spring)}, autumn = ${JSON.stringify(autumn)};
       const on = (day, start, end, duration, blocks = []) =>
@@ -79,6 +79,15 @@ test('skips missing, unequal-elapsed and ambiguous repeated wall times in named 
       assert.deepEqual(on(spring, '01:45', '04:00', 30, [block]),
         { kind: 'slot', day: spring, start: '03:25', end: '03:55' });
 
+      const following = new Date(spring + 'T12:00:00');
+      following.setDate(following.getDate() + 2);
+      const cutoff = [following.getFullYear(), following.getMonth() + 1, following.getDate()]
+        .map(value => String(value).padStart(2, '0')).join('-');
+      const prep = previewPrepSessions({ start: '01:45', end: '04:00' }, [block], cutoff, 30, 2,
+        new Date(spring + 'T00:00:00'));
+      assert.equal(prep.shortfall, 0);
+      assert.deepEqual(prep.slots[0], { kind: 'slot', day: spring, start: '03:25', end: '03:55' });
+
       const repeatStart = ${JSON.stringify(repeatStart)}, repeatEnd = ${JSON.stringify(repeatEnd)};
       const after = repeatEnd.startsWith('02') ? '02:25' : '03:25';
       assert.deepEqual(on(autumn, repeatStart, repeatEnd, 25), { kind: 'no-fit' });
@@ -89,4 +98,30 @@ test('skips missing, unequal-elapsed and ambiguous repeated wall times in named 
       env: { ...process.env, TZ: zone }, timeout: 5000,
     });
   }
+});
+
+test('prep preview uses one earliest gap per allowed day and never guesses at a due-day cutoff', () => {
+  const now = at('2027-03-10', '09:30:00.001');
+  const occupied = [block('09:00', '11:00', '2027-03-11'), block('09:00', '09:30', '2027-03-12')];
+  assert.deepEqual(previewPrepSessions(hours, occupied, '2027-03-13', 30, 3, now), {
+    slots: [
+      { kind: 'slot', day: '2027-03-10', start: '09:31', end: '10:01' },
+      { kind: 'slot', day: '2027-03-12', start: '09:30', end: '10:00' },
+    ],
+    shortfall: 1,
+  });
+  assert.deepEqual(previewPrepSessions(hours, [], '2027-03-10', 30, 2, now), { slots: [], shortfall: 2 });
+  assert.deepEqual(previewPrepSessions(hours, [], '2027-03-09', 30, 1, now), { slots: [], shortfall: 1 });
+  assert.equal(previewPrepSessions(hours, [], '2027-02-29', 30, 1, now), null);
+  assert.equal(previewPrepSessions(hours, [], '2027-03-13', 4, 1, now), null);
+  assert.equal(previewPrepSessions(hours, [], '2027-03-13', 30, 4, now), null);
+});
+
+test('prep preview keeps its original seven-day horizon even when later dates contain better slots', () => {
+  const date = '2027-03-10';
+  const fullyBooked = ['10', '11', '12', '13', '14', '15'].map(d => block('09:00', '11:00', '2027-03-' + d));
+  assert.deepEqual(previewPrepSessions(hours, fullyBooked, '2027-03-25', 25, 3, at(date)), {
+    slots: [{ kind: 'slot', day: '2027-03-16', start: '09:00', end: '09:25' }],
+    shortfall: 2,
+  });
 });
