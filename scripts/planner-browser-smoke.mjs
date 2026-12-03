@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
@@ -24,7 +24,7 @@ async function assertOwnerPresentationCleared(page) {
   for (const item of ['draft-groups', 'subjects-summary', 'subjects-status', 'weekly-agenda-days', 'weekly-preferred-status',
     'next-study-status', 'study-block-list', 'study-slot-status', 'draft-capacity', 'study-block-capacity',
     'calendar-saved-items', 'calendar-saved-meta', 'saved-calendar-agenda-status', 'saved-calendar-agenda-imported',
-    'saved-calendar-agenda-items', 'draft-cleanup-scope', 'draft-cleanup-items',
+    'saved-calendar-agenda-items', 'draft-cleanup-scope', 'draft-cleanup-items', 'manual-planner-copy-status',
     'calendar-items', 'canvas-status', 'goal-status', 'today-canvas-deadlines', 'today-canvas-freshness',
     'inbox-items', 'activity-items', 'focus-status', 'quick-review-prompt', 'quick-review-answer', 'quick-review-status']) {
     assert.equal(await page.locator('#' + item).textContent(), '', 'Owner content must be cleared: ' + item);
@@ -1708,6 +1708,145 @@ try {
     console.log('Browser completed deadline cleanup: explicit local review, cancellation, stale-tab atomicity, scoped removal and lock passed.');
   } finally {
     await cleanupContext.close();
+  }
+
+  const copyContext = await browser.newContext({ acceptDownloads: true, serviceWorkers: 'block', timezoneId: 'UTC' });
+  try {
+    const offOrigin = [];
+    await copyContext.route('**/*', route => {
+      const candidate = new URL(route.request().url()).origin;
+      if (candidate === origin) return route.continue();
+      offOrigin.push(candidate);
+      return route.abort();
+    });
+    const copyPage = await copyContext.newPage();
+    copyPage.setDefaultTimeout(8_000);
+    await copyPage.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
+    await copyPage.goto(origin);
+    await copyPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    await copyPage.getByLabel('Owner access token').fill(token);
+    const startup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await copyPage.waitForResponse(candidate =>
+        candidate.url() === origin + path && candidate.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await Promise.all([...startup, copyPage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+    const form = copyPage.getByRole('form', { name: 'Add a manual deadline' });
+    const title = form.getByLabel('Title', { exact: true });
+    const label = 'Synthetic private copied deadline <literal> 🧪';
+    await title.fill(label);
+    await form.getByLabel('Subject (optional)', { exact: true }).fill('General');
+    await form.getByRole('button', { name: 'Add draft', exact: true }).click();
+    await copyPage.getByRole('button', { name: 'Mark done: ' + label, exact: true }).press('Enter');
+    await copyPage.getByRole('button', { name: 'Reopen: ' + label, exact: true }).waitFor();
+    const hours = copyPage.getByRole('form', { name: 'Preferred study hours', exact: true });
+    await hours.getByLabel('Start time', { exact: true }).fill('14:00');
+    await hours.getByLabel('End time', { exact: true }).fill('16:00');
+    await hours.getByRole('button', { name: 'Save study hours', exact: true }).click();
+    await copyPage.locator('#study-hours-status').getByText(/saved in this browser/i).waitFor();
+    await title.fill('Unsaved synthetic private draft');
+    const panel = copyPage.getByRole('region', { name: 'Copy saved manual planner data', exact: true });
+    const prepare = panel.getByRole('button', { name: 'Prepare local copy', exact: true });
+    const download = panel.getByRole('link', { name: 'Download reviewed JSON copy', exact: true });
+    const cancel = panel.getByRole('button', { name: 'Discard prepared copy', exact: true });
+    const status = panel.getByRole('status');
+    const requests = [];
+    let downloads = 0;
+    const observe = request => { if (/^https?:/.test(request.url())) requests.push(request.method()); };
+    copyPage.on('request', observe);
+    copyPage.on('download', () => { downloads++; });
+
+    await copyPage.evaluate(() => {
+      const transaction = IDBDatabase.prototype.transaction;
+      const get = IDBObjectStore.prototype.get;
+      const transactions = new WeakMap();
+      window.manualCopyTrace = [];
+      IDBDatabase.prototype.transaction = function (store, mode, options) {
+        const result = transaction.call(this, store, mode, options);
+        if (this.name === 'symind-browser-drafts') {
+          const record = { mode: result.mode, stores: [...result.objectStoreNames], keys: [] };
+          window.manualCopyTrace.push(record);
+          transactions.set(result, record);
+        }
+        return result;
+      };
+      IDBObjectStore.prototype.get = function (key) {
+        transactions.get(this.transaction)?.keys.push(key);
+        return get.call(this, key);
+      };
+    });
+    await prepare.press('Enter');
+    await download.waitFor();
+    await status.getByText(/Prepared 1 manual deadline\(s\), 0 study block\(s\) and saved preferred hours/).waitFor();
+    assert.equal(downloads, 0, 'Preparing a copy must not start a download.');
+    assert.deepEqual(await copyPage.evaluate(() => window.manualCopyTrace), [
+      { mode: 'readonly', stores: ['planner'], keys: ['drafts', 'study-blocks', 'study-hours'] },
+    ]);
+    await cancel.press('Enter');
+    await assertFocused(prepare);
+    assert.equal(await copyPage.locator('#manual-planner-copy-download').getAttribute('href'), null);
+    assert.equal(downloads, 0);
+
+    await prepare.press('Enter');
+    await download.waitFor();
+    const concurrent = await copyContext.newPage();
+    try {
+      await concurrent.goto(origin);
+      await concurrent.getByRole('button', { name: 'Reopen: ' + label, exact: true }).press('Enter');
+      await concurrent.getByRole('button', { name: 'Mark done: ' + label, exact: true }).waitFor();
+    } finally {
+      await concurrent.close();
+    }
+    const [file] = await Promise.all([copyPage.waitForEvent('download'), download.press('Enter')]);
+    assert.equal(file.suggestedFilename(), 'symind-manual-planner.json');
+    assert.equal(await file.failure(), null);
+    const bytes = await readFile(await file.path(), 'utf8');
+    const result = JSON.parse(bytes);
+    assert.deepEqual(Object.keys(result), ['kind', 'version', 'deadlines', 'studyBlocks', 'preferredStudyHours']);
+    assert.equal(result.kind, 'symind-manual-planner-copy');
+    assert.equal(result.version, 1);
+    assert.equal(result.deadlines.length, 1);
+    const { id, ...deadline } = result.deadlines[0];
+    assert.match(id, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(deadline, { title: label, subject: 'General', dueDate: '2027-03-10', completed: true, snoozedUntil: null });
+    assert.deepEqual(result.studyBlocks, []);
+    assert.deepEqual(result.preferredStudyHours, { start: '14:00', end: '16:00' });
+    assert.equal(await title.inputValue(), 'Unsaved synthetic private draft');
+    assert.deepEqual(await copyPage.evaluate(() => window.manualCopyTrace), [
+      { mode: 'readonly', stores: ['planner'], keys: ['drafts', 'study-blocks', 'study-hours'] },
+      { mode: 'readonly', stores: ['planner'], keys: ['drafts', 'study-blocks', 'study-hours'] },
+    ]);
+    assert.deepEqual(requests, [], 'Local review and download must not use HTTP.');
+    copyPage.off('request', observe);
+
+    await copyPage.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pagehide')); });
+    assert.equal(await copyPage.locator('#manual-planner-copy-download').getAttribute('href'), null);
+    assert.equal(await copyPage.locator('#manual-planner-copy-status').textContent(), '');
+    await copyPage.evaluate(() => {
+      const transaction = IDBDatabase.prototype.transaction;
+      IDBDatabase.prototype.transaction = function (store, mode, options) {
+        const real = transaction.call(this, store, mode, options);
+        if (this.name !== 'symind-browser-drafts' || mode !== 'readonly') return real;
+        IDBDatabase.prototype.transaction = transaction;
+        const held = { objectStore: real.objectStore.bind(real) };
+        real.oncomplete = () => { window.releasePlannerCopyRead = () => held.oncomplete?.(); };
+        real.onabort = () => held.onabort?.();
+        return held;
+      };
+    });
+    await prepare.press('Enter');
+    await copyPage.waitForFunction(() => typeof window.releasePlannerCopyRead === 'function');
+    await copyPage.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await copyPage.getByText('Signed out.', { exact: true }).waitFor();
+    await copyPage.evaluate(() => { window.releasePlannerCopyRead(); });
+    await assertOwnerPresentationCleared(copyPage);
+    assert.equal(await copyPage.locator('#manual-planner-copy-download').getAttribute('href'), null);
+    assert.equal(downloads, 1);
+    assert.deepEqual(offOrigin, []);
+    console.log('Browser manual planner copy: exact file, frozen reviewed bytes, three readonly keys, no network and lock cleanup passed.');
+  } finally {
+    await copyContext.close();
   }
 
   const reviewContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });

@@ -203,6 +203,18 @@
           </div>
         </section>
         <div id="draft-groups"></div>
+        <section id="manual-planner-copy" aria-labelledby="manual-planner-copy-heading">
+          <h3 id="manual-planner-copy-heading">Copy saved manual planner data</h3>
+          <p id="manual-planner-copy-help">Prepare an inspectable JSON copy of saved manual deadlines, study blocks and preferred hours in this browser.
+            This file contains private study details in plain text and is not encrypted. Keep it somewhere safe.
+            Unsaved inputs, calendar files and connected sources are excluded. This does not restore or sync data or back up the desktop archive.</p>
+          <div class="draft-controls">
+            <button id="manual-planner-copy-prepare" type="button" aria-describedby="manual-planner-copy-help" disabled>Prepare local copy</button>
+            <a id="manual-planner-copy-download" download="symind-manual-planner.json" hidden>Download reviewed JSON copy</a>
+            <button id="manual-planner-copy-cancel" type="button" hidden>Discard prepared copy</button>
+          </div>
+          <p id="manual-planner-copy-status" role="status"></p>
+        </section>
         <form id="study-hours-form" aria-label="Preferred study hours" aria-describedby="study-hours-help">
           <fieldset disabled>
             <legend>Preferred study hours</legend>

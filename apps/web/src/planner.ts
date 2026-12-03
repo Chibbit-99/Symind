@@ -359,6 +359,71 @@ function wireNextStudyAction(panel: HTMLElement) {
   };
 }
 
+function wireManualPlannerCopy(panel: HTMLElement) {
+  const prepare = panel.querySelector<HTMLButtonElement>('#manual-planner-copy-prepare');
+  const cancel = panel.querySelector<HTMLButtonElement>('#manual-planner-copy-cancel');
+  const download = panel.querySelector<HTMLAnchorElement>('#manual-planner-copy-download');
+  const status = panel.querySelector<HTMLElement>('#manual-planner-copy-status');
+  if (!prepare || !cancel || !download || !status) return (_store: PlannerStore | null) => {};
+
+  let store: PlannerStore | null = null;
+  let generation = 0;
+  let preparing = false;
+  let objectUrl: string | undefined;
+  const clear = () => {
+    generation++;
+    preparing = false;
+    prepare.removeAttribute('aria-disabled');
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    objectUrl = undefined;
+    download.removeAttribute('href');
+    download.hidden = true;
+    cancel.hidden = true;
+    prepare.disabled = !store;
+    status.textContent = '';
+  };
+  prepare.addEventListener('click', async () => {
+    if (!store || panel.hidden || prepare.disabled || preparing) return;
+    clear();
+    const current = generation;
+    preparing = true;
+    prepare.setAttribute('aria-disabled', 'true');
+    cancel.hidden = false;
+    status.textContent = 'Reading the saved manual planner on this browser…';
+    try {
+      const copy = await store.prepareManualCopy();
+      if (current !== generation || panel.hidden) return;
+      objectUrl = URL.createObjectURL(new Blob([copy.json], { type: 'application/json' }));
+      download.href = objectUrl;
+      download.hidden = false;
+      status.textContent = `Prepared ${copy.deadlines} manual deadline(s), ${copy.blocks} study block(s) and ` +
+        (copy.hasPreferredHours ? 'saved preferred hours.' : 'no saved preferred hours.') +
+        ' Download the reviewed copy or discard it. Later edits will not change this copy.';
+    } catch {
+      if (current !== generation || panel.hidden) return;
+      clear();
+      status.textContent = 'Could not prepare a verified copy of the saved manual planner.';
+    } finally {
+      if (current === generation) {
+        preparing = false;
+        prepare.removeAttribute('aria-disabled');
+      }
+    }
+  });
+  cancel.addEventListener('click', () => {
+    if (cancel.hidden || panel.hidden) return;
+    const restoreFocus = document.activeElement === cancel;
+    clear();
+    status.textContent = 'Prepared copy discarded.';
+    if (restoreFocus) prepare.focus();
+  });
+  download.addEventListener('click', event => {
+    if (!objectUrl || panel.hidden || !store) event.preventDefault();
+  });
+  window.addEventListener('pagehide', clear);
+  return (next: PlannerStore | null) => { store = next; clear(); };
+}
+
 export function wirePlanner() {
   const panel = document.getElementById('planner');
   const form = document.querySelector<HTMLFormElement>('#draft-form');
@@ -397,6 +462,7 @@ export function wirePlanner() {
     return { show: (_visible: boolean) => {}, prepareCalendarDeadline: (): 'unavailable' => 'unavailable' };
   }
 
+  const showManualCopy = wireManualPlannerCopy(panel);
   const subjectsSummary = wireSubjectsSummary(panel, subject => {
     if (panel.hidden || filter.disabled) return;
     filter.value = subject ?? '';
@@ -798,6 +864,7 @@ export function wirePlanner() {
       if (attempt !== session) return;
       tasks = result;
       agendaTasksReady = true;
+      showManualCopy(db);
       draw();
       fieldset.disabled = false;
       filter.disabled = false;
@@ -852,6 +919,7 @@ export function wirePlanner() {
     if (visible === !panel.hidden) return;
     const attempt = ++session;
     panel.hidden = !visible;
+    showManualCopy(null);
     studyHours?.reset();
     studyBlocks?.reset();
     slot?.reset(visible);
