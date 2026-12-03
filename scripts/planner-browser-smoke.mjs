@@ -348,7 +348,7 @@ try {
   assert.equal(await agenda.isVisible(), false);
   assert.equal(await page.locator('#weekly-agenda-days').textContent(), '');
   assert.equal(await subjects.isVisible(), false);
-  assert.equal(await subjectList.textContent(), '');
+  assert.equal(await page.locator('#subjects-summary').textContent(), '');
   assert.equal(await page.locator('#subjects-status').textContent(), '');
   console.log('Browser Subjects: local grouping, text, dropdown navigation, rollover and sign-out clearing passed.');
   assert.equal(await nextStudy.isVisible(), false);
