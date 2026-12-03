@@ -211,7 +211,7 @@ Windows, Debian and Ubuntu are still pending.
 
 ### Development-only native archive preview
 
-The preview can create, list and search made-up study notes without a network
+The preview can create, list, search and edit made-up study notes without a network
 connection. Trial notes use a disposable database; do not enter private notes.
 The preview does not install a desktop app or open an existing personal archive.
 

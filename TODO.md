@@ -63,6 +63,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [x] Add host-only Windows and Linux file-dialog adapters with fixed local executables, a restricted environment, and synthetic process-boundary tests.
 - [x] Add a development-only archive window with synthetic data, sandboxed preload, and authenticated main-frame IPC. Keep the external runtime out of production builds.
 - [x] Prototype creation, recent listing, body/title search, and reading trial notes in the offline desktop preview. Use disposable synthetic data and a separate trusted channel.
+- [x] Edit trial notes in the offline preview with revision-checked saves. Show the latest version on conflict without replacing the local draft or overwriting the archive.
 - [ ] Wire and verify the packaged desktop IPC, bundled panel navigation, and OS file dialogs for export, backup and restore before enabling durable notes, chat transcripts, or flashcard libraries in the app. Keep local browser packaging separate.
 - [ ] Define what leaves the device, with explicit opt-in for owner-selected data needed by an always-on goal. Sync approved records and eligible archives by stable IDs and revisions in bounded batches. Test offline edits, missed reconnection, duplicate delivery, and data removal.
 - [x] Prune old, quiet Canvas run summaries in bounded batches; preserve all Inbox items and their linked runs.

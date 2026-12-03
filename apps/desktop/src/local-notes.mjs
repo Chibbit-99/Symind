@@ -22,26 +22,32 @@ export function parseNotesRequest(input) {
     case 'read':
       return keysAre(input, 'operation', 'id') && textOf(input.id, 36) && idPattern.test(input.id)
         ? { operation: 'read', id: input.id } : null;
-    case 'create': {
-      if (!keysAre(input, 'operation', 'title', 'body') ||
+    case 'create':
+    case 'update': {
+      const update = input.operation === 'update';
+      if (!keysAre(input, 'operation', 'title', 'body', ...(update ? ['id', 'revision'] : [])) ||
           !textOf(input.title, 160) || /\p{Cc}/u.test(input.title) || !input.title.trim() ||
           !textOf(input.body, maxBytes) || input.body.includes('\0') ||
           Buffer.byteLength(input.body, 'utf8') > maxBytes) return null;
-      return { operation: 'create', title: input.title.trim(), body: input.body };
+      const content = { title: input.title.trim(), body: input.body };
+      if (!update) return { operation: 'create', ...content };
+      if (!textOf(input.id, 36) || !idPattern.test(input.id) || !Number.isSafeInteger(input.revision) ||
+          input.revision < 1 || input.revision >= Number.MAX_SAFE_INTEGER) return null;
+      return { operation: 'update', id: input.id, revision: input.revision, ...content };
     }
     default: return null;
   }
 }
 
 const summary = row => ({ id: row.id, title: row.title, updatedAt: row.updatedAt });
-const selectNote = row => ({ ...summary(row), body: row.body });
+const selectNote = row => ({ ...summary(row), body: row.body, revision: row.revision });
 
 export function runLocalNotes(archivePath, request) {
   const input = parseNotesRequest(request);
   if (!input) return { status: 'invalid' };
   let store;
   try {
-    store = openStudyStore(archivePath, { readOnly: input.operation !== 'create' });
+    store = openStudyStore(archivePath, { readOnly: input.operation !== 'create' && input.operation !== 'update' });
     switch (input.operation) {
       case 'list':
         return { status: 'complete', notes: store.list().slice(0, NOTE_RESULT_LIMIT).map(summary) };
@@ -53,6 +59,11 @@ export function runLocalNotes(archivePath, request) {
       }
       case 'create':
         return { status: 'complete', note: selectNote(store.create(input)) };
+      case 'update': {
+        const row = store.update(input.id, input.revision, input);
+        if (row) return { status: 'complete', note: selectNote(row) };
+        return { status: 'conflict' };
+      }
       default:
         return { status: 'invalid' };
     }

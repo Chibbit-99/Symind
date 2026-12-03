@@ -10,11 +10,38 @@
   const detail = document.querySelector('#note-detail');
   const detailTitle = document.querySelector('#note-detail-title');
   const detailBody = document.querySelector('#note-detail-body');
+  const edit = document.querySelector('#note-edit');
+  const editForm = document.querySelector('#note-edit-form');
+  const editTitle = document.querySelector('#note-edit-title');
+  const editBody = document.querySelector('#note-edit-body');
+  const editSave = document.querySelector('#note-edit-save');
+  const conflict = document.querySelector('#note-conflict');
+  const review = document.querySelector('#note-review');
+  const latest = document.querySelector('#note-latest');
+  const useLatest = document.querySelector('#note-use-latest');
   let pending = false;
+  let selected;
+  let revision;
+  let reviewed;
+  let lastFilter;
+
+  const editing = () => !editForm.hidden;
+  const clearConflict = () => {
+    conflict.hidden = true;
+    latest.hidden = true;
+    editSave.disabled = false;
+    reviewed = undefined;
+  };
+  function finishEditing() {
+    editForm.reset();
+    editForm.hidden = true;
+    edit.hidden = false;
+    clearConflict();
+  }
 
   async function request(input) {
     const result = await bridge.run(input);
-    if (result?.status === 'complete') return result;
+    if (result?.status === 'complete' || result?.status === 'conflict') return result;
     switch (result?.status) {
       case 'invalid':
         status.textContent = input.operation === 'search'
@@ -28,6 +55,7 @@
   }
 
   function showNote(note, focus) {
+    selected = note;
     detailTitle.textContent = note.title;
     detailBody.textContent = note.body;
     detail.hidden = false;
@@ -41,6 +69,10 @@
       button.type = 'button';
       button.textContent = note.title;
       button.addEventListener('click', () => act('Opening note…', async () => {
+        if (editing()) {
+          status.textContent = 'Save or discard this draft before opening another note.';
+          return;
+        }
         const result = await request({ operation: 'read', id: note.id });
         if (!result) return;
         showNote(result.note, true);
@@ -76,16 +108,91 @@
       if (!result) return;
       // Do not discard changes typed while the save was in progress.
       if (title.value === draft.title && body.value === draft.body) event.target.reset();
-      showNote(result.note, false);
+      if (!editing()) showNote(result.note, false);
       status.textContent = 'Trial note saved.';
     });
+  });
+
+  edit.addEventListener('click', () => {
+    if (pending || !selected) return;
+    revision = selected.revision;
+    editTitle.value = selected.title;
+    editBody.value = selected.body;
+    edit.hidden = true;
+    editForm.hidden = false;
+    editTitle.focus();
+  });
+
+  document.querySelector('#note-edit-cancel').addEventListener('click', () => {
+    if (pending) return;
+    if (reviewed) showNote(reviewed, false);
+    finishEditing();
+    edit.focus();
+    status.textContent = 'Draft discarded.';
+  });
+
+  editForm.addEventListener('submit', event => {
+    event.preventDefault();
+    if (!selected || !editing() || editSave.disabled) return;
+    void act('Saving changes…', async () => {
+      editTitle.readOnly = true;
+      editBody.readOnly = true;
+      try {
+        const result = await request({
+          operation: 'update', id: selected.id, revision, title: editTitle.value, body: editBody.value,
+        });
+        if (!result) return;
+        if (result.status === 'conflict') {
+          clearConflict();
+          conflict.hidden = false;
+          editSave.disabled = true;
+          status.textContent = 'Could not save: review the latest version first.';
+          review.focus();
+          return;
+        }
+        showNote(result.note, false);
+        finishEditing();
+        edit.focus();
+        if (lastFilter) {
+          try {
+            const listing = await bridge.run(lastFilter);
+            if (listing?.status === 'complete') showResults(listing.notes, lastFilter.operation === 'search');
+          } catch { /* The note was saved; a failed refresh does not change that. */ }
+        }
+        status.textContent = 'Changes saved.';
+      } finally {
+        editTitle.readOnly = false;
+        editBody.readOnly = false;
+      }
+    });
+  });
+
+  review.addEventListener('click', () => void act('Loading latest version…', async () => {
+    const result = await request({ operation: 'read', id: selected.id });
+    if (!result) return;
+    reviewed = result.note;
+    document.querySelector('#note-latest-title').textContent = reviewed.title;
+    document.querySelector('#note-latest-body').textContent = reviewed.body;
+    latest.hidden = false;
+    status.textContent = 'Latest saved version shown below your draft. Your draft is unchanged.';
+    useLatest.focus();
+  }));
+
+  useLatest.addEventListener('click', () => {
+    if (pending || !reviewed) return;
+    revision = reviewed.revision;
+    showNote(reviewed, false);
+    clearConflict();
+    status.textContent = 'Latest revision selected. Your draft is unchanged. Save when ready.';
+    editTitle.focus();
   });
 
   function load(input) {
     void act('Loading notes…', async () => {
       const result = await request(input);
       if (!result) return;
-      detail.hidden = true;
+      if (!editing()) detail.hidden = true;
+      lastFilter = input;
       showResults(result.notes, input.operation === 'search');
     });
   }

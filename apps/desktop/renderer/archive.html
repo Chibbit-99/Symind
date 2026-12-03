@@ -40,6 +40,30 @@
     <article id="note-detail" aria-labelledby="note-detail-title" tabindex="-1" hidden>
       <h3 id="note-detail-title"></h3>
       <p id="note-detail-body"></p>
+      <div class="actions">
+        <button type="button" id="note-edit">Edit trial note</button>
+      </div>
+      <form id="note-edit-form" class="note-form" hidden>
+        <label for="note-edit-title">Updated title</label>
+        <input id="note-edit-title" required maxlength="160">
+        <label for="note-edit-body">Updated note text</label>
+        <textarea id="note-edit-body" maxlength="65536" rows="4"></textarea>
+        <div class="actions">
+          <button type="submit" id="note-edit-save" class="primary">Save changes</button>
+          <button type="button" id="note-edit-cancel">Discard draft</button>
+        </div>
+      </form>
+      <div id="note-conflict" hidden>
+        <p>This note changed since you opened it. Your draft is still in the editor.</p>
+        <button type="button" id="note-review">Review latest saved version</button>
+        <div id="note-latest" hidden>
+          <h4>Latest saved version</h4>
+          <p id="note-latest-title"></p>
+          <p id="note-latest-body"></p>
+          <p>Choose the latest revision as the basis for your draft only if you are ready to replace that version on the next save.</p>
+          <button type="button" id="note-use-latest">Use latest revision as basis</button>
+        </div>
+      </div>
     </article>
   </section>
 

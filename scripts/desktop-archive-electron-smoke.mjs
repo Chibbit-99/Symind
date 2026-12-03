@@ -110,6 +110,46 @@ async function runSmoke() {
       document.activeElement.id,
     ]`), [body, true, 'note-detail']);
 
+    progress('reviewing an edit conflict without losing the trial draft');
+    const draft = 'Momentum in collisions. Edited conservation practice.';
+    const concurrentText = 'Momentum in collisions. Another revision of the fixture.';
+    await contents.executeJavaScript(`
+      document.querySelector('#note-edit').click();
+      document.querySelector('#note-edit-body').value = ${JSON.stringify(draft)};
+    `);
+    const concurrentStore = openStudyStore(archivePath);
+    let createdId;
+    try {
+      const [entry] = concurrentStore.search('momentum');
+      createdId = entry.id;
+      const stored = concurrentStore.read(createdId);
+      assert(concurrentStore.update(stored.id, stored.revision, { title, body: concurrentText }));
+    } finally { concurrentStore.close(); }
+    await contents.executeJavaScript("document.querySelector('#note-edit-save').click()");
+    await expectNotesStatus('Could not save: review the latest version first.');
+    assert.deepEqual(await contents.executeJavaScript(`[
+      document.querySelector('#note-edit-body').value,
+      document.querySelector('#note-edit-save').disabled,
+    ]`), [draft, true]);
+    await contents.executeJavaScript("document.querySelector('#note-review').click()");
+    await expectNotesStatus('Latest saved version shown below your draft. Your draft is unchanged.');
+    assert.deepEqual(await contents.executeJavaScript(`[
+      document.querySelector('#note-edit-body').value,
+      document.querySelector('#note-latest-body').textContent,
+      document.querySelector('#note-edit-save').disabled,
+    ]`), [draft, concurrentText, true]);
+    await contents.executeJavaScript("document.querySelector('#note-use-latest').click()");
+    await expectNotesStatus('Latest revision selected. Your draft is unchanged. Save when ready.');
+    const beforeExplicitSave = openStudyStore(archivePath, { readOnly: true });
+    try { assert.equal(beforeExplicitSave.read(createdId).body, concurrentText); }
+    finally { beforeExplicitSave.close(); }
+    await contents.executeJavaScript("document.querySelector('#note-edit-save').click()");
+    await expectNotesStatus('Changes saved.');
+    assert.deepEqual(await contents.executeJavaScript(`[
+      document.querySelector('#note-detail-body').textContent,
+      document.querySelector('#note-edit-form').hidden,
+    ]`), [draft, true]);
+
     progress('checking blocked navigation, network and permissions');
     assert.equal(await contents.executeJavaScript("window.open('https://example.invalid/') === null"), true);
     assert.equal(await contents.executeJavaScript("fetch('https://example.invalid/').then(() => false, () => true)"), true);
@@ -130,7 +170,9 @@ async function runSmoke() {
       assert.deepEqual(copy.read(note.id), note);
       const saved = copy.search('momentum');
       assert.equal(saved.length, 1);
-      assert.equal(copy.read(saved[0].id).body, body);
+      assert.equal(copy.read(saved[0].id).id, createdId);
+      assert.equal(copy.read(saved[0].id).revision, 3);
+      assert.equal(copy.read(saved[0].id).body, draft);
     }
     finally { copy.close(); }
 
