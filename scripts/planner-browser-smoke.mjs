@@ -173,6 +173,35 @@ try {
   await warnings.first().waitFor();
   assert.deepEqual(await warnings.allTextContents(), overlapWarnings);
 
+  const agenda = page.getByRole('region', { name: 'Next 7 days' });
+  const agendaDates = agenda.locator('h4 time');
+  await agendaDates.first().waitFor();
+  assert.deepEqual(await agendaDates.evaluateAll(dates => dates.map(date => date.dateTime)),
+    ['2027-03-10', '2027-03-11', '2027-03-12', '2027-03-13', '2027-03-14', '2027-03-15', '2027-03-16']);
+  const agendaFriday = agenda.locator('section').filter({ has: page.locator('time[datetime="2027-03-12"]') });
+  assert.deepEqual(await agendaFriday.getByRole('listitem').allTextContents(), [
+    `Study block: 16:00–17:00 · ${firstBlock}`,
+    `Study block: 16:20–16:40 · ${overlapBlock}`,
+    `Study block: 17:00–18:00 · ${adjacentBlock}`,
+  ]);
+  const weeklyTitle = 'Synthetic weekly deadline <plain>';
+  const weeklyDraft = page.locator('#draft-form');
+  await weeklyDraft.getByLabel('Title').fill(weeklyTitle);
+  await weeklyDraft.getByLabel('Subject (optional)').fill('Literature');
+  await weeklyDraft.getByLabel('Due date').fill('2027-03-12');
+  page.on('request', trackBlocks);
+  await weeklyDraft.getByRole('button', { name: 'Add draft' }).click();
+  const agendaDeadline = agendaFriday.getByText(`Manual deadline: ${weeklyTitle} · Literature`, { exact: true });
+  await agendaDeadline.waitFor();
+  assert.equal(await agendaFriday.locator('plain').count(), 0);
+  await page.getByRole('button', { name: `Mark done: ${weeklyTitle}` }).click();
+  await agendaDeadline.waitFor({ state: 'detached' });
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: `Remove: ${weeklyTitle}` }).click();
+  await page.getByText('Draft removed from this browser.').waitFor();
+  page.off('request', trackBlocks);
+  assert.deepEqual(blockRequests, [], 'Updating the local agenda must not make network requests.');
+
   const title = 'Synthetic maths practice';
   const submit = page.getByRole('button', { name: 'Add draft' });
   await page.locator('#draft-form').getByLabel('Title').fill(title);
@@ -180,6 +209,7 @@ try {
   await page.locator('#draft-form').getByLabel('Due date').fill('2024-08-11');
   await submit.click();
   await page.getByText('Due today or overdue').waitFor();
+  assert.equal(await agenda.getByText(title, { exact: false }).count(), 0);
 
   await page.reload();
   await page.getByText(title, { exact: false }).first().waitFor();
@@ -194,6 +224,8 @@ try {
   await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
   await page.getByText('Due today or overdue').waitFor();
   assert.equal(await page.getByRole('heading', { name: 'Snoozed' }).count(), 0);
+  assert.equal(await agendaDates.first().getAttribute('datetime'), '2027-03-12');
+  assert.equal(await agendaDates.last().getAttribute('datetime'), '2027-03-18');
   await page.getByRole('button', { name: `Mark done: ${title}` }).click();
   await page.getByRole('heading', { name: 'Completed' }).waitFor();
 
@@ -201,6 +233,8 @@ try {
   await page.getByText('Signed out.').waitFor();
   assert.equal(await page.locator('#planner').isVisible(), false);
   assert.equal(await page.locator('#draft-groups').textContent(), '');
+  assert.equal(await agenda.isVisible(), false);
+  assert.equal(await page.locator('#weekly-agenda-days').textContent(), '');
   assert.equal(await hours.isVisible(), false);
   assert.equal(await page.locator('#study-hours-form [name=start]').inputValue(), '');
   assert.equal(await page.locator('#study-hours-form [name=end]').inputValue(), '');
@@ -242,6 +276,7 @@ try {
   page.off('request', trackBlocks);
   assert.deepEqual(blockRequests, [], 'Removing a study block must not make requests.');
   assert.equal(await warnings.count(), 0);
+  assert.equal(await agenda.getByText(overlapBlock, { exact: false }).count(), 0);
   await calendar.getByRole('button', { name: 'Remove saved calendar' }).click();
   await calendar.getByText('Saved calendar removed.').waitFor();
   await page.reload();
@@ -253,6 +288,7 @@ try {
   await blocks.getByText(firstBlock, { exact: false }).first().waitFor();
   assert.equal(await blocks.locator('#study-block-list li').count(), 2);
   assert.equal(await warnings.count(), 0);
+  console.log('Browser weekly agenda: combined local records, date rollover, updates and sign-out clearing passed.');
   console.log('Browser study blocks: nonblocking overlap warnings, adjacent times, local persistence and privacy passed.');
   console.log('Browser preferred study hours: saved locally, invalid edit preserved, hidden at sign-out and explicitly cleared.');
   console.log('Browser calendar: preview without saving, local import, replacement, sign-out, and deletion passed.');

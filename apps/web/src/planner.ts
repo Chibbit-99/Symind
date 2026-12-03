@@ -1,5 +1,6 @@
 import { localDay, openDraftStore, orderedStudyBlocks, overlappingStudyBlocks, tasksForView } from './planner-store.ts';
 import type { DraftChange, DraftTask, StudyBlock, StudyBlockChange, StudyHours } from './planner-store.ts';
+import { manualAgendaForWeek, wireWeeklyAgenda } from './weekly-agenda.ts';
 
 type PlannerStore = Awaited<ReturnType<typeof openDraftStore>>;
 
@@ -70,7 +71,7 @@ function wireStudyHours(panel: HTMLElement) {
   };
 }
 
-function wireStudyBlocks(panel: HTMLElement) {
+function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => void, onReadError: () => void) {
   const section = panel.querySelector<HTMLElement>('#study-blocks');
   const form = section?.querySelector<HTMLFormElement>('#study-block-form');
   const fieldset = form?.querySelector('fieldset');
@@ -137,6 +138,7 @@ function wireStudyBlocks(panel: HTMLElement) {
       const blocks = await db.updateStudyBlocks(change);
       if (attempt !== session) return;
       draw(blocks);
+      receive(blocks);
       if (change.kind === 'add') {
         const overlaps = overlappingStudyBlocks(change.block, blocks);
         form.reset();
@@ -178,11 +180,15 @@ function wireStudyBlocks(panel: HTMLElement) {
         const blocks = await store.readStudyBlocks();
         if (attempt !== session) return;
         draw(blocks);
+        receive(blocks);
         day.value = localDay(new Date());
         db = store;
         fieldset.disabled = false;
       } catch {
-        if (attempt === session) status.textContent = 'Browser storage is unavailable. Study blocks cannot be saved.';
+        if (attempt === session) {
+          status.textContent = 'Browser storage is unavailable. Study blocks cannot be saved.';
+          onReadError();
+        }
       }
     },
   };
@@ -199,16 +205,29 @@ export function wirePlanner() {
   if (!panel || !form || !fieldset || !due || !filter || !status || !content) return (_visible: boolean) => {};
 
   const studyHours = wireStudyHours(panel);
-  const studyBlocks = wireStudyBlocks(panel);
+  const agenda = wireWeeklyAgenda(panel);
   let tasks: DraftTask[] = [];
+  let agendaTasksReady = false;
+  let agendaBlocks: StudyBlock[] | null = null;
+  const drawAgenda = (now = new Date()) => {
+    if (!panel.hidden && agenda && agendaTasksReady && agendaBlocks !== null) {
+      agenda.draw(manualAgendaForWeek(tasks, agendaBlocks, now));
+    }
+  };
+  const studyBlocks = wireStudyBlocks(panel, blocks => {
+    agendaBlocks = blocks;
+    drawAgenda();
+  }, () => agenda?.unavailable());
   let session = 0;
   let busy = false;
   let drawnDay = '';
   let store: PlannerStore | null = null;
 
   const draw = () => {
-    const today = localDay(new Date());
+    const now = new Date();
+    const today = localDay(now);
     drawnDay = today;
+    drawAgenda(now);
     const active = filter.value;
     const subjects = [...new Set(tasks.map(task => task.subject).filter(Boolean))]
       .sort((a, b) => a.localeCompare(b));
@@ -308,6 +327,9 @@ export function wirePlanner() {
     panel.hidden = !visible;
     studyHours?.reset();
     studyBlocks?.reset();
+    agendaTasksReady = false;
+    agendaBlocks = null;
+    agenda?.clear();
     fieldset.disabled = true;
     filter.disabled = true;
     busy = false;
@@ -333,12 +355,16 @@ export function wirePlanner() {
         const result = await db.read();
         if (attempt !== session) return;
         tasks = result;
+        agendaTasksReady = true;
         draw();
         fieldset.disabled = false;
         filter.disabled = false;
         status.textContent = '';
       } catch {
-        if (attempt === session) status.textContent = 'Browser storage is unavailable. Drafts cannot be saved.';
+        if (attempt === session) {
+          status.textContent = 'Browser storage is unavailable. Drafts cannot be saved.';
+          agenda?.unavailable();
+        }
       }
     })();
   };
