@@ -719,8 +719,82 @@ try {
   assert.deepEqual(blockRequests, [], 'Removing a study block must not make requests.');
   assert.equal(await warnings.count(), 0);
   assert.equal(await agenda.getByText(overlapBlock, { exact: false }).count(), 0);
-  await calendar.getByRole('button', { name: 'Remove saved calendar' }).click();
-  await calendar.getByText('Saved calendar removed.').waitFor();
+  const removeCalendar = calendar.getByRole('button', { name: 'Remove saved calendar', exact: true });
+  const removalCard = calendar.locator('#calendar-remove-review');
+  const confirmCalendarRemoval = removalCard.getByRole('button', { name: 'Confirm removal' });
+  const cancelCalendarRemoval = removalCard.getByRole('button', { name: 'Cancel removal' });
+  const reviewedCalendarDate = await calendar.locator('#calendar-saved-meta time').getAttribute('datetime');
+  assert.ok(reviewedCalendarDate);
+  const removalRequests = [];
+  const observeRemoval = request => removalRequests.push(request.method());
+  page.on('request', observeRemoval);
+  try {
+    await loadCalendar('Synthetic preview retained during removal decisions', '20270313');
+    await removeCalendar.press('Enter');
+    await assertFocused(cancelCalendarRemoval);
+    await cancelCalendarRemoval.press('Enter');
+    await calendar.getByText('Removal canceled. Saved calendar unchanged.', { exact: true }).waitFor();
+    assert.equal(await removalCard.isVisible(), false);
+    await assertFocused(removeCalendar);
+    await savedCalendar.getByText('Replacement calendar import', { exact: false }).waitFor();
+    await calendarPreview.getByText('Synthetic preview retained during removal decisions', { exact: false }).waitFor();
+    await removeCalendar.press('Enter');
+    const calendarOtherTab = await context.newPage();
+    try {
+      await calendarOtherTab.clock.setFixedTime(new Date(reviewedCalendarDate));
+      await calendarOtherTab.goto(origin);
+      const otherSaved = calendarOtherTab.locator('#calendar-saved-items');
+      await otherSaved.getByText('Replacement calendar import', { exact: false }).waitFor();
+      await calendarOtherTab.getByLabel('Choose a calendar export').setInputFiles({ name: 'synthetic-other.ics',
+        mimeType: 'text/calendar', buffer: calendarFixture('Synthetic newer copy saved by another tab', '20270314') });
+      await calendarOtherTab.getByRole('button', { name: 'Replace saved calendar' }).click();
+      await otherSaved.getByText('Synthetic newer copy saved by another tab', { exact: false }).waitFor();
+      assert.equal(await calendarOtherTab.locator('#calendar-saved-meta time').getAttribute('datetime'), reviewedCalendarDate);
+    } finally {
+      await calendarOtherTab.close();
+    }
+    await confirmCalendarRemoval.press('Enter');
+    await calendar.getByText('The saved calendar changed in another tab. This tab did not remove anything.',
+      { exact: true }).waitFor();
+    await savedCalendar.getByText('Synthetic newer copy saved by another tab', { exact: false }).waitFor();
+    assert.equal(await removalCard.isVisible(), false);
+    await calendarPreview.getByText('Synthetic preview retained during removal decisions', { exact: false }).waitFor();
+    assert.deepEqual(removalRequests, [], 'Canceling or refusing stale removal must stay local.');
+  } finally {
+    page.off('request', observeRemoval);
+  }
+
+  await page.reload();
+  await savedCalendar.getByText('Synthetic newer copy saved by another tab', { exact: false }).waitFor();
+  await removeCalendar.press('Enter');
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await page.getByText('Signed out.', { exact: true }).waitFor();
+  assert.equal(await removalCard.isVisible(), false);
+  await page.locator('#calendar-remove-confirm').dispatchEvent('click');
+  await assertOwnerPresentationCleared(page);
+  await page.getByLabel('Owner access token').fill(token);
+  const calendarReopened = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+    const response = await page.waitForResponse(candidate =>
+      candidate.url() === origin + path && candidate.request().method() === 'GET');
+    assert.equal(response.status(), 200);
+    assert.equal(await response.finished(), null);
+  });
+  await Promise.all([...calendarReopened, page.getByRole('button', { name: 'Sign in' }).click()]);
+  await savedCalendar.getByText('Synthetic newer copy saved by another tab', { exact: false }).waitFor();
+  assert.equal(await removalCard.isVisible(), false);
+  page.on('request', observeRemoval);
+  try {
+    await loadCalendar('Synthetic preview kept after deleting saved copy', '20270315');
+    await removeCalendar.press('Enter');
+    await confirmCalendarRemoval.press('Enter');
+    await calendar.getByText('Saved calendar removed.', { exact: true }).waitFor();
+    assert.equal(await savedCalendar.textContent(), '');
+    await calendarPreview.getByText('Synthetic preview kept after deleting saved copy', { exact: false }).waitFor();
+    assert.deepEqual(removalRequests, [], 'Confirmed local removal must not send a request.');
+  } finally {
+    page.off('request', observeRemoval);
+  }
+  console.log('Browser calendar removal: cancel, same-timestamp stale tab, sign-out and explicit deletion passed.');
   await page.reload();
   await calendar.getByText('No calendar saved in this browser.').waitFor();
   assert.equal(await savedCalendar.textContent(), '');
