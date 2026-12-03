@@ -264,10 +264,17 @@ export function wirePlanner() {
   const form = document.querySelector<HTMLFormElement>('#draft-form');
   const fieldset = form?.querySelector('fieldset');
   const due = form?.querySelector<HTMLInputElement>('[name=due]');
+  const editForm = document.querySelector<HTMLFormElement>('#draft-edit-form');
+  const editFields = editForm?.querySelector('fieldset');
+  const editTitle = editForm?.querySelector<HTMLInputElement>('[name=title]');
+  const editSubject = editForm?.querySelector<HTMLInputElement>('[name=subject]');
+  const editDue = editForm?.querySelector<HTMLInputElement>('[name=due]');
+  const cancelEdit = editForm?.querySelector<HTMLButtonElement>('#draft-edit-cancel');
   const filter = document.querySelector<HTMLSelectElement>('#draft-subject-filter');
   const status = document.getElementById('draft-status');
   const content = document.getElementById('draft-groups');
-  if (!panel || !form || !fieldset || !due || !filter || !status || !content) return (_visible: boolean) => {};
+  if (!panel || !form || !fieldset || !due || !editForm || !editFields || !editTitle || !editSubject ||
+    !editDue || !cancelEdit || !filter || !status || !content) return (_visible: boolean) => {};
 
   const subjectsSummary = wireSubjectsSummary(panel, subject => {
     if (panel.hidden || filter.disabled) return;
@@ -307,16 +314,45 @@ export function wirePlanner() {
   let busy = false;
   let drawnDay = '';
   let store: PlannerStore | null = null;
+  let editing: DraftTask | null = null;
+  const clearEdit = () => {
+    editing = null;
+    editForm.hidden = true;
+    editFields.disabled = true;
+    editForm.reset();
+  };
+  const focusEditButton = (id: string) => {
+    const button = [...content.querySelectorAll<HTMLButtonElement>('button[data-edit-draft]')]
+      .find(candidate => candidate.dataset.editDraft === id);
+    (button ?? filter).focus();
+  };
+  const openEdit = (task: DraftTask) => {
+    if (busy || !store || panel.hidden) return;
+    if (editing) {
+      if (editing.id !== task.id) status.textContent = 'Save or cancel the open edit before editing another deadline.';
+      editTitle.focus();
+      return;
+    }
+    editing = task;
+    editTitle.value = task.title;
+    editSubject.value = task.subject;
+    editDue.value = task.dueDate;
+    editForm.hidden = false;
+    editFields.disabled = false;
+    status.textContent = '';
+    editTitle.focus();
+  };
 
-  const draw = () => {
+  const draw = (preserveFilter = false) => {
     const now = new Date();
     const today = localDay(now);
     drawnDay = today;
     drawAgenda(now);
     if (agendaTasksReady) subjectsSummary?.draw(summarizeManualSubjects(tasks, today));
     const active = filter.value;
-    const subjects = [...new Set(tasks.map(task => task.subject).filter(Boolean))]
-      .sort((a, b) => a.localeCompare(b));
+    const subjectNames = tasks.map(task => task.subject);
+    if (preserveFilter) subjectNames.push(active);
+    const subjects = [...new Set(subjectNames.filter(Boolean))].sort((a, b) => a.localeCompare(b));
     filter.replaceChildren(new Option('All subjects', ''), ...subjects.map(subject => new Option(subject, subject)));
     filter.value = subjects.includes(active) ? active : '';
     const groups = tasksForView(tasks, today, filter.value);
@@ -347,6 +383,13 @@ export function wirePlanner() {
           });
           controls.append(button);
         };
+        const edit = document.createElement('button');
+        edit.type = 'button';
+        edit.textContent = 'Edit';
+        edit.setAttribute('aria-label', `Edit: ${task.title}`);
+        edit.dataset.editDraft = task.id;
+        edit.addEventListener('click', () => openEdit(task));
+        controls.append(edit);
         if (task.completed) control('Reopen', { kind: 'reopen', id: task.id });
         else {
           control('Mark done', { kind: 'complete', id: task.id });
@@ -364,7 +407,8 @@ export function wirePlanner() {
     }
     if (!nodes.childNodes.length) {
       const empty = document.createElement('p');
-      empty.textContent = 'No drafts yet. Add a deadline to get started.';
+      empty.textContent = filter.value ? 'No drafts match this subject. Choose All subjects to see other drafts.' :
+        'No drafts yet. Add a deadline to get started.';
       nodes.append(empty);
     }
     content.replaceChildren(nodes);
@@ -375,15 +419,19 @@ export function wirePlanner() {
     const attempt = session;
     busy = true;
     fieldset.disabled = true;
+    editFields.disabled = true;
     status.textContent = '';
     try {
       const result = await store.update(change);
       if (attempt !== session) return;
       tasks = result;
       if (change.kind === 'add') { form.reset(); due.value = localDay(new Date()); }
-      draw();
-      status.textContent = change.kind === 'remove' ? 'Draft removed from this browser.' : 'Draft saved in this browser.';
-      if (focusLabel) {
+      if (change.kind === 'edit' || (change.kind === 'remove' && editing?.id === change.id)) clearEdit();
+      draw(change.kind === 'edit');
+      status.textContent = change.kind === 'remove' ? 'Draft removed from this browser.' :
+        change.kind === 'edit' ? 'Deadline updated in this browser.' : 'Draft saved in this browser.';
+      if (change.kind === 'edit') focusEditButton(change.id);
+      else if (focusLabel) {
         const existing = [...content.querySelectorAll('button')]
           .find(button => button.getAttribute('aria-label') === focusLabel);
         (existing ?? filter).focus();
@@ -391,9 +439,28 @@ export function wirePlanner() {
     } catch (error) {
       if (attempt === session) status.textContent = error instanceof Error ? error.message : 'Could not save the draft.';
     } finally {
-      if (attempt === session) { busy = false; fieldset.disabled = false; }
+      if (attempt === session) {
+        busy = false;
+        fieldset.disabled = false;
+        editFields.disabled = editForm.hidden;
+      }
     }
   };
+
+  editForm.addEventListener('submit', event => {
+    event.preventDefault();
+    if (!editing || editForm.hidden) return;
+    const { id, title, subject, dueDate } = editing;
+    void apply({ kind: 'edit', id, expected: { title, subject, dueDate },
+      input: { title: editTitle.value, subject: editSubject.value, dueDate: editDue.value } });
+  });
+  cancelEdit.addEventListener('click', () => {
+    if (!editing || busy || panel.hidden) return;
+    const { id } = editing;
+    clearEdit();
+    status.textContent = 'Deadline edit canceled.';
+    focusEditButton(id);
+  });
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible' || panel.hidden || !store || busy) return;
@@ -401,7 +468,7 @@ export function wirePlanner() {
     if (drawnDay !== localDay(now)) draw();
     else drawNextAction(now);
   });
-  filter.addEventListener('change', draw);
+  filter.addEventListener('change', () => draw());
   form.addEventListener('submit', event => {
     event.preventDefault();
     const fields = new FormData(form);
@@ -428,6 +495,7 @@ export function wirePlanner() {
       store?.close();
       store = null;
       tasks = [];
+      clearEdit();
       form.reset();
       filter.replaceChildren(new Option('All subjects', ''));
       status.textContent = '';

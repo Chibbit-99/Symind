@@ -6,9 +6,11 @@ export type DraftTask = {
   completed: boolean;
   snoozedUntil: string | null;
 };
-export type DraftInput = Pick<DraftTask, 'id' | 'title' | 'subject' | 'dueDate'>;
+export type DraftDetails = Pick<DraftTask, 'title' | 'subject' | 'dueDate'>;
+export type DraftInput = DraftDetails & Pick<DraftTask, 'id'>;
 export type DraftChange =
   | { kind: 'add'; input: DraftInput }
+  | { kind: 'edit'; id: string; expected: DraftDetails; input: DraftDetails }
   | { kind: 'complete' | 'reopen' | 'remove' | 'unsnooze'; id: string }
   | { kind: 'snooze'; id: string; until: string; today: string };
 export const MAX_DRAFTS = 200;
@@ -89,24 +91,40 @@ export function tasksForView(tasks: DraftTask[], today: string, subject = '') {
   return groups;
 }
 
+function validateDraftDetails({ title: rawTitle, subject: rawSubject, dueDate }: DraftDetails): DraftDetails {
+  const title = rawTitle.trim();
+  const subject = rawSubject.trim();
+  if (!title || title.length > 160 || subject.length > 60 || !isLocalDay(dueDate)) {
+    throw new Error('Enter a title, a valid due date, and an optional subject.');
+  }
+  return { title, subject, dueDate };
+}
+
+function sameDraftDetails(a: DraftDetails, b: DraftDetails): boolean {
+  return a.title === b.title && a.subject === b.subject && a.dueDate === b.dueDate;
+}
+
 function apply(drafts: DraftTask[], change: DraftChange): DraftTask[] {
   if (change.kind === 'add') {
-    const { id, dueDate } = change.input;
-    const title = change.input.title.trim();
-    const subject = change.input.subject.trim();
-    if (!/^[a-zA-Z0-9-]{1,64}$/.test(id) || !title || title.length > 160 ||
-      subject.length > 60 || !isLocalDay(dueDate)) {
-      throw new Error('Enter a title, a valid due date, and an optional subject.');
-    }
+    const { id } = change.input;
+    if (!/^[a-zA-Z0-9-]{1,64}$/.test(id)) throw new Error('The draft ID is invalid.');
+    const details = validateDraftDetails(change.input);
     if (drafts.some(task => task.id === id)) return drafts;
     if (drafts.length >= MAX_DRAFTS) throw new Error('The browser draft list is full. Remove a draft first.');
-    return [...drafts, { id, title, subject, dueDate, completed: false, snoozedUntil: null }];
+    return [...drafts, { id, ...details, completed: false, snoozedUntil: null }];
   }
   const task = drafts.find(draft => draft.id === change.id);
   if (!task) throw new Error('That draft is no longer available. Refresh the list.');
   if (change.kind === 'remove') return drafts.filter(draft => draft.id !== task.id);
   let next: DraftTask;
-  if (change.kind === 'snooze') {
+  if (change.kind === 'edit') {
+    if (!sameDraftDetails(task, change.expected)) {
+      throw new Error('This deadline was changed in another tab. Reload before editing it again.');
+    }
+    const details = validateDraftDetails(change.input);
+    if (sameDraftDetails(task, details)) return drafts;
+    next = { ...task, ...details };
+  } else if (change.kind === 'snooze') {
     if (task.completed || !isLocalDay(change.today) || !isLocalDay(change.until) || change.until <= change.today) {
       throw new Error('Choose a future day for a draft that is not completed.');
     }
