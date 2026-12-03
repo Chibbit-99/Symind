@@ -52,7 +52,7 @@ await withAcceptanceProfile(async (root, profile) => {
     XDG_CONFIG_HOME: join(root, 'config'), XDG_DATA_HOME: join(root, 'local-data'),
     XDG_CACHE_HOME: join(root, 'cache'), XDG_RUNTIME_DIR: join(root, 'runtime'),
     DISPLAY: display, XAUTHORITY: authority, GDK_BACKEND: 'x11',
-    XDG_CURRENT_DESKTOP: 'GNOME', XDG_SESSION_TYPE: 'x11',
+    XDG_CURRENT_DESKTOP: 'GNOME', XDG_SESSION_TYPE: 'x11', GSETTINGS_BACKEND: 'memory',
     SYMIND_STAGED_ACCEPTANCE_ROOT: profile.SYMIND_STAGED_ACCEPTANCE_ROOT,
     SYMIND_STAGED_ACCEPTANCE_TOKEN: profile.SYMIND_STAGED_ACCEPTANCE_TOKEN,
     SYMIND_NATIVE_DIALOG_MODE: 'gtk-export',

@@ -63,6 +63,14 @@ async function exerciseGtkExport(root, archivePath, version) {
   const preview = await openArchiveWindow({ archivePath });
   try {
     const { webContents } = preview.window;
+    // Electron can replace the native window title with the page title. Use
+    // the actual private X11 handle, not the BrowserWindow constructor label.
+    const handle = preview.window.getNativeWindowHandle();
+    assert(handle.length === 4 || handle.length === 8);
+    const parentXid = handle.readUInt32LE(0);
+    assert(parentXid > 0);
+    if (handle.length === 8) assert.equal(handle.readUInt32LE(4), 0);
+    const parent = String(parentXid);
     const exportButton = "document.querySelector('[data-command=export]').click()";
     const waitForStatus = async expected => {
       for (let i = 0; i < 170; i++) {
@@ -72,7 +80,8 @@ async function exerciseGtkExport(root, archivePath, version) {
       throw new Error('Expected archive action status did not appear.');
     };
     phase = 'awaiting native GTK save dialog cancellation';
-    await writeFile(join(root, 'gtk-cancel-ready'), 'ready', { flag: 'wx' });
+    await writeFile(join(root, 'gtk-cancel-ready'), parent, { flag: 'wx', mode: 0o600 });
+    console.log('Opening the real GTK export chooser for cancellation.');
     await webContents.executeJavaScript(exportButton);
     await waitForStatus('Cancelled. No changes were made.');
     assert.deepEqual((await readdir(dirname(archivePath))).sort(), ['symind-study.sqlite']);
@@ -80,7 +89,8 @@ async function exerciseGtkExport(root, archivePath, version) {
     console.log('Real GTK save dialog cancelled without writing an export.');
 
     phase = 'awaiting native GTK save dialog acceptance';
-    await writeFile(join(root, 'gtk-save-ready'), 'ready', { flag: 'wx' });
+    await writeFile(join(root, 'gtk-save-ready'), parent, { flag: 'wx', mode: 0o600 });
+    console.log('Reopening the real GTK export chooser for saving.');
     await webContents.executeJavaScript(exportButton);
     await waitForStatus('Notes export saved.');
     const exportPath = join(dirname(archivePath), 'nativechooser.json');

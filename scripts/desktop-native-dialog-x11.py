@@ -7,7 +7,6 @@ import sys
 import time
 
 TITLE = b"Save an unencrypted Symind notes export"
-PARENT = b"Symind archive development preview"
 UL = C.c_ulong
 P = C.c_void_p
 I = C.c_int
@@ -33,14 +32,14 @@ def bind(library, name, output, *inputs):
     return symbol
 
 
-def wait_for(test):
+def wait_for(test, phase):
     limit = time.monotonic() + 12
     while time.monotonic() < limit:
         value = test()
         if value:
             return value
         time.sleep(0.05)
-    raise RuntimeError("Could not observe the expected GTK file chooser phase.")
+    raise RuntimeError(f"Timed out {phase()}.")
 
 
 def drive(root, pid):
@@ -92,7 +91,9 @@ def drive(root, pid):
             if value:
                 free(value)
 
-    def chooser(exclude=None):
+    observed = set()
+
+    def chooser(expected_parent, exclude=None):
         root_return, parent_return, count = UL(), UL(), UINT()
         windows = C.POINTER(UL)()
         if not children(display, root_window, C.byref(root_return), C.byref(parent_return),
@@ -100,12 +101,17 @@ def drive(root, pid):
             return None
         try:
             for window in windows[:count.value]:
-                if window == exclude or title(window) != TITLE or process_id(window) != pid:
+                if window == exclude or title(window) != TITLE:
                     continue
+                observed.add("title")
+                if process_id(window) != pid:
+                    continue
+                observed.add("process")
                 owner, attribute = UL(), Attributes()
-                if (hints(display, window, C.byref(owner)) and title(owner.value) == PARENT
-                        and process_id(owner.value) == pid and attrs(display, window, C.byref(attribute))
-                        and attribute.map_state == 2):  # IsViewable
+                if not hints(display, window, C.byref(owner)) or owner.value != expected_parent:
+                    continue
+                observed.add("parent")
+                if attrs(display, window, C.byref(attribute)) and attribute.map_state == 2:  # IsViewable
                     return window
             return None
         finally:
@@ -135,13 +141,32 @@ def drive(root, pid):
                 press(control, False)
         sync(display, 0)
 
+    def parent_from(marker):
+        try:
+            text = (root / marker).read_text(encoding="ascii")
+        except FileNotFoundError:
+            return None
+        if not text:
+            return None  # A newly created marker may not have its bytes yet.
+        if not text.isdecimal() or not 0 < int(text) <= 0xffffffff:
+            raise RuntimeError("The trusted X11 parent marker is malformed.")
+        return int(text)
+
+    def dialog_phase(action):
+        evidence = "/".join(sorted(observed)) or "none"
+        return f"waiting for the {action} chooser (matched title/process/parent stages: {evidence})"
+
     try:
-        wait_for(lambda: (root / "gtk-cancel-ready").is_file())
-        first = wait_for(chooser)
+        print("Waiting for the trusted cancellation marker on private Xvfb.", flush=True)
+        parent = wait_for(lambda: parent_from("gtk-cancel-ready"), lambda: "waiting for the cancellation marker")
+        first = wait_for(lambda: chooser(parent), lambda: dialog_phase("cancellation"))
         input_to(first, [b"Escape"])
         print("Observed the real parented GTK chooser and sent Escape.", flush=True)
-        wait_for(lambda: (root / "gtk-save-ready").is_file())
-        second = wait_for(lambda: chooser(exclude=first))
+        observed.clear()
+        saved_parent = wait_for(lambda: parent_from("gtk-save-ready"), lambda: "waiting for cancellation and the save marker")
+        if saved_parent != parent:
+            raise RuntimeError("The save phase did not refer to the original trusted parent.")
+        second = wait_for(lambda: chooser(parent, exclude=first), lambda: dialog_phase("save"))
         input_to(second, [b"a"], b"Control_L")
         filename = [b"period" if char == "." else char.encode("ascii") for char in "nativechooser.json"]
         input_to(second, filename + [b"Return"])
