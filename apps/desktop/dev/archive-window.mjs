@@ -1,7 +1,7 @@
 // Development-only Electron spike. Not a runtime or packaging choice for the
 // companion or the separately installed Playwright mini-browser.
 import { randomUUID } from 'node:crypto';
-import { realpath } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain, protocol, session } from 'electron';
@@ -19,14 +19,14 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'symind', privileges: { standard
 
 export const archivePreload = fileURLToPath(new URL('./archive-preload.cjs', import.meta.url));
 
-function windowDialogs(window, archivePath, disposableExport, disposableBackup) {
+function windowDialogs(window, archivePath, disposableExport, disposableBackup, disposableRecovery) {
   const directory = dirname(archivePath);
   const filters = extensions => [{ name: 'Symind files', extensions }];
   const pickOne = result => !result.canceled && result.filePaths.length === 1 ? result.filePaths[0] : null;
 
   return {
     async selectFolder({ title, detail }) {
-      if (disposableExport) return null;
+      if (disposableExport || disposableRecovery) return null;
       const picked = pickOne(await dialog.showOpenDialog(window, {
         title, message: detail, defaultPath: directory, properties: ['openDirectory', 'dontAddToRecent'],
       }));
@@ -36,26 +36,38 @@ function windowDialogs(window, archivePath, disposableExport, disposableBackup) 
       return target;
     },
     async openFile({ title, extensions }) {
-      if (disposableExport || disposableBackup) return null;
-      return pickOne(await dialog.showOpenDialog(window, {
-        title, defaultPath: directory, filters: filters(extensions), properties: ['openFile', 'dontAddToRecent'],
+      if (disposableExport || disposableBackup || (disposableRecovery && !extensions.includes('sqlite'))) return null;
+      const picked = pickOne(await dialog.showOpenDialog(window, {
+        title, defaultPath: disposableRecovery ? dirname(disposableRecovery.source) : directory,
+        filters: filters(extensions), properties: ['openFile', 'dontAddToRecent'],
       }));
+      if (!disposableRecovery) return picked;
+      const source = await disposableExportSelection(disposableRecovery.source, picked);
+      if (source && (!(await lstat(source)).isFile() || await realpath(source) !== source)) {
+        throw new Error('The test recovery source is not a canonical regular file.');
+      }
+      return source;
     },
     async saveFile({ title, detail, suggestedName, extensions }) {
-      if (disposableBackup) return null;
+      if (disposableBackup || (disposableRecovery && !extensions.includes('sqlite'))) return null;
+      const defaultFolder = disposableRecovery ? dirname(disposableRecovery.destination) : directory;
       const result = await dialog.showSaveDialog(window, {
-        title, message: detail, defaultPath: disposableExport ?? join(directory, suggestedName),
+        title, message: detail, defaultPath: disposableExport ?? join(defaultFolder, suggestedName),
         filters: filters(extensions), properties: ['dontAddToRecent'],
       });
       const picked = result.canceled ? null : result.filePath ?? null;
-      return disposableExport ? disposableExportSelection(disposableExport, picked) : picked;
+      const restricted = disposableExport ?? disposableRecovery?.destination;
+      return restricted ? disposableExportSelection(restricted, picked) : picked;
     },
   };
 }
 
-export async function openArchiveWindow({ archivePath, dialogs, disposableExport, disposableBackup, show = true, progress = () => {} }) {
-  if ((disposableExport || disposableBackup) && (dialogs || (disposableExport && disposableBackup))) {
-    throw new Error('A disposable chooser scope must use one real native dialog operation.');
+export async function openArchiveWindow({
+  archivePath, dialogs, disposableExport, disposableBackup, disposableRecovery, show = true, progress = () => {},
+}) {
+  const restrictions = [disposableExport, disposableBackup, disposableRecovery].filter(Boolean).length;
+  if (restrictions > 1 || (restrictions && dialogs)) {
+    throw new Error('A disposable chooser scope must use one real native dialog workflow.');
   }
   progress('waiting for Electron ready');
   await app.whenReady();
@@ -140,8 +152,8 @@ export async function openArchiveWindow({ archivePath, dialogs, disposableExport
     host = createArchiveHost({
       archivePath, windowToken, documentToken,
       readLivePanel: () => contents.isDestroyed() ? null : identify(contents, contents.mainFrame),
-      dialogs: dialogs ?? windowDialogs(window, archivePath, disposableExport, disposableBackup),
-      notesEnabled: !disposableExport && !disposableBackup,
+      dialogs: dialogs ?? windowDialogs(window, archivePath, disposableExport, disposableBackup, disposableRecovery),
+      notesEnabled: restrictions === 0,
     });
     for (const [channel, method] of [[ARCHIVE_CHANNEL, 'dispatch'], [NOTES_CHANNEL, 'dispatchNotes']]) {
       ipcMain.handle(channel, async (event, ...args) => {
