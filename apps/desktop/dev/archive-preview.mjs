@@ -7,23 +7,32 @@ import { openArchiveWindow } from './archive-window.mjs';
 
 app.on('window-all-closed', () => {}); // Drain any already-dispatched archive operation.
 
-const workspace = mkdtempSync(join(tmpdir(), 'symind-archive-preview-'));
-try {
-  const chromiumProfile = join(workspace, 'profile');
-  mkdirSync(chromiumProfile);
-  app.setPath('userData', chromiumProfile);
-  const archivePath = join(workspace, 'synthetic-study.sqlite');
-  const local = openStudyStore(archivePath);
+async function startPreview() {
+  const workspace = mkdtempSync(join(tmpdir(), 'symind-archive-preview-'));
   try {
-    local.create({ title: 'Synthetic study note', body: 'Fixture for the development archive preview.' });
-  } finally { local.close(); }
-  const { closed } = await openArchiveWindow({ archivePath });
-  await closed;
-} catch {
-  console.error('The local development archive window could not start.');
-  process.exitCode = 1;
-} finally {
-  try { rmSync(workspace, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); }
-  catch { console.warn('The runtime still holds its disposable development profile open.'); }
-  app.exit(process.exitCode ?? 0);
+    const chromiumProfile = join(workspace, 'profile');
+    mkdirSync(chromiumProfile);
+    app.setPath('userData', chromiumProfile);
+    const archivePath = join(workspace, 'synthetic-study.sqlite');
+    const local = openStudyStore(archivePath);
+    try {
+      local.create({ title: 'Synthetic study note', body: 'Fixture for the development archive preview.' });
+    } finally { local.close(); }
+    const { closed } = await openArchiveWindow({ archivePath });
+    await closed;
+  } finally {
+    try { rmSync(workspace, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); }
+    catch { console.warn('The runtime still holds its disposable development profile open.'); }
+  }
 }
+
+// Electron emits ready only after ESM entry evaluation has returned. Keep
+// the synchronous profile setup but do not await the ready-dependent window
+// lifecycle at module scope.
+void startPreview().then(
+  () => app.exit(0),
+  () => {
+    console.error('The local development archive window could not start.');
+    app.exit(1);
+  },
+);

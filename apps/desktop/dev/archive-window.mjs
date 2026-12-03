@@ -44,8 +44,10 @@ function windowDialogs(window, archivePath) {
   };
 }
 
-export async function openArchiveWindow({ archivePath, dialogs, show = true }) {
+export async function openArchiveWindow({ archivePath, dialogs, show = true, progress = () => {} }) {
+  progress('waiting for Electron ready');
   await app.whenReady();
+  progress('Electron is ready; applying archive session policy');
   const scope = session.fromPartition(`symind-archive-dev-${randomUUID()}`, { cache: false });
   scope.protocol.handle('symind', archiveAssetResponse);
   scope.webRequest.onBeforeRequest((request, callback) => {
@@ -82,7 +84,14 @@ export async function openArchiveWindow({ archivePath, dialogs, show = true }) {
   // including a same-document navigation, revokes it rather than rebinding.
   contents.on('did-start-navigation', revoke);
   contents.on('did-navigate-in-page', revoke);
-  contents.on('render-process-gone', revoke);
+  contents.on('render-process-gone', () => {
+    progress('archive renderer process exited');
+    revoke();
+  });
+  contents.on('preload-error', () => progress('archive preload failed'));
+  contents.on('did-fail-load', (_event, code, _description, _url, isMainFrame) => {
+    if (isMainFrame && Number.isInteger(code)) progress(`archive main-frame load failed (${code})`);
+  });
 
   let handlerInstalled = false;
   window.once('closed', () => {
@@ -93,7 +102,9 @@ export async function openArchiveWindow({ archivePath, dialogs, show = true }) {
   });
 
   try {
+    progress('loading bundled archive document');
     await window.loadURL(ARCHIVE_PANEL_URL);
+    progress('validating bundled main frame');
     const expectedFrame = trustedArchiveFrame(contents, contents, contents.mainFrame);
     if (!expectedFrame) throw new Error('The trusted archive document did not load.');
     const windowToken = Object.freeze({});
@@ -116,6 +127,7 @@ export async function openArchiveWindow({ archivePath, dialogs, show = true }) {
     });
     handlerInstalled = true;
     if (show) window.show();
+    progress('archive window loaded and IPC bound');
     return { window, closed: closed.promise };
   } catch (error) {
     if (!window.isDestroyed()) window.destroy();
