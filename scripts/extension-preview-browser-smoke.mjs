@@ -17,6 +17,7 @@ const fixture = `
 <p><input id="input" value="synthetic field data"><input id="password" type="password" value="synthetic dummy"></p>
 <p id="edit" contenteditable="true">Synthetic editable text</p>
 <div id="mixed">Plain before <span contenteditable="true">synthetic private edit</span> plain after</div>
+<button id="leave-editor" type="button">Leave the editor fixture</button>
 <p id="visible">Visible fixture <span style="display:none">hidden fixture</span> only.</p>
 <p id="large">${'x'.repeat(5_001)}</p>
 <div id="wide">${Array.from({ length: 500 }, () => '<span>x</span>').join('')}</div>
@@ -86,7 +87,18 @@ try {
   assert.deepEqual(await read(), { state: 'editable' });
   await select('#mixed');
   assert.deepEqual(await read(), { state: 'editable' });
+  // A programmatic range in ordinary text can leave Chromium's previous
+  // editing host focused. The privacy guard should still refuse that state.
   await select('#visible');
+  const retainedEditorFocus = await page.evaluate(() => Boolean(document.activeElement?.isContentEditable));
+  if (retainedEditorFocus) assert.deepEqual(await read(), { state: 'editable' });
+  console.log(`Chrome fixture retained editable focus after a programmatic range change: ${retainedEditorFocus}.`);
+
+  // Use a real synthetic click outside the editor before reading ordinary text.
+  await page.locator('#leave-editor').click();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'leave-editor');
+  await select('#visible');
+  assert.equal(await page.evaluate(() => Boolean(document.activeElement?.isContentEditable)), false);
   const visible = await read();
   assert.equal(visible.state, 'ready');
   assert.doesNotMatch(visible.text, /hidden fixture/);
