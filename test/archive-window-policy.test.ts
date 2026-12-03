@@ -5,14 +5,14 @@ import {
 } from '../apps/desktop/dev/archive-window-policy.mjs';
 import { ARCHIVE_PANEL_URL } from '../apps/desktop/src/archive-host.mjs';
 
-test('development protocol serves exactly three bundled archive assets and denies HTTP, queries and writes', async () => {
+test('development protocol serves exactly four bundled archive assets and denies HTTP, queries and writes', async () => {
   const panel = await archiveAssetResponse({ url: ARCHIVE_PANEL_URL, method: 'GET' });
   assert.equal(panel.status, 200);
   assert.match(panel.headers.get('Content-Type') ?? '', /^text\/html/);
   assert.match(panel.headers.get('Content-Security-Policy') ?? '', /default-src 'none'.*frame-ancestors 'none'/);
   assert.match(await panel.text(), /Recover from SQLite backup/);
 
-  for (const [path, mime] of [['archive.css', 'text/css'], ['archive.js', 'text/javascript']]) {
+  for (const [path, mime] of [['archive.css', 'text/css'], ['archive.js', 'text/javascript'], ['notes.js', 'text/javascript']]) {
     const response = await archiveAssetResponse({ url: `${ARCHIVE_ORIGIN}/${path}`, method: 'GET' });
     assert.equal(response.status, 200);
     assert((response.headers.get('Content-Type') ?? '').startsWith(mime));

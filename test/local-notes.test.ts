@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { ARCHIVE_PANEL_URL, createArchiveHost } from '../apps/desktop/src/archive-host.mjs';
+import { runNotesInWorker } from '../apps/desktop/src/archive-storage.mjs';
+import { NOTE_RESULT_LIMIT, parseNotesRequest } from '../apps/desktop/src/local-notes.mjs';
+import { openStudyStore } from '../apps/desktop/src/study-store.mjs';
+
+test('notes requests allow only bounded, operation-specific fields', () => {
+  for (const input of [
+    null, [], 'list', { operation: 'delete' }, { operation: 'list', path: '/dev/null' },
+    { operation: 'search', query: 'word '.repeat(13) }, { operation: 'search', query: 'x'.repeat(161) },
+    { operation: 'search', query: '\0binary' }, { operation: 'search', query: '    ' },
+    { operation: 'read', id: 'not-an-id' },
+    { operation: 'create', title: ' ', body: 'valid' }, { operation: 'create', title: 'two\nlines', body: '' },
+    { operation: 'create', title: 'A', body: '星'.repeat(22_000) },
+    { operation: 'create', title: 'A', body: '\0bytes' }, { operation: 'create', title: 'A', body: '', noteId: 'injected' },
+  ]) assert.equal(parseNotesRequest(input), null);
+  assert.deepEqual(parseNotesRequest({ operation: 'create', title: '  Notes  ', body: '留めて\n📘' }), {
+    operation: 'create', title: 'Notes', body: '留めて\n📘',
+  });
+});
+
+test('trusted preview storage creates, reopens, lists and searches a real synthetic SQLite archive', async t => {
+  const fixture = await mkdtemp(join(tmpdir(), 'symind-trial-notes-'));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const path = join(fixture, 'synthetic.sqlite');
+  const seeded = openStudyStore(path);
+  try {
+    for (let i = 0; i < NOTE_RESULT_LIMIT + 2; i++) seeded.create({ title: `Biology ${i}`, body: 'Synthetic cell.' }, 500);
+  } finally { seeded.close(); }
+
+  const added = await runNotesInWorker(path, { operation: 'create', title: '<b>Physics</b>', body: 'Synthetic momentum. 光の速度。' });
+  assert.equal(added.status, 'complete');
+  assert.deepEqual(Object.keys(added.note).sort(), ['body', 'id', 'title', 'updatedAt']);
+
+  const latest = await runNotesInWorker(path, { operation: 'list' });
+  assert.equal(latest.status, 'complete');
+  assert.equal(latest.notes.length, NOTE_RESULT_LIMIT);
+  assert.equal(latest.notes[0].id, added.note.id);
+  assert.deepEqual(Object.keys(latest.notes[0]).sort(), ['id', 'title', 'updatedAt']);
+  for (const query of ['momentum', '速度']) {
+    const found = await runNotesInWorker(path, { operation: 'search', query });
+    assert.deepEqual(found.notes.map(note => note.id), [added.note.id]);
+  }
+  const allBiology = await runNotesInWorker(path, { operation: 'search', query: 'cell' });
+  assert.equal(allBiology.notes.length, NOTE_RESULT_LIMIT);
+  const reopened = await runNotesInWorker(path, { operation: 'read', id: added.note.id });
+  assert.deepEqual(reopened.note, added.note);
+  assert.deepEqual(await runNotesInWorker(path, { operation: 'read', id: '00000000-0000-0000-0000-000000000000' }), { status: 'not_found' });
+  assert.deepEqual(await runNotesInWorker(join(fixture, 'missing.sqlite'), { operation: 'list' }), { status: 'failed' });
+});
+
+test('trusted host blocks foreign, disabled and revoked notes access before returning results', async () => {
+  const trusted = { windowToken: {}, documentToken: {}, isMainFrame: true, url: ARCHIVE_PANEL_URL };
+  let live = trusted;
+  let dispatched = 0;
+  const waiting = Promise.withResolvers();
+  const config = {
+    archivePath: '/synthetic-only.sqlite',
+    ...trusted,
+    readLivePanel: () => live,
+    dialogs: {},
+    async runOnNotes(path, request) {
+      assert.equal(path, '/synthetic-only.sqlite');
+      assert.deepEqual(request, { operation: 'list' });
+      dispatched++;
+      return waiting.promise;
+    },
+  };
+  const disabled = createArchiveHost(config);
+  const host = createArchiveHost({ ...config, notesEnabled: true });
+  assert.deepEqual(await disabled.dispatchNotes(trusted, { operation: 'list' }), { status: 'denied' });
+  assert.deepEqual(await host.dispatchNotes({ ...trusted, isMainFrame: false }, { operation: 'list' }), { status: 'denied' });
+  assert.deepEqual(await host.dispatchNotes({ ...trusted, windowToken: {} }, { operation: 'list' }), { status: 'denied' });
+  assert.deepEqual(await host.dispatchNotes(trusted, { operation: 'list', path: '/secret' }), { status: 'invalid' });
+  assert.deepEqual(await host.dispatchNotes(trusted, { operation: 'list' }, 'extra'), { status: 'invalid' });
+  assert.equal(dispatched, 0);
+  const first = host.dispatchNotes(trusted, { operation: 'list' });
+  assert.deepEqual(await host.dispatchNotes(trusted, { operation: 'list' }), { status: 'busy' });
+  live = { ...trusted, documentToken: {} };
+  waiting.resolve({ status: 'complete', notes: [{ title: 'Never reaches revoked sender' }] });
+  assert.deepEqual(await first, { status: 'denied' });
+  assert.equal(dispatched, 1);
+  live = trusted;
+  host.dispose();
+  assert.deepEqual(await host.dispatchNotes(trusted, { operation: 'list' }), { status: 'denied' });
+});

@@ -1,7 +1,8 @@
 import { createArchiveActions } from './archive-actions.mjs';
 import { isArchiveCommand } from './archive-files.mjs';
 import { createArchivePickers } from './archive-pickers.mjs';
-import { runArchiveInWorker } from './archive-storage.mjs';
+import { parseNotesRequest } from './local-notes.mjs';
+import { runArchiveInWorker, runNotesInWorker } from './archive-storage.mjs';
 
 export const ARCHIVE_PANEL_URL = 'symind://desktop/archive.html';
 
@@ -17,12 +18,15 @@ export function createArchiveHost({
   readLivePanel,
   dialogs,
   runOnStorage = runArchiveInWorker,
+  notesEnabled = false,
+  runOnNotes = runNotesInWorker,
 }) {
   if (windowToken == null || documentToken == null || typeof readLivePanel !== 'function') {
     throw new Error('The archive host needs a trusted window and document binding.');
   }
 
   let disposed = false;
+  let notesBusy = false;
   const matches = metadata => metadata?.windowToken === windowToken &&
     metadata.documentToken === documentToken &&
     metadata.isMainFrame === true &&
@@ -62,6 +66,22 @@ export function createArchiveHost({
       if (args.length !== 1 || !isArchiveCommand(args[0])) return { status: 'unsupported' };
       const result = await action(args[0]);
       return live() ? result : { status: 'denied' };
+    },
+
+    async dispatchNotes(sender, ...args) {
+      if (!notesEnabled || !matches(sender) || !live()) return { status: 'denied' };
+      const request = args.length === 1 ? parseNotesRequest(args[0]) : null;
+      if (!request) return { status: 'invalid' };
+      if (notesBusy) return { status: 'busy' };
+      notesBusy = true;
+      try {
+        const result = await runOnNotes(archivePath, request);
+        return live() ? result : { status: 'denied' };
+      } catch {
+        return live() ? { status: 'failed' } : { status: 'denied' };
+      } finally {
+        notesBusy = false;
+      }
     },
 
     dispose() { disposed = true; },

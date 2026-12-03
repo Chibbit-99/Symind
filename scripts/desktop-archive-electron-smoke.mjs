@@ -73,7 +73,42 @@ async function runSmoke() {
     });
     await foreign.loadURL(ARCHIVE_PANEL_URL);
     assert.deepEqual(await foreign.webContents.executeJavaScript("window.symindArchive.run('backup')"), { status: 'denied' });
+    assert.deepEqual(await foreign.webContents.executeJavaScript("window.symindNotesPreview.run({operation:'list'})"), { status: 'denied' });
     assert.equal(dialogs, 0);
+
+    progress('saving and finding plain-text notes in the native preview');
+    const title = 'Synthetic physics note';
+    const body = '<img src="https://example.invalid/"> Momentum in collisions.';
+    assert.deepEqual(await contents.executeJavaScript("window.symindNotesPreview.run({operation:'list',path:'/not/allowed'})"), { status: 'invalid' });
+    const notesStatus = () => contents.executeJavaScript("document.querySelector('#notes-status').textContent");
+    async function expectNotesStatus(expected) {
+      for (let step = 0; step < 60; step++) {
+        if (await notesStatus() === expected) return;
+        await wait(100);
+      }
+      assert.equal(await notesStatus(), expected);
+    }
+    await contents.executeJavaScript(`
+      document.querySelector('#note-title').value = ${JSON.stringify(title)};
+      document.querySelector('#note-body').value = ${JSON.stringify(body)};
+      document.querySelector('#note-create button').click();
+    `);
+    await expectNotesStatus('Trial note saved.');
+    await contents.executeJavaScript("document.querySelector('#note-list').click()");
+    await expectNotesStatus('Showing 2 notes.');
+    await contents.executeJavaScript(`
+      document.querySelector('#note-query').value = 'momentum';
+      document.querySelector('#note-search button[type=submit]').click();
+    `);
+    await expectNotesStatus('Showing 1 note.');
+    assert.equal(await contents.executeJavaScript("document.querySelector('#notes-results button').textContent"), title);
+    await contents.executeJavaScript("document.querySelector('#notes-results button').click()");
+    await expectNotesStatus('Note opened.');
+    assert.deepEqual(await contents.executeJavaScript(`[
+      document.querySelector('#note-detail-body').textContent,
+      document.querySelector('#note-detail-body img') === null,
+      document.activeElement.id,
+    ]`), [body, true, 'note-detail']);
 
     progress('checking blocked navigation, network and permissions');
     assert.equal(await contents.executeJavaScript("window.open('https://example.invalid/') === null"), true);
@@ -91,14 +126,20 @@ async function runSmoke() {
     const copyName = (await readdir(folder)).find(name => name.startsWith('Symind-backup-'));
     assert(copyName);
     const copy = openStudyStore(join(folder, copyName, 'symind-study.sqlite'), { readOnly: true });
-    try { assert.deepEqual(copy.read(note.id), note); }
+    try {
+      assert.deepEqual(copy.read(note.id), note);
+      const saved = copy.search('momentum');
+      assert.equal(saved.length, 1);
+      assert.equal(copy.read(saved[0].id).body, body);
+    }
     finally { copy.close(); }
 
     progress('checking document revocation');
     await contents.executeJavaScript("location.hash = '#changed'; undefined");
     assert.deepEqual(await contents.executeJavaScript("window.symindArchive.run('backup')"), { status: 'denied' });
+    assert.deepEqual(await contents.executeJavaScript("window.symindNotesPreview.run({operation:'list'})"), { status: 'denied' });
     assert.equal(dialogs, 1);
-    console.log('Electron development archive smoke: native window, local SQLite backup, no external navigation, and rejected foreign/stale IPC.');
+    console.log('Electron development archive smoke: native window, local notes and SQLite backup, no external navigation, and rejected foreign/stale IPC.');
   } catch (error) {
     const kind = error?.code === 'ERR_ASSERTION' ? 'assertion did not pass' : 'runtime error';
     console.error(`Desktop archive smoke failed while ${phase}: ${kind}.`);

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain, protocol, session } from 'electron';
 import { ARCHIVE_PANEL_URL, createArchiveHost } from '../src/archive-host.mjs';
 import {
-  ARCHIVE_CHANNEL, ARCHIVE_ELECTRON_VERSION, archiveAssetResponse, isArchiveRequest, trustedArchiveFrame,
+  ARCHIVE_CHANNEL, NOTES_CHANNEL, ARCHIVE_ELECTRON_VERSION, archiveAssetResponse, isArchiveRequest, trustedArchiveFrame,
 } from './archive-window-policy.mjs';
 
 if (process.versions.electron !== ARCHIVE_ELECTRON_VERSION) {
@@ -93,12 +93,12 @@ export async function openArchiveWindow({ archivePath, dialogs, show = true, pro
     if (isMainFrame && Number.isInteger(code)) progress(`archive main-frame load failed (${code})`);
   });
 
-  let handlerInstalled = false;
+  const installedHandlers = [];
   let draining;
   const shutdown = () => {
     if (draining) return draining;
     revoke();
-    if (handlerInstalled) ipcMain.removeHandler(ARCHIVE_CHANNEL);
+    for (const channel of installedHandlers) ipcMain.removeHandler(channel);
     // Start the drain from the trusted host, not from renderer or platform
     // window notifications. The native closed event uses the same path.
     draining = Promise.allSettled([...active]).then(() => { scope.protocol.unhandle('symind'); });
@@ -129,15 +129,18 @@ export async function openArchiveWindow({ archivePath, dialogs, show = true, pro
       archivePath, windowToken, documentToken,
       readLivePanel: () => contents.isDestroyed() ? null : identify(contents, contents.mainFrame),
       dialogs: dialogs ?? windowDialogs(window, archivePath),
+      notesEnabled: true,
     });
-    ipcMain.handle(ARCHIVE_CHANNEL, async (event, ...args) => {
-      if (!host) return { status: 'denied' };
-      const operation = host.dispatch(identify(event.sender, event.senderFrame), ...args);
-      active.add(operation);
-      try { return await operation; }
-      finally { active.delete(operation); }
-    });
-    handlerInstalled = true;
+    for (const [channel, method] of [[ARCHIVE_CHANNEL, 'dispatch'], [NOTES_CHANNEL, 'dispatchNotes']]) {
+      ipcMain.handle(channel, async (event, ...args) => {
+        if (!host) return { status: 'denied' };
+        const operation = host[method](identify(event.sender, event.senderFrame), ...args);
+        active.add(operation);
+        try { return await operation; }
+        finally { active.delete(operation); }
+      });
+      installedHandlers.push(channel);
+    }
     if (show) window.show();
     progress('archive window loaded and IPC bound');
     return { window, close, closed: closed.promise };

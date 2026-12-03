@@ -211,6 +211,10 @@ Windows, Debian and Ubuntu are still pending.
 
 ### Development-only native archive preview
 
+The preview can create, list and search made-up study notes without a network
+connection. Trial notes use a disposable database; do not enter private notes.
+The preview does not install a desktop app or open an existing personal archive.
+
 This removable Electron spike exercises the bundled archive panel in a real
 window; it is not the companion's production runtime or the optional
 Playwright mini-browser. Normal `npm ci` and web builds do not install

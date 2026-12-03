@@ -9,11 +9,11 @@ app.on('window-all-closed', () => {}); // Drain any already-dispatched archive o
 
 async function startPreview() {
   const workspace = mkdtempSync(join(tmpdir(), 'symind-archive-preview-'));
+  const archivePath = join(workspace, 'synthetic-study.sqlite');
   try {
     const chromiumProfile = join(workspace, 'profile');
     mkdirSync(chromiumProfile);
     app.setPath('userData', chromiumProfile);
-    const archivePath = join(workspace, 'synthetic-study.sqlite');
     const local = openStudyStore(archivePath);
     try {
       local.create({ title: 'Synthetic study note', body: 'Fixture for the development archive preview.' });
@@ -21,6 +21,10 @@ async function startPreview() {
     const { closed } = await openArchiveWindow({ archivePath });
     await closed;
   } finally {
+    // Remove the trial database before the Chromium profile, which Windows
+    // may keep locked until process exit. User-chosen exports are untouched.
+    try { rmSync(archivePath, { force: true }); }
+    catch { console.warn('The disposable trial database could not be removed.'); }
     try { rmSync(workspace, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); }
     catch { console.warn('The runtime still holds its disposable development profile open.'); }
   }

@@ -4,10 +4,12 @@ import { ARCHIVE_PANEL_URL } from '../src/archive-host.mjs';
 export const ARCHIVE_ELECTRON_VERSION = '44.12.0';
 export const ARCHIVE_ORIGIN = 'symind://desktop';
 export const ARCHIVE_CHANNEL = 'symind:archive:run';
+export const NOTES_CHANNEL = 'symind:notes:run';
 
 const assets = new Map([
   [ARCHIVE_PANEL_URL, ['archive.html', 'text/html; charset=utf-8']],
   [`${ARCHIVE_ORIGIN}/archive.css`, ['archive.css', 'text/css; charset=utf-8']],
+  [`${ARCHIVE_ORIGIN}/notes.js`, ['notes.js', 'text/javascript; charset=utf-8']],
   [`${ARCHIVE_ORIGIN}/archive.js`, ['archive.js', 'text/javascript; charset=utf-8']],
 ]);
 

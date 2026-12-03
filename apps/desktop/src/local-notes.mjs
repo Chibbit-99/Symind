@@ -1,0 +1,64 @@
+import { openStudyStore } from './study-store.mjs';
+
+const maxBytes = 64 * 1024;
+const idPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+export const NOTE_RESULT_LIMIT = 30;
+
+const keysAre = (input, ...keys) => input !== null && typeof input === 'object' &&
+  Object.getPrototypeOf(input) === Object.prototype &&
+  Object.keys(input).length === keys.length && keys.every(key => Object.hasOwn(input, key));
+const textOf = (value, limit) => typeof value === 'string' && value.length <= limit;
+
+export function parseNotesRequest(input) {
+  switch (input?.operation) {
+    case 'list':
+      return keysAre(input, 'operation') ? { operation: 'list' } : null;
+    case 'search':
+      return keysAre(input, 'operation', 'query') && textOf(input.query, 160) &&
+        !/\p{Cc}/u.test(input.query) &&
+        (input.query.match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)?.length ?? 0) <= 12 &&
+        input.query.trim()
+        ? { operation: 'search', query: input.query.trim() } : null;
+    case 'read':
+      return keysAre(input, 'operation', 'id') && textOf(input.id, 36) && idPattern.test(input.id)
+        ? { operation: 'read', id: input.id } : null;
+    case 'create': {
+      if (!keysAre(input, 'operation', 'title', 'body') ||
+          !textOf(input.title, 160) || /\p{Cc}/u.test(input.title) || !input.title.trim() ||
+          !textOf(input.body, maxBytes) || input.body.includes('\0') ||
+          Buffer.byteLength(input.body, 'utf8') > maxBytes) return null;
+      return { operation: 'create', title: input.title.trim(), body: input.body };
+    }
+    default: return null;
+  }
+}
+
+const summary = row => ({ id: row.id, title: row.title, updatedAt: row.updatedAt });
+const selectNote = row => ({ ...summary(row), body: row.body });
+
+export function runLocalNotes(archivePath, request) {
+  const input = parseNotesRequest(request);
+  if (!input) return { status: 'invalid' };
+  let store;
+  try {
+    store = openStudyStore(archivePath, { readOnly: input.operation !== 'create' });
+    switch (input.operation) {
+      case 'list':
+        return { status: 'complete', notes: store.list().slice(0, NOTE_RESULT_LIMIT).map(summary) };
+      case 'search':
+        return { status: 'complete', notes: store.search(input.query).slice(0, NOTE_RESULT_LIMIT).map(summary) };
+      case 'read': {
+        const row = store.read(input.id);
+        return row ? { status: 'complete', note: selectNote(row) } : { status: 'not_found' };
+      }
+      case 'create':
+        return { status: 'complete', note: selectNote(store.create(input)) };
+      default:
+        return { status: 'invalid' };
+    }
+  } catch {
+    return { status: 'failed' };
+  } finally {
+    store?.close();
+  }
+}

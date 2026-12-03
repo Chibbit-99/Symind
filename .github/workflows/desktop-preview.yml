@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - 'apps/desktop/dev/**'
-      - 'apps/desktop/renderer/archive.*'
+      - 'apps/desktop/renderer/**'
       - 'apps/desktop/src/archive-host.mjs'
       - 'apps/desktop/src/archive-actions.mjs'
       - 'apps/desktop/src/archive-files.mjs'
@@ -12,6 +12,8 @@ on:
       - 'apps/desktop/src/study-store.mjs'
       - 'test/archive-window-policy.test.ts'
       - 'apps/desktop/src/archive-storage*.mjs'
+      - 'apps/desktop/src/local-notes*.mjs'
+      - 'apps/desktop/src/study-store.mjs'
       - 'scripts/desktop-archive-electron-smoke.mjs'
       - '.github/workflows/desktop-preview.yml'
   workflow_dispatch:
