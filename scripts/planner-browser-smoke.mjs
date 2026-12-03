@@ -279,7 +279,7 @@ try {
   const slotDate = slot.getByLabel('By date (optional)');
   const findSlot = slot.getByRole('button', { name: 'Find slot' });
   const useSlot = slot.getByRole('button', { name: 'Use these times' });
-  const agenda = page.getByRole('region', { name: 'Next 7 days' });
+  const agenda = page.getByRole('region', { name: 'Next 7 days', exact: true });
   const refreshPreferred = agenda.getByRole('button', { name: 'Refresh preferred time estimates' });
   const preferredStatus = agenda.locator('#weekly-preferred-status');
   const agendaDay = date => agenda.locator('section').filter({ has: page.locator('time[datetime="' + date + '"]') });
@@ -1379,7 +1379,7 @@ try {
     const cancel = edit.getByRole('button', { name: 'Cancel block edit' });
     const list = blockPage.locator('#study-block-list');
     const warnings = list.locator('.study-block-warning');
-    const agenda = blockPage.getByRole('region', { name: 'Next 7 days' });
+    const agenda = blockPage.getByRole('region', { name: 'Next 7 days', exact: true });
     const agendaDate = date => agenda.locator('section').filter({ has: blockPage.locator('time[datetime="' + date + '"]') });
     const estimate = (date, minutes) =>
       agendaDate(date).getByText('Unallocated preferred time: ' + minutes + ' wall-clock minutes.', { exact: true });
