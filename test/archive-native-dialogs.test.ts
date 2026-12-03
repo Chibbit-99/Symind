@@ -142,10 +142,36 @@ test('Windows PowerShell parses the exact picker script without opening a dialog
   const systemRoot = process.env.SystemRoot;
   assert(systemRoot);
   const file = win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const markers = ['SY_PS_STARTED', 'SY_PS_STDIN_READ', 'SY_PS_PARSED', 'SY_PS_WINFORMS_LOADED'] as const;
+  const stages = ['PowerShell startup', 'reading picker script from stdin', 'parsing picker script',
+    'loading WinForms', 'PowerShell exit or receipt validation'] as const;
+  const command = [
+    "$ErrorActionPreference = 'Stop'",
+    'function Write-Marker([string] $stage) { [Console]::Out.WriteLine($stage); [Console]::Out.Flush() }',
+    'Write-Marker SY_PS_STARTED',
+    '$pickerSource = [Console]::In.ReadToEnd()',
+    'Write-Marker SY_PS_STDIN_READ',
+    '[void][ScriptBlock]::Create($pickerSource)',
+    'Write-Marker SY_PS_PARSED',
+    'Microsoft.PowerShell.Utility\\Add-Type -AssemblyName System.Windows.Forms',
+    'Write-Marker SY_PS_WINFORMS_LOADED',
+  ].join('; ');
   const result = spawnSync(file, [
-    '-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-Command',
-    '$ErrorActionPreference = \'Stop\'; [ScriptBlock]::Create([Console]::In.ReadToEnd()) > $null; Microsoft.PowerShell.Utility\\Add-Type -AssemblyName System.Windows.Forms',
-  ], { input: WINDOWS_ARCHIVE_DIALOG, encoding: 'utf8', timeout: 15_000, windowsHide: true, shell: false });
-  assert.equal(result.error, undefined, result.stderr);
-  assert.equal(result.status, 0, result.stderr);
+    '-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-Command', command,
+  ], { input: WINDOWS_ARCHIVE_DIALOG, encoding: 'utf8', timeout: 30_000, windowsHide: true, shell: false });
+
+  // Report only recognized phases and error codes, never PowerShell output.
+  const observed = result.stdout?.trim().split(/\r?\n/) ?? [];
+  let completed = 0;
+  for (const marker of observed) {
+    if (marker !== markers[completed]) break;
+    completed++;
+  }
+  const stage = stages[completed] ?? 'receipt validation';
+  const rawCode = result.error && 'code' in result.error ? result.error.code : null;
+  const code = typeof rawCode === 'string' && /^[A-Z][A-Z0-9_]{0,23}$/.test(rawCode) ? rawCode : 'unknown';
+  assert(!result.error, `Windows picker preflight process failed during ${stage} (${code}).`);
+  assert(result.status === 0, `Windows picker preflight failed during ${stage} (exit ${result.status}).`);
+  assert(completed === markers.length && observed.length === markers.length,
+    `Windows picker preflight did not produce the expected receipt during ${stage}.`);
 });
