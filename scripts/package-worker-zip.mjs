@@ -24,7 +24,7 @@ const publicFiles = [
 ];
 const webModules = [
   'calendar-import-store.ts', 'calendar.ts', 'canvas-activity.ts', 'canvas-today.ts',
-  'canvas.ts', 'focus-timer.ts', 'goals.ts', 'inbox.ts', 'main.ts', 'next-study-action.ts', 'planner-store.ts', 'planner.ts', 'study-slot.ts', 'weekly-agenda.ts',
+  'canvas.ts', 'focus-timer.ts', 'goals.ts', 'inbox.ts', 'main.ts', 'next-study-action.ts', 'planner-store.ts', 'planner.ts', 'quick-review.ts', 'study-slot.ts', 'weekly-agenda.ts',
 ];
 
 const compare = (a, b) => a === b ? 0 : a < b ? -1 : 1;

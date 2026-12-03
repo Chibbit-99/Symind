@@ -83,6 +83,29 @@
           <p id="focus-time" role="timer" aria-label="Time remaining" aria-live="off">25:00</p>
           <p id="focus-status" role="status"></p>
         </section>
+        <section id="quick-review" aria-labelledby="quick-review-heading" hidden>
+          <h3 id="quick-review-heading">Quick review</h3>
+          <p id="quick-review-help">Review up to 10 manual pairs in this tab. Nothing is saved.
+            Enter one <code>Prompt | Answer</code> per line, or paste two tab-separated columns.
+            Each side can be up to 240 characters. Starting clears the editor.</p>
+          <form id="quick-review-form" autocomplete="off" aria-describedby="quick-review-help">
+            <label for="quick-review-input">Review pairs</label>
+            <textarea id="quick-review-input" required maxlength="5000" rows="4"
+              autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+            <button type="submit">Start review</button>
+          </form>
+          <p id="quick-review-status" role="status" tabindex="-1"></p>
+          <div id="quick-review-card" hidden>
+            <p id="quick-review-prompt" tabindex="-1"></p>
+            <button id="quick-review-reveal" type="button">Reveal answer</button>
+            <p id="quick-review-answer" tabindex="-1" hidden></p>
+            <div id="quick-review-scoring" class="draft-controls" hidden>
+              <button id="quick-review-got" type="button">Got it</button>
+              <button id="quick-review-needs" type="button">Needs practice</button>
+            </div>
+          </div>
+          <button id="quick-review-clear" type="button">Clear review</button>
+        </section>
         <section id="canvas-today" aria-labelledby="today-canvas-heading" hidden>
           <div class="section-heading">
             <h3 id="today-canvas-heading">Canvas deadlines</h3>

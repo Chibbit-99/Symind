@@ -649,6 +649,131 @@ try {
   } finally {
     await timerContext.close();
   }
+
+  const reviewContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  try {
+    const externalRequests = [];
+    await reviewContext.route('**/*', route => {
+      const { origin: requestOrigin } = new URL(route.request().url());
+      if (requestOrigin === origin) return route.continue();
+      externalRequests.push(requestOrigin);
+      return route.abort();
+    });
+    const reviewPage = await reviewContext.newPage();
+    reviewPage.setDefaultTimeout(8_000);
+    await reviewPage.goto(origin);
+    assert.equal(await reviewPage.locator('#quick-review').isVisible(), false);
+    await reviewPage.getByLabel('Owner access token').fill(token);
+    await reviewPage.getByRole('button', { name: 'Sign in' }).click();
+    const panel = reviewPage.getByRole('region', { name: 'Quick review' });
+    await panel.waitFor();
+    // Drain the page's unrelated authenticated startup requests before
+    // asserting zero requests from the local practice flow.
+    await reviewPage.waitForLoadState('networkidle');
+    const input = reviewPage.locator('#quick-review-input');
+    const prompt = reviewPage.locator('#quick-review-prompt');
+    const answer = reviewPage.locator('#quick-review-answer');
+    const status = reviewPage.locator('#quick-review-status');
+    const body = reviewPage.locator('#quick-review-card');
+    const startReview = panel.getByRole('button', { name: 'Start review' });
+    const reveal = panel.getByRole('button', { name: 'Reveal answer' });
+    const got = reviewPage.locator('#quick-review-got');
+    const needs = panel.getByRole('button', { name: 'Needs practice' });
+    const requests = [];
+    const observe = request => requests.push(request.method() + ' ' + new URL(request.url()).pathname);
+    reviewPage.on('request', observe);
+
+    const pairs = 'Synthetic first | <b>Literal first answer</b>\nSynthetic second\tLiteral second answer';
+    await input.fill('Synthetic invalid input');
+    await startReview.click();
+    await panel.getByText('Check line 1: use one separator and up to 240 characters per side.', { exact: true }).waitFor();
+    assert.equal(await input.inputValue(), 'Synthetic invalid input');
+    await input.fill(pairs);
+    await startReview.click();
+    assert.equal(await input.inputValue(), '');
+    assert.equal(await prompt.textContent(), 'Synthetic first');
+    assert.equal(await status.textContent(), 'Card 1 of 2.');
+    assert.equal(await got.isDisabled(), true);
+    assert.equal(await answer.textContent(), '');
+    assert.doesNotMatch(await body.innerHTML(), /Literal first answer|Literal second answer/);
+    await got.dispatchEvent('click');
+    assert.equal(await status.textContent(), 'Card 1 of 2.');
+    await reveal.click();
+    assert.equal(await answer.textContent(), '<b>Literal first answer</b>');
+    assert.equal(await answer.locator('b').count(), 0);
+    await got.click();
+    assert.equal(await status.textContent(), 'Card 2 of 2.');
+    assert.equal(await answer.textContent(), '');
+    assert.doesNotMatch(await body.innerHTML(), /Literal first answer|Literal second answer/);
+    await got.dispatchEvent('click');
+    assert.equal(await status.textContent(), 'Card 2 of 2.');
+    await reveal.click();
+    assert.equal(await answer.textContent(), 'Literal second answer');
+    await needs.click();
+    await panel.getByText('Review complete. Got it: 1. Needs practice: 1.', { exact: true }).waitFor();
+    assert.equal(await body.isVisible(), false);
+    assert.equal(await prompt.textContent(), '');
+    assert.equal(await answer.textContent(), '');
+    await panel.getByRole('button', { name: 'Start over' }).click();
+    assert.equal(await status.textContent(), '');
+    assert.equal(await input.inputValue(), '');
+
+    await input.fill(pairs);
+    await startReview.click();
+    await reveal.click();
+    await reviewPage.evaluate(() => { window.dispatchEvent(new Event('pagehide')); });
+    assert.equal(await body.isVisible(), false);
+    assert.equal(await prompt.textContent(), '');
+    assert.equal(await answer.textContent(), '');
+    assert.equal(await status.textContent(), '');
+    assert.equal(await input.inputValue(), '');
+    reviewPage.off('request', observe);
+    assert.deepEqual(requests, [], 'Quick review must not make network requests.');
+
+    await input.fill(pairs);
+    await startReview.click();
+    await reveal.click();
+    await reviewPage.reload();
+    await panel.waitFor();
+    assert.equal(await input.inputValue(), '');
+    assert.equal(await answer.textContent(), '');
+
+    await input.fill(pairs);
+    await startReview.click();
+    await reveal.click();
+    let finishFailedLogout;
+    const heldLogout = new Promise(resolve => { finishFailedLogout = resolve; });
+    await reviewPage.route('**/api/owner/logout', async route => {
+      await heldLogout;
+      await route.fulfill({ status: 503 });
+    }, { times: 1 });
+    const logoutRequest = reviewPage.waitForRequest(origin + '/api/owner/logout');
+    try {
+      await reviewPage.getByRole('button', { name: 'Sign out' }).click();
+      await logoutRequest;
+      assert.equal(await reviewPage.locator('#quick-review').isVisible(), false);
+      assert.equal(await prompt.textContent(), '');
+      assert.equal(await answer.textContent(), '');
+      assert.equal(await status.textContent(), '');
+      assert.equal(await input.inputValue(), '');
+    } finally {
+      finishFailedLogout();
+    }
+    await reviewPage.getByText('Unable to sign out. Try again when connected.', { exact: true }).waitFor();
+    await panel.waitFor();
+    assert.equal(await input.inputValue(), '');
+    assert.equal(await answer.textContent(), '');
+
+    await input.fill('Synthetic unsent | Unsaved answer');
+    await reviewPage.getByRole('button', { name: 'Sign out' }).click();
+    await reviewPage.getByText('Signed out.', { exact: true }).waitFor();
+    assert.equal(await reviewPage.locator('#quick-review').isVisible(), false);
+    assert.equal(await input.inputValue(), '');
+    assert.deepEqual(externalRequests, []);
+    console.log('Browser quick review: literal answers, reveal/score guards, no requests and navigation/sign-out clearing passed.');
+  } finally {
+    await reviewContext.close();
+  }
 } finally {
   await browser.close();
 }
