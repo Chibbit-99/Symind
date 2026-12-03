@@ -119,6 +119,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 ## Release packaging and distribution
 
 - [x] Resolve a stable per-user archive path outside the versioned application payload and test it with synthetic AppImage launch environments.
+- [x] Verify two separately staged Windows/Linux executable versions reopen the same disposable archive, preserve search, and recover a backup. Record runtime and app bytes separately. This does not verify installation, true AppImage mounting, or interactive dialogs.
 - [ ] Produce versioned Windows x64 installers, Linux x64 AppImages and Debian packages. Test Windows installation and upgrade, Debian and Ubuntu package installation, AppImage launch, local database preservation, and backup recovery into a fresh installed profile. Test two actual versioned AppImage filenames with the same archive, record normal mounted launch separately from extract-and-run, and verify the note and search result. Test the real Windows desktop installer in addition to Windows CI.
 - [ ] Produce a self-deployment Worker ZIP with the Worker, compiled static assets, D1 migrations, a sanitized configuration template and reproducible setup instructions. Smoke-test it after extraction using local Wrangler, without cloud provisioning.
 - [ ] Produce an unpackable Chrome extension ZIP with the manifest at the archive root. Test loading it into a fresh Chrome profile. No Chrome Web Store publishing in this workflow.
