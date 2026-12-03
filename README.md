@@ -189,3 +189,22 @@ file operations run off the UI event loop in a local Node worker thread.
 This is not a process sandbox or a packaged native integration. No listener
 or HTTP archive API is created. `node --test test/archive-host.test.ts`
 exercises the guard and real local SQLite operations with synthetic dialogs.
+
+For the native shell, pass `createNativeArchiveDialogs()` from
+`apps/desktop/src/archive-native-dialogs.mjs` as the host guard's trusted
+`dialogs` argument. The adapter uses
+[Windows PowerShell 5.1](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_powershell_exe?view=powershell-5.1)
+and Windows Forms, or the Linux system [Zenity](https://manpages.debian.org/trixie/zenity/zenity.1.en.html)
+file chooser at `/usr/bin/zenity`. On Windows, dialogs start in known Local
+AppData, not Documents or Desktop. The platform helper gets a restricted
+environment and a 15-minute selection timeout. Neither helper writes files;
+the separate local archive worker still rejects existing destinations.
+
+No additional npm dependency, browser runtime, or system package is
+downloaded or installed by these adapters. A Linux package using this
+interim adapter would need the user or package manager to provide Zenity.
+Use `node --test test/archive-native-dialogs.test.ts` for the contract and real
+synthetic SQLite operation tests. The Windows test parses the dialog script
+and loads the platform assembly without opening a window. A packaged native
+window, platform-owned modal behavior and interactive chooser smoke tests on
+Windows, Debian and Ubuntu are still pending.
