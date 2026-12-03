@@ -1,0 +1,60 @@
+:root {
+  color-scheme: light dark;
+  font: 100%/1.5 system-ui, sans-serif;
+  color: #172238;
+  background: #f4f7fc;
+  --card: #fff;
+  --stroke: #ccd7e5;
+  --muted: #485974;
+  --accent: #175ab7;
+  --accent-text: #fff;
+  --note: #e9f1ff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color: #eef3fb;
+    background: #111b2a;
+    --card: #1b2a3e;
+    --stroke: #455970;
+    --muted: #bdcbe0;
+    --accent: #a7cdff;
+    --accent-text: #112031;
+    --note: #263b57;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 54rem; margin-inline: auto; padding: clamp(1rem, 5vw, 3rem); }
+header { margin-bottom: 1.5rem; }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: clamp(1.9rem, 5vw, 2.5rem); line-height: 1.2; margin-block: .35rem .6rem; }
+h2 { font-size: 1.25rem; }
+h3 { font-size: 1rem; }
+p:not(.status) { color: var(--muted); }
+.brand { font-weight: 700; font-size: .85rem; }
+.brand span { font-weight: 500; margin-inline-start: .35rem; }
+aside, section, .status { border: 1px solid var(--stroke); border-radius: .75rem; padding: 1rem; margin-block: .9rem; }
+aside, .status { background: var(--note); }
+section { background: var(--card); }
+.action { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .8rem; align-items: center; margin-top: .85rem; }
+.action + .action { border-top: 1px solid var(--stroke); padding-top: .85rem; }
+.actions { display: flex; gap: .65rem; flex-wrap: wrap; margin-top: .8rem; }
+button {
+  font: inherit;
+  font-weight: 650;
+  min-height: 2.75rem;
+  cursor: pointer;
+  padding: .38rem .75rem;
+  background: var(--card);
+  color: inherit;
+  border: 1px solid var(--stroke);
+  border-radius: .45rem;
+}
+button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+button:focus-visible { outline: .18rem solid var(--accent); outline-offset: .18rem; }
+button[disabled], button[aria-disabled="true"] { opacity: .6; cursor: not-allowed; }
+.status { min-height: 3.55rem; }
+@media (max-width: 36rem) {
+  .action { grid-template-columns: 1fr; }
+  .action button, .actions button { justify-self: start; }
+}

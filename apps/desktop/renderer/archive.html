@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>Local archive · Symind</title>
+<link rel="stylesheet" href="archive.css">
+<script src="archive.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <p class="brand">Symind <span>Desktop</span></p>
+    <h1>Local archive</h1>
+    <p>Back up and recover the study notes saved on this computer. This screen does not upload your notes.</p>
+  </header>
+
+  <aside aria-label="Backup privacy note">
+    Backups and exports are not encrypted. Choose a private location and avoid shared or automatically synced folders.
+  </aside>
+
+  <section aria-labelledby="copy-title">
+    <h2 id="copy-title">Make a copy</h2>
+    <div class="action">
+      <div>
+        <h3>Archive backup</h3>
+        <p id="backup-detail">Save a SQLite copy in a new dated folder inside the location you choose.</p>
+      </div>
+      <button type="button" class="primary" data-command="backup" aria-describedby="backup-detail" disabled>Back up archive</button>
+    </div>
+    <div class="action">
+      <div>
+        <h3>Portable notes</h3>
+        <p id="export-detail">Save just your notes as a JSON file. For a large library, make an archive backup instead.</p>
+      </div>
+      <button type="button" data-command="export" aria-describedby="export-detail" disabled>Export notes</button>
+    </div>
+  </section>
+
+  <section aria-labelledby="recover-title">
+    <h2 id="recover-title">Recover notes</h2>
+    <p id="recover-detail">Choose a backup or export, then save the recovered notes to a separate new archive. Your current archive will not be replaced or switched.</p>
+    <div class="actions">
+      <button type="button" data-command="restore-sqlite" aria-describedby="recover-detail" disabled>Recover from SQLite backup</button>
+      <button type="button" data-command="restore-json" aria-describedby="recover-detail" disabled>Recover from JSON export</button>
+    </div>
+  </section>
+
+  <p id="archive-status" class="status" role="status" aria-live="polite" aria-atomic="true">Open this screen in the Symind desktop app to use archive controls.</p>
+</main>
+</body>
+</html>
