@@ -32,6 +32,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [ ] Read permitted iCalendar feeds beyond the single Canvas pilot. Verify local synthetic sync before using a real scheduled feed.
 - [x] Keep a bounded internal Canvas snapshot in local D1 tests. Preserve the last successful data on refresh failure, but clear it on feed replacement or disconnect.
 - [x] Confirm Canvas disconnect explicitly and explain retained Inbox/Activity. Verify Cancel sends no request and confirmed disconnect clears the working snapshot without deleting prior notices.
+- [x] Distinguish a saved or paused Canvas goal from an actual automatic check, and show retained snapshots without a false next-sync promise.
 - [x] Normalize Canvas dates and source IDs, preserve safe links, and show the bounded synced deadline snapshot in Today. Distinguish a failed or overdue check from a normal weekend gap. Disconnect clears Today while keeping prior Inbox notices.
 - [x] Add a school-day deadline-check template for Canvas. The owner can inspect, edit, arm, or pause the weekday schedule in an explicit time zone.
 - [ ] Enable Run now and source selection beyond the first Canvas feed.
@@ -73,6 +74,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [ ] Bound D1 snapshots, recent activity, and usage counters. Keep pending approvals, unread items and necessary deduplication state intact; show stale, waiting-for-device and quota states. Verify no notes, chat transcripts, or unapproved material are copied to D1.
 
 - [ ] Implement server-side OpenAI-compatible Chat Completions and Anthropic-compatible Messages adapters with custom HTTPS base URLs and model IDs. Bind keys to owner-approved public endpoints, keep them in Worker secrets, block private destinations and redirects, and redact prompts and secrets from logs.
+- [x] Verify dormant offline provider profile parsing and bounded text-only message codecs. The [transport safety gate](docs/engineering/byok-transport-gate.md) is still a prerequisite; no provider or key is enabled.
 - [ ] Verify which free-tier endpoints permit the intended student audience, region, and school-data handling. Add presets only for verified options, link current terms, pricing and quota information, and never silently fall back to paid inference. Keep the no-AI path available. No student preset is confirmed yet.
 - [ ] Test both API profiles against synthetic endpoints and exercise custom URLs, redaction, missing optional capabilities, and rate limits. Make any live connection test owner-triggered, synthetic, and free of student data.
 - [ ] Add chat with clear states for a missing key, provider quota, and a temporary failure. Keep scheduling, sync, and rule-based recommendations available in each state.
@@ -82,8 +84,11 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [ ] In the packaged desktop editor and search, verify native Japanese IME commit does not submit or move focus; test a deliberate search after composition.
 - [x] Verify literal Japanese local note search for two-character kana and three-character kanji inside sentences; benchmark the scan separately from the word index.
 - [x] Add an in-tab focus timer; verify pause, resume, completion, no timer network requests, and reset on sign-out. It does not persist sessions or send notifications.
+- [x] Let the owner run a temporary manual Quick Review session with reveal and self-scoring. No saved flashcard library, persistence, or AI.
 - [x] Show a read-only seven-day manual agenda using local deadlines and study blocks. Verify local date rollover and clearing on sign-out.
+- [x] Suggest a local study slot from preferred hours and manual blocks, including daylight-saving transitions. Do not create a block or send data.
 - [x] Suggest one next study action from already-loaded manual deadlines and study blocks. Verify overlap handling, no network requests, and clearing on sign-out.
+- [x] Summarize already-loaded manual deadlines by subject. Verify existing filtering, rollover, unavailable storage and sign-out clearing; connected Subjects remain open.
 - [ ] Implement hint-first tutoring and short practice sets. Save generated material and build review from saved flashcards.
 - [x] Add public web app installation metadata and icons. Verify the extracted Worker ZIP and Chrome-reported eligibility; this is not a native installation test.
 - [x] Provide a public, no-cache offline home fallback after the first successful visit. Verify the owner API stays network-only and local drafts return on reconnect.
@@ -122,6 +127,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [ ] Measure current quotas in the target accounts. Start with a 15-minute schedule check, four timed syncs per source per day, one optional background AI briefing per day, and one active browser job.
 - [ ] Keep the static shell and drafts usable through backend limits. Back off on connector errors, show stale data, and defer eligible browser jobs. Show hosting, third-party connector, and BYOK costs separately.
 - [ ] Let the owner pause monitoring, clear memory, remove imported data, revoke paired devices, and disconnect sources. Verify the effect on queued work and explain any retained activity.
+- [x] Lock this tab and clear private views immediately at a sign-out attempt; verify failed/stale responses cannot reopen the view. Confirm server revocation separately.
 - [ ] Document personal deployment, update, rollback, and recovery steps. Include optional setup guides for connector credentials, Web Push, Browser Run, the desktop companion, and the extension.
 - [ ] Verify the storage split using synthetic data: with the computer off, a cloud calendar goal still publishes once and local-only content is unavailable. Reconnect, confirm the same records transfer no more than once, and check that the D1 working set stays inside its configured bounds.
 - [ ] Run a week-long pilot with synthetic or personal test data. Confirm scheduled work while devices are off, connector and model caps, duplicate suppression, and acceptable cloud quota usage before widening access.
