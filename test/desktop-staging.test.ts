@@ -21,7 +21,7 @@ test('CI staging includes only the archive app allowlist and reports split byte 
   const payload = join(runtime, 'resources', 'app');
   assert.deepEqual((await readdir(payload)).sort(), ['dev', 'package.json', 'renderer', 'src']);
   assert.deepEqual((await readdir(join(payload, 'dev'))).sort(), [
-    'archive-preload.cjs', 'archive-staged-entry.mjs', 'archive-window-policy.mjs', 'archive-window.mjs',
+    'appimage-acceptance-policy.mjs', 'archive-preload.cjs', 'archive-staged-entry.mjs', 'archive-window-policy.mjs', 'archive-window.mjs',
   ]);
   assert.deepEqual((await readdir(join(payload, 'renderer'))).sort(), ['archive.css', 'archive.html', 'archive.js', 'notes.js']);
   assert.deepEqual((await readdir(join(payload, 'src'))).sort(), [

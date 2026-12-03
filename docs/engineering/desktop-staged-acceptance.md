@@ -59,5 +59,34 @@ uninstall leaves the original and restored synthetic databases unchanged.
 These fixtures are not the production package format, runtime or dependency
 decision. Still open: production Windows signing and desktop acceptance,
 production Debian/Ubuntu dependencies and actual Debian desktop launches,
-FUSE-mounted AppImage and separately labeled extract-and-run, real interactive
-OS dialogs, and durable local notes.
+a production FUSE-mounted AppImage, real interactive OS dialogs, and durable
+local notes.
+
+
+## Disposable AppImage acceptance in CI
+
+The same staged archive fixtures are wrapped into two distinct x86-64 Type 2
+AppImage filenames. The Linux job verifies the upstream AppImageTool 1.9.1 and
+static Type 2 runtime 20251108 SHA-256 hashes. It passes the local runtime
+explicitly with `--runtime-file`; the builder receives no CI token, upload,
+release, signing, or update metadata. Output stays in the runner's temporary
+storage. These are runner-owned CI payloads, not portable production packages.
+
+The AppImages are always invoked with the runtime's actual
+`--appimage-extract-and-run` switch. The test verifies the real filename, the
+extracted execution context, the same disposable SQLite data across both
+filenames, search, and independent backup recovery. Portable home/config
+directories for each filename must not capture the archive. Before separately
+trying normal execution, a small AppImage probes a usable `/dev/fuse` and a
+read-only FUSE mount as the runner user. Absence/restriction is logged as
+**mounted launch unavailable**, not a pass. When the probe works, both
+AppImage versions must really have their AppDir mounted read-only with FUSE,
+and they repeat the archive cycle in another disposable profile. Unexpected
+probe or app failures are test failures.
+
+Chromium's developer sandbox path from the exact pinned Electron build is used
+only for this CI test: the executable must belong to the runner, no in-image
+helper can override it, and the already verified out-of-mount helper must be
+root-owned mode 4755. Neither Chromium sandbox flags nor any FUSE or AppArmor
+settings are weakened. No package is installed, uploaded, or published.
+Production sandbox provisioning and desktop acceptance remain separate.

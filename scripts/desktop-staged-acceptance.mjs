@@ -7,8 +7,12 @@ import { fileURLToPath } from 'node:url';
 import { acceptanceExecutable, stageDesktopAcceptance } from './stage-desktop-acceptance.mjs';
 
 export function launchAcceptance(runtime, cwd, env) {
+  return launchAcceptanceExecutable(acceptanceExecutable(runtime), [], cwd, env);
+}
+
+export function launchAcceptanceExecutable(executable, args, cwd, env) {
   return new Promise((done, fail) => {
-    const child = spawn(acceptanceExecutable(runtime), [], {
+    const child = spawn(executable, args, {
       cwd, shell: false, stdio: ['ignore', 'inherit', 'inherit'], env,
     });
     let timedOut = false;
