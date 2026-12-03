@@ -377,17 +377,26 @@ try {
       return data;
     };
   });
+  // Keep both handlers registered while their concurrent requests are held.
+  // Expiring them on match can disable page interception after the first
+  // completes, forwarding the second before its release gate.
+  let capturedOldGoal = false;
+  let capturedSignOut = false;
   await page.route(origin + goalApi, async route => {
+    if (capturedOldGoal || route.request().method() !== 'GET') return route.fallback();
+    capturedOldGoal = true;
     await oldGoalHeld;
     await route.fulfill({ status: 200, headers: { 'x-symind-old-goal-fixture': '1' }, json: {
       sourceReady: true, dispatchEnabled: false,
       goal: { localTime: '04:57', timeZone: 'Asia/Tokyo', status: 'active', nextRunAt: null },
     } });
-  }, { times: 1 });
+  });
   await page.route(origin + '/api/owner/logout', async route => {
+    if (capturedSignOut || route.request().method() !== 'POST') return route.fallback();
+    capturedSignOut = true;
     await signOutHeld;
     await route.continue();
-  }, { times: 1 });
+  });
   try {
     const oldGoalRequest = page.waitForRequest(req => req.url() === origin + goalApi && req.method() === 'GET');
     await page.evaluate(() => { document.dispatchEvent(new Event('symind-canvas-settings')); });
@@ -408,6 +417,9 @@ try {
   } finally {
     releaseOldGoal();
     releaseSignOut();
+    // The main page has no other page routes. Let both handlers settle before
+    // removing them; the existing context-level guard remains in place.
+    await page.unrouteAll({ behavior: 'wait' });
   }
   await page.getByText('Signed out.').waitFor();
   await assertOwnerPresentationCleared(page);
