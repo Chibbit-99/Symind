@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
-import { access, cp, lstat, mkdir, open, realpath, stat, writeFile } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { access, cp, lstat, mkdir, open, realpath, writeFile } from 'node:fs/promises';
+import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchAcceptanceExecutable, withAcceptanceProfile } from './desktop-staged-acceptance.mjs';
 import { assertStagedAcceptance } from './desktop-test-package.mjs';
@@ -28,12 +28,29 @@ export async function assertType2Image(path) {
   } finally { await file.close(); }
 }
 
-async function verifyPinnedFile(path, expected) {
-  if (!(await lstat(path)).isFile()) throw new Error('Expected a regular pinned build input.');
+async function digest(path) {
   const hash = createHash('sha256');
   for await (const chunk of createReadStream(path)) hash.update(chunk);
-  assert.equal(hash.digest('hex'), expected, 'AppImage upstream binary checksum mismatch.');
+  return hash.digest('hex');
 }
+
+async function verifyPinnedFile(path, expected) {
+  if (!(await lstat(path)).isFile()) throw new Error('Expected a regular pinned build input.');
+  assert.equal(await digest(path), expected, 'AppImage upstream binary checksum mismatch.');
+}
+
+async function packageFingerprint(path) {
+  const before = await lstat(path);
+  assert(before.isFile() && before.size > 0 && await realpath(path) === path,
+    'Expected a canonical, nonempty desktop test package.');
+  const sha256 = await digest(path);
+  const after = await lstat(path);
+  assert(after.isFile() && after.size === before.size && after.mtimeMs === before.mtimeMs &&
+    after.dev === before.dev && after.ino === before.ino,
+  'Desktop test package changed during checksum calculation.');
+  return { bytes: before.size, sha256 };
+}
+
 
 async function createAppDir(dir, body) {
   await mkdir(dir, { mode: 0o755 });
@@ -139,12 +156,13 @@ async function main() {
       // may capture the synthetic archive when these images are swapped.
       await mkdir(`${output}.home`);
       await mkdir(`${output}.config`);
-      images.push(output);
-      console.log(`Built synthetic AppImage ${version}: ${(await stat(output)).size} bytes (not published).`);
+      const fingerprint = await packageFingerprint(output);
+      images.push({ path: output, version, fingerprint });
+      console.log(`Built synthetic AppImage ${version}: ${fingerprint.bytes} bytes (not published).`);
     }
     const mounted = await fuseAvailable({ tool, runtime, cwd, env });
     const exercise = async mode => withAcceptanceProfile(async (profile, profileEnv) => {
-      for (const image of images) {
+      for (const { path: image } of images) {
         await launchAcceptanceExecutable(image, mode === 'extract-and-run' ? ['--appimage-extract-and-run'] : [], profile, {
           ...env,
           DISPLAY: profileEnv.DISPLAY ?? '',
@@ -162,6 +180,17 @@ async function main() {
     });
     await exercise('extract-and-run');
     if (mounted) await exercise('mounted');
+
+    for (const { path, fingerprint } of images) {
+      assert.deepEqual(await packageFingerprint(path), fingerprint, 'AppImage bytes changed during acceptance.');
+    }
+    for (const { path, version, fingerprint } of images) {
+      console.log('Synthetic desktop package receipt: %s', JSON.stringify({
+        testOnly: true, kind: 'appimage', platform: 'linux', arch: 'x64', version,
+        artifact: basename(path), ...fingerprint,
+        acceptance: { extractAndRun: 'passed', mounted: mounted ? 'passed' : 'not-run' },
+      }));
+    }
   });
 }
 
