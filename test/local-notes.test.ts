@@ -16,6 +16,11 @@ test('notes requests allow only bounded, operation-specific fields', () => {
     { operation: 'read', id: 'not-an-id' },
     { operation: 'create', title: ' ', body: 'valid' }, { operation: 'create', title: 'two\nlines', body: '' },
     { operation: 'create', title: 'A', body: '星'.repeat(22_000) },
+    ...[0, -1, 1.1, '1', Number.MAX_SAFE_INTEGER, undefined].map(revision => ({
+      operation: 'update', id: '00000000-0000-0000-0000-000000000000', title: 'A', body: '', revision,
+    })),
+    { operation: 'update', id: 'invalid', title: 'A', body: '', revision: 1 },
+    { operation: 'update', id: '00000000-0000-0000-0000-000000000000', title: 'A', body: '', revision: 1, path: '/a' },
     { operation: 'create', title: 'A', body: '\0bytes' }, { operation: 'create', title: 'A', body: '', noteId: 'injected' },
   ]) assert.equal(parseNotesRequest(input), null);
   assert.deepEqual(parseNotesRequest({ operation: 'create', title: '  Notes  ', body: '留めて\n📘' }), {
@@ -34,7 +39,7 @@ test('trusted preview storage creates, reopens, lists and searches a real synthe
 
   const added = await runNotesInWorker(path, { operation: 'create', title: '<b>Physics</b>', body: 'Synthetic momentum. 光の速度。' });
   assert.equal(added.status, 'complete');
-  assert.deepEqual(Object.keys(added.note).sort(), ['body', 'id', 'title', 'updatedAt']);
+  assert.deepEqual(Object.keys(added.note).sort(), ['body', 'id', 'revision', 'title', 'updatedAt']);
 
   const latest = await runNotesInWorker(path, { operation: 'list' });
   assert.equal(latest.status, 'complete');
@@ -87,4 +92,37 @@ test('trusted host blocks foreign, disabled and revoked notes access before retu
   live = trusted;
   host.dispose();
   assert.deepEqual(await host.dispatchNotes(trusted, { operation: 'list' }), { status: 'denied' });
+});
+
+test('revision-checked trial note editing preserves newer content and reindexes only committed writes', async t => {
+  const fixture = await mkdtemp(join(tmpdir(), 'symind-trial-edits-'));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const path = join(fixture, 'synthetic.sqlite');
+  const created = await runNotesInWorker(path, { operation: 'create', title: 'Experiment', body: 'Initial hypothesis' });
+  assert.equal(created.status, 'complete');
+  const id = created.note.id;
+  const [a, b] = await Promise.all([
+    runNotesInWorker(path, { operation: 'read', id }),
+    runNotesInWorker(path, { operation: 'read', id }),
+  ]);
+  assert.equal(a.note.revision, 1);
+  assert.equal(b.note.revision, a.note.revision);
+  const first = await runNotesInWorker(path, {
+    operation: 'update', id, revision: a.note.revision, title: 'Field experiment', body: 'Verified temperature',
+  });
+  assert.equal(first.status, 'complete');
+  assert.equal(first.note.revision, 2);
+  assert.deepEqual(await runNotesInWorker(path, {
+    operation: 'update', id, revision: b.note.revision, title: 'Stale draft', body: 'Superseded result',
+  }), { status: 'conflict' });
+  const stored = await runNotesInWorker(path, { operation: 'read', id });
+  assert.deepEqual(stored.note, first.note);
+  const keyword = await runNotesInWorker(path, { operation: 'search', query: 'temperature' });
+  assert.deepEqual(keyword.notes.map(note => note.id), [id]);
+  const stale = await runNotesInWorker(path, { operation: 'search', query: 'Superseded' });
+  assert.deepEqual(stale.notes, []);
+  const conflict = await runNotesInWorker(path, {
+    operation: 'update', id: '00000000-0000-0000-0000-000000000000', revision: 1, title: 'Not found', body: '',
+  });
+  assert.deepEqual(conflict, { status: 'conflict' });
 });
