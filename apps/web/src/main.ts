@@ -4,6 +4,7 @@ import { wireInbox } from './inbox.ts';
 import { wireGoals } from './goals.ts';
 import { wireCanvasConnection } from './canvas.ts';
 import { wireFocusTimer } from './focus-timer.ts';
+import { wireQuickReview } from './quick-review.ts';
 import { wirePlanner } from './planner.ts';
 import { wireCalendarPreview } from './calendar.ts';
 import { isHealth } from '../../../packages/shared/src/contracts.ts';
@@ -27,6 +28,7 @@ void showServiceState();
 const showCalendar = wireCalendarPreview();
 const showPlanner = wirePlanner();
 const showFocusTimer = wireFocusTimer();
+const showQuickReview = wireQuickReview();
 const showCanvas = wireCanvasConnection();
 const showGoals = wireGoals();
 const showInbox = wireInbox();
@@ -48,6 +50,7 @@ async function ownerAccess() {
     showCalendar(signedIn);
     showPlanner(signedIn);
     showFocusTimer(signedIn);
+    showQuickReview(signedIn);
     showCanvas(signedIn);
     showGoals(signedIn);
     showInbox(signedIn);
@@ -72,6 +75,7 @@ async function ownerAccess() {
   logout.addEventListener('click', async () => {
     logout.disabled = true;
     showFocusTimer(false);
+    showQuickReview(false);
     try {
       const response = await fetch('/api/owner/logout', { method: 'POST' });
       if (!response.ok) throw new Error('Sign-out failed');
