@@ -1,0 +1,131 @@
+// Entry point for the pinned external runtime, not part of the default web build.
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync } from 'node:fs';
+import { readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
+import { app, BrowserWindow } from 'electron';
+import { archivePreload, openArchiveWindow } from '../apps/desktop/dev/archive-window.mjs';
+import { ARCHIVE_PANEL_URL } from '../apps/desktop/src/archive-host.mjs';
+import { openStudyStore } from '../apps/desktop/src/study-store.mjs';
+
+app.on('window-all-closed', () => {});
+
+let phase = 'initializing disposable profile';
+function progress(stage) {
+  phase = stage;
+  console.log(`Desktop archive smoke: ${stage}.`);
+}
+const watchdog = setTimeout(() => {
+  console.error(`Desktop archive smoke timed out while ${phase}.`);
+  app.exit(1);
+}, 25_000);
+
+async function runSmoke() {
+  const folder = mkdtempSync(join(tmpdir(), 'symind-archive-electron-'));
+  let preview;
+  let foreign;
+  let code = 0;
+
+  try {
+    const profile = join(folder, 'chromium-profile');
+    mkdirSync(profile);
+    app.setPath('userData', profile);
+    const archivePath = join(folder, 'synthetic.sqlite');
+    const original = openStudyStore(archivePath);
+    let note = null;
+    try { note = original.create({ title: 'Synthetic astronomy note', body: 'Local archive fixture.' }); }
+    finally { original.close(); }
+
+    let dialogs = 0;
+    preview = await openArchiveWindow({
+      archivePath, progress,
+      dialogs: {
+        async selectFolder() { dialogs++; return folder; },
+        async openFile() { throw new Error('Unexpected dialog.'); },
+        async saveFile() { throw new Error('Unexpected dialog.'); },
+      },
+    });
+    const { window } = preview;
+    const contents = window.webContents;
+    progress('checking preload isolation and command shape');
+    assert.equal(window.isVisible(), true);
+    const exposed = await contents.executeJavaScript(`({
+      archive: Object.keys(globalThis.symindArchive ?? {}),
+      node: [typeof globalThis.require, typeof globalThis.process],
+      ready: document.getElementById('archive-status').textContent,
+    })`);
+    assert.deepEqual(exposed.archive, ['run']);
+    assert.deepEqual(exposed.node, ['undefined', 'undefined']);
+    assert.match(exposed.ready, /^Ready/);
+    assert.deepEqual(await contents.executeJavaScript("window.symindArchive.run({command: 'backup', path: '/not/allowed'})"), { status: 'unsupported' });
+    assert.equal(dialogs, 0);
+
+    // Even a second native window given the same app URL and preload cannot
+    // invoke the archive operation, because its native WebContents is different.
+    progress('checking a second native window has no archive access');
+    foreign = new BrowserWindow({
+      show: false,
+      webPreferences: {
+        session: contents.session, preload: archivePreload, sandbox: true, contextIsolation: true, nodeIntegration: false,
+      },
+    });
+    await foreign.loadURL(ARCHIVE_PANEL_URL);
+    assert.deepEqual(await foreign.webContents.executeJavaScript("window.symindArchive.run('backup')"), { status: 'denied' });
+    assert.equal(dialogs, 0);
+
+    progress('checking blocked navigation, network and permissions');
+    assert.equal(await contents.executeJavaScript("window.open('https://example.invalid/') === null"), true);
+    assert.equal(await contents.executeJavaScript("fetch('https://example.invalid/').then(() => false, () => true)"), true);
+    assert.equal(await contents.executeJavaScript("navigator.permissions.query({name: 'geolocation'}).then(result => result.state)"), 'denied');
+    progress('backing up a synthetic SQLite archive');
+    await contents.executeJavaScript("document.querySelector('[data-command=backup]').click()");
+    for (let step = 0; step < 60; step++) {
+      const status = await contents.executeJavaScript("document.getElementById('archive-status').textContent");
+      if (status === 'Archive backup saved.') break;
+      await wait(100);
+    }
+    assert.equal(await contents.executeJavaScript("document.getElementById('archive-status').textContent"), 'Archive backup saved.');
+    assert.equal(dialogs, 1);
+    const copyName = (await readdir(folder)).find(name => name.startsWith('Symind-backup-'));
+    assert(copyName);
+    const copy = openStudyStore(join(folder, copyName, 'symind-study.sqlite'), { readOnly: true });
+    try { assert.deepEqual(copy.read(note.id), note); }
+    finally { copy.close(); }
+
+    progress('checking document revocation');
+    await contents.executeJavaScript("location.hash = '#changed'; undefined");
+    assert.deepEqual(await contents.executeJavaScript("window.symindArchive.run('backup')"), { status: 'denied' });
+    assert.equal(dialogs, 1);
+    console.log('Electron development archive smoke: native window, local SQLite backup, no external navigation, and rejected foreign/stale IPC.');
+  } catch (error) {
+    const kind = error?.code === 'ERR_ASSERTION' ? 'assertion did not pass' : 'runtime error';
+    console.error(`Desktop archive smoke failed while ${phase}: ${kind}.`);
+    code = 1;
+  } finally {
+    if (foreign && !foreign.isDestroyed()) foreign.destroy();
+    progress('revoking the archive bridge and draining storage');
+    await preview?.close();
+    // Chromium may retain Windows profile locks until its process exits.
+    // CI owns a private temporary root and removes it after Electron exits.
+    if (process.env.SYMIND_SMOKE_CLEANUP_BY_LAUNCHER !== '1') {
+      progress('removing the disposable fixture');
+      const removed = await Promise.race([
+        rm(folder, { recursive: true, force: true, maxRetries: 1, retryDelay: 100 }).then(() => true, () => false),
+        wait(1_000, false),
+      ]);
+      if (!removed) console.warn('The runtime still holds its disposable development profile open.');
+    }
+    progress('exiting the native smoke process');
+    clearTimeout(watchdog);
+    app.exit(code);
+  }
+}
+
+// Returning from ESM evaluation lets Electron emit ready inside runSmoke.
+void runSmoke().catch(() => {
+  console.error(`Desktop archive smoke failed while ${phase}: startup or cleanup did not finish.`);
+  clearTimeout(watchdog);
+  app.exit(1);
+});
