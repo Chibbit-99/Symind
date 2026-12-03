@@ -383,10 +383,17 @@ export function wirePlanner() {
   const draftCapacity = document.getElementById('draft-capacity');
   const blockCapacity = document.getElementById('study-block-capacity');
   const content = document.getElementById('draft-groups');
+  const cleanupTrigger = document.querySelector<HTMLButtonElement>('#draft-cleanup-review');
+  const cleanup = document.getElementById('draft-cleanup');
+  const cleanupScope = document.getElementById('draft-cleanup-scope');
+  const cleanupItems = document.getElementById('draft-cleanup-items');
+  const cleanupCancel = document.querySelector<HTMLButtonElement>('#draft-cleanup-cancel');
+  const cleanupConfirm = document.querySelector<HTMLButtonElement>('#draft-cleanup-confirm');
   if (!panel || !form || !fieldset || !due || !titleInput || !subjectInput ||
     !editForm || !editFields || !editTitle || !editSubject ||
     !editDue || !cancelEdit || !snoozeForm || !snoozeFields || !snoozeTitle || !snoozeDate || !cancelSnooze ||
-    !filter || !status || !retry || !draftCapacity || !blockCapacity || !content) {
+    !filter || !status || !retry || !draftCapacity || !blockCapacity || !content ||
+    !cleanupTrigger || !cleanup || !cleanupScope || !cleanupItems || !cleanupCancel || !cleanupConfirm) {
     return { show: (_visible: boolean) => {}, prepareCalendarDeadline: (): 'unavailable' => 'unavailable' };
   }
 
@@ -451,6 +458,22 @@ export function wirePlanner() {
   let store: PlannerStore | null = null;
   let editing: DraftTask | null = null;
   let snoozing: string | null = null;
+  let cleanupReview: { subject: string; tasks: DraftTask[] } | null = null;
+  const updateCleanupControls = () => {
+    const subject = filter.value;
+    cleanupTrigger.disabled = panel.hidden || !store || !agendaTasksReady || busy || editing !== null ||
+      snoozing !== null || cleanupReview !== null || !tasks.some(task => task.completed && (!subject || task.subject === subject));
+    cleanup.hidden = cleanupReview === null;
+    content.inert = cleanupReview !== null;
+  };
+  const clearCleanup = () => {
+    const wasOpen = cleanupReview !== null;
+    cleanupReview = null;
+    cleanupScope.textContent = '';
+    cleanupItems.replaceChildren();
+    if (wasOpen && !panel.hidden && store && !busy) fieldset.disabled = false;
+    updateCleanupControls();
+  };
   const clearSnooze = () => {
     snoozing = null;
     snoozeForm.hidden = true;
@@ -458,6 +481,7 @@ export function wirePlanner() {
     snoozeForm.reset();
     snoozeDate.removeAttribute('min');
     snoozeTitle.textContent = '';
+    updateCleanupControls();
   };
   const focusSnoozeButton = (id: string) => {
     const button = [...content.querySelectorAll<HTMLButtonElement>('button[data-snooze-draft]')]
@@ -465,7 +489,7 @@ export function wirePlanner() {
     (button ?? filter).focus();
   };
   const openSnooze = (task: DraftTask) => {
-    if (busy || !store || panel.hidden || task.completed) return;
+    if (busy || !store || panel.hidden || cleanupReview || task.completed) return;
     if (editing) {
       status.textContent = 'Save or cancel the open edit before choosing a snooze date.';
       editTitle.focus();
@@ -484,6 +508,7 @@ export function wirePlanner() {
     snoozeForm.hidden = false;
     snoozeFields.disabled = false;
     status.textContent = '';
+    updateCleanupControls();
     snoozeDate.focus();
   };
   const clearEdit = () => {
@@ -491,6 +516,7 @@ export function wirePlanner() {
     editForm.hidden = true;
     editFields.disabled = true;
     editForm.reset();
+    updateCleanupControls();
   };
   const focusEditButton = (id: string) => {
     const button = [...content.querySelectorAll<HTMLButtonElement>('button[data-edit-draft]')]
@@ -498,7 +524,7 @@ export function wirePlanner() {
     (button ?? filter).focus();
   };
   const openEdit = (task: DraftTask) => {
-    if (busy || !store || panel.hidden) return;
+    if (busy || !store || panel.hidden || cleanupReview) return;
     if (snoozing !== null) {
       status.textContent = 'Save or cancel the open snooze date before editing a deadline.';
       snoozeDate.focus();
@@ -516,6 +542,7 @@ export function wirePlanner() {
     editForm.hidden = false;
     editFields.disabled = false;
     status.textContent = '';
+    updateCleanupControls();
     editTitle.focus();
   };
 
@@ -600,12 +627,63 @@ export function wirePlanner() {
       nodes.append(empty);
     }
     content.replaceChildren(nodes);
+    updateCleanupControls();
   };
 
-  const apply = async (change: DraftChange, focusLabel = '', customSnooze = false) => {
-    if (busy || !store || panel.hidden) return;
+  cleanupTrigger.addEventListener('click', () => {
+    if (cleanupTrigger.disabled || panel.hidden || !store || busy || editing || snoozing !== null || cleanupReview) return;
+    const subject = filter.value;
+    const completed = tasksForView(tasks, localDay(new Date()), subject).completed;
+    if (completed.length === 0 || completed.length > MAX_DRAFTS) return;
+    cleanupReview = { subject, tasks: completed.map(task => ({ ...task })) };
+    cleanupScope.textContent = `${completed.length} completed manual deadline(s). ` +
+      (subject ? `Subject: ${subject}.` : 'All subjects, including deadlines without a subject.');
+    cleanupItems.replaceChildren(...completed.map(task => {
+      const row = document.createElement('li');
+      row.textContent = `${task.title} · Due ${task.dueDate} · ${task.subject || 'No subject'}`;
+      return row;
+    }));
+    status.textContent = '';
+    fieldset.disabled = true;
+    updateCleanupControls();
+    cleanupCancel.focus();
+  });
+  cleanupCancel.addEventListener('click', () => {
+    if (!cleanupReview || busy || panel.hidden) return;
+    clearCleanup();
+    status.textContent = 'Removal canceled. Nothing was removed.';
+    cleanupTrigger.focus();
+  });
+  cleanupConfirm.addEventListener('click', async () => {
+    const review = cleanupReview;
+    if (!review || panel.hidden || !store || busy || editing || snoozing !== null || review.subject !== filter.value) return;
     const attempt = session;
     busy = true;
+    clearCleanup();
+    filter.focus();
+    status.textContent = 'Removing the reviewed deadlines from this browser…';
+    try {
+      const result = await store.removeCompleted(review.tasks);
+      if (attempt !== session) return;
+      tasks = result;
+      draw(true);
+      status.textContent = `Removed ${review.tasks.length} completed deadline(s) from this browser.`;
+    } catch (error) {
+      if (attempt === session) status.textContent = error instanceof Error ? error.message : 'Could not remove the reviewed deadlines.';
+    } finally {
+      if (attempt === session) {
+        busy = false;
+        fieldset.disabled = false;
+        updateCleanupControls();
+      }
+    }
+  });
+
+  const apply = async (change: DraftChange, focusLabel = '', customSnooze = false) => {
+    if (busy || !store || panel.hidden || cleanupReview) return;
+    const attempt = session;
+    busy = true;
+    updateCleanupControls();
     fieldset.disabled = true;
     editFields.disabled = true;
     snoozeFields.disabled = true;
@@ -640,6 +718,7 @@ export function wirePlanner() {
         fieldset.disabled = false;
         editFields.disabled = editForm.hidden;
         snoozeFields.disabled = snoozeForm.hidden;
+        updateCleanupControls();
       }
     }
   };
@@ -687,7 +766,13 @@ export function wirePlanner() {
     if (drawnDay !== localDay(now)) draw();
     else drawNextAction(now);
   });
-  filter.addEventListener('change', () => draw());
+  filter.addEventListener('change', () => {
+    if (cleanupReview) {
+      clearCleanup();
+      status.textContent = 'Subject filter changed. Nothing was removed.';
+    }
+    draw();
+  });
   form.addEventListener('submit', event => {
     event.preventDefault();
     const fields = new FormData(form);
@@ -788,6 +873,7 @@ export function wirePlanner() {
       store?.close();
       store = null;
       tasks = [];
+      clearCleanup();
       clearEdit();
       clearSnooze();
       defaultDraftDay = '';

@@ -155,6 +155,27 @@ function apply(drafts: DraftTask[], change: DraftChange): DraftTask[] {
   return drafts.map(draft => draft.id === task.id ? next : draft);
 }
 
+type DraftMutation = DraftChange | { kind: 'remove-completed'; reviewed: readonly DraftTask[] };
+
+const changedCompleted = 'The reviewed completed deadlines changed. Nothing was removed. Reload and review again.';
+
+function removeReviewedCompleted(drafts: DraftTask[], reviewed: readonly DraftTask[]): DraftTask[] {
+  if (drafts.length > MAX_DRAFTS) throw new Error(changedCompleted);
+  const byId = new Map(drafts.map(draft => [draft.id, draft]));
+  if (byId.size !== drafts.length) throw new Error(changedCompleted);
+  const remove = new Set<string>();
+  for (const expected of reviewed) {
+    const actual = byId.get(expected.id);
+    if (!/^[a-zA-Z0-9-]{1,64}$/.test(expected.id) || remove.has(expected.id) || expected.completed !== true ||
+        !actual || actual.completed !== true || actual.snoozedUntil !== expected.snoozedUntil ||
+        !sameDraftDetails(actual, expected)) {
+      throw new Error(changedCompleted);
+    }
+    remove.add(expected.id);
+  }
+  return drafts.filter(draft => !remove.has(draft.id));
+}
+
 export function openDraftStore(factory: IDBFactory): Promise<{
   read: () => Promise<DraftTask[]>;
   readStudyBlocks: () => Promise<StudyBlock[]>;
@@ -162,6 +183,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
   readStudyHours: () => Promise<StudyHours | null>;
   writeStudyHours: (value: StudyHours | null) => Promise<void>;
   update: (change: DraftChange) => Promise<DraftTask[]>;
+  removeCompleted: (reviewed: readonly DraftTask[]) => Promise<DraftTask[]>;
   close: () => void;
 }> {
   return new Promise((resolve, reject) => {
@@ -174,7 +196,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
       const db = open.result;
       if (blocked) { db.close(); return; }
       db.onversionchange = () => db.close();
-      function access(change?: DraftChange): Promise<DraftTask[]> {
+      function access(change?: DraftMutation): Promise<DraftTask[]> {
         return new Promise((finish, fail) => {
           const tx = db.transaction('planner', change ? 'readwrite' : 'readonly');
           const table = tx.objectStore('planner');
@@ -185,7 +207,8 @@ export function openDraftStore(factory: IDBFactory): Promise<{
           request.onsuccess = () => {
             const current: DraftTask[] = request.result ?? [];
             try {
-              output = change ? apply(current, change) : current;
+              output = change?.kind === 'remove-completed' ? removeReviewedCompleted(current, change.reviewed) :
+                change ? apply(current, change) : current;
               if (change && output !== current) table.put(output, 'drafts');
             } catch (error) {
               fail(error);
@@ -235,6 +258,10 @@ export function openDraftStore(factory: IDBFactory): Promise<{
       }
       resolve({
         read: () => access(), update: change => access(change),
+        removeCompleted: async reviewed => {
+          if (reviewed.length === 0 || reviewed.length > MAX_DRAFTS) throw new Error(changedCompleted);
+          return access({ kind: 'remove-completed', reviewed: reviewed.map(draft => ({ ...draft })) });
+        },
         readStudyBlocks: () => accessStudyBlocks(), updateStudyBlocks: change => accessStudyBlocks(change),
         readStudyHours, writeStudyHours, close: () => db.close(),
       });

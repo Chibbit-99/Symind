@@ -265,3 +265,48 @@ test('invalid, stale or deleted study-block edits never replace or recreate reco
     assert.deepEqual(await a.readStudyBlocks(), []);
   } finally { a.close(); b.close(); }
 });
+
+test('reviewed completed cleanup compares the whole batch before deleting only the listed drafts', async () => {
+  const factory = new IDBFactory();
+  const first = await openDraftStore(factory);
+  const second = await openDraftStore(factory);
+  try {
+    for (const id of ['review-a', 'review-b', 'active', 'snoozed', 'other-subject', 'completed-later']) {
+      await first.update(make(id, '2027-03-10', id === 'other-subject' ? 'Other' : 'Maths'));
+    }
+    for (const id of ['review-a', 'review-b', 'other-subject']) await first.update({ kind: 'complete', id });
+    await first.update({ kind: 'snooze', id: 'snoozed', today: '2027-03-10', until: '2027-03-12' });
+    await first.writeStudyHours({ start: '14:00', end: '16:00' });
+    const blocks = await first.updateStudyBlocks({ kind: 'add',
+      block: { id: 'separate-block', title: 'Separate block', day: '2027-03-11', start: '14:00', end: '15:00' } });
+    const targets = await first.read();
+    const reviewed = targets.filter(task => task.id.startsWith('review-'));
+    const active = targets.filter(task => task.id === 'active');
+    await assert.rejects(first.removeCompleted([]), /Nothing was removed/);
+    await assert.rejects(first.removeCompleted([...reviewed, ...active]), /Nothing was removed/);
+    await assert.rejects(first.removeCompleted([...reviewed, ...reviewed]), /Nothing was removed/);
+    for (const field of ['title', 'subject', 'dueDate', 'snoozedUntil'] as const) {
+      const stale = reviewed.map(task => task.id === 'review-b' ? { ...task, [field]: 'different' } : task);
+      await assert.rejects(first.removeCompleted(stale), /Nothing was removed/);
+      assert.deepEqual(await first.read(), targets);
+    }
+    await second.update({ kind: 'reopen', id: 'review-b' });
+    const afterReopen = await second.read();
+    await assert.rejects(first.removeCompleted(reviewed), /Nothing was removed/);
+    assert.deepEqual(await first.read(), afterReopen);
+    await second.update({ kind: 'remove', id: 'review-b' });
+    await second.update({ kind: 'complete', id: 'completed-later' });
+    const latest = await second.read();
+    await assert.rejects(first.removeCompleted(reviewed), /Nothing was removed/);
+    assert.deepEqual(await first.read(), latest);
+
+    const removeJustA = reviewed.filter(task => task.id === 'review-a');
+    assert.deepEqual(await first.removeCompleted(removeJustA), latest.filter(task => task.id !== 'review-a'));
+    assert.deepEqual(await second.read(), latest.filter(task => task.id !== 'review-a'));
+    assert.deepEqual(await second.readStudyBlocks(), blocks);
+    assert.deepEqual(await second.readStudyHours(), { start: '14:00', end: '16:00' });
+  } finally {
+    first.close();
+    second.close();
+  }
+});
