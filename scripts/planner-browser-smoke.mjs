@@ -969,6 +969,13 @@ try {
     await form.getByLabel('Due date', { exact: true }).fill('2027-03-10');
     await form.getByRole('button', { name: 'Add draft' }).click();
     await originalEdit.waitFor();
+    const subjects = editPage.locator('#subjects-summary');
+    const originalSubject = subjects.getByRole('listitem').filter({
+      has: editPage.getByRole('heading', { name: 'Subject: Synthetic original subject', exact: true }),
+    });
+    await originalSubject.getByText('Due today or overdue: 1 · Upcoming: 0 · Snoozed: 0 · Completed: 0',
+      { exact: true }).waitFor();
+    assert.equal(await originalSubject.locator('time').getAttribute('datetime'), '2027-03-10');
     await editPage.getByRole('button', { name: 'Mark done: ' + oldTitle, exact: true }).click();
     await editPage.getByRole('button', { name: 'Reopen: ' + oldTitle, exact: true }).waitFor();
     await form.getByLabel('Title', { exact: true }).fill('Unsaved Add field');
@@ -1001,7 +1008,14 @@ try {
     const updatedLine = newTitle + ' · Due 2027-03-12 · Synthetic corrected subject';
     await draftGroups.getByText(updatedLine, { exact: true }).waitFor();
     await editPage.getByRole('button', { name: 'Reopen: ' + newTitle, exact: true }).waitFor();
-    await editPage.locator('#subjects-summary').getByText('Synthetic corrected subject', { exact: true }).waitFor();
+    const correctedSubject = subjects.getByRole('listitem').filter({
+      has: editPage.getByRole('heading', { name: 'Subject: Synthetic corrected subject', exact: true }),
+    });
+    await correctedSubject.getByText('Due today or overdue: 0 · Upcoming: 0 · Snoozed: 0 · Completed: 1',
+      { exact: true }).waitFor();
+    assert.equal(await correctedSubject.getByText('No active deadlines.', { exact: true }).isVisible(), true);
+    assert.equal(await correctedSubject.locator('time').count(), 0);
+    assert.equal(await originalSubject.count(), 0);
     assert.deepEqual(requests, [], 'Manual deadline add, completion, edit and cancel must not send requests.');
     editPage.off('request', observe);
 
