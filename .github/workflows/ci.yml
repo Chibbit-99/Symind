@@ -14,6 +14,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      - name: Verify the extracted Worker ZIP locally
+        run: node scripts/worker-zip-smoke.mjs
       - name: Verify the offline desktop archive panel in Chrome
         run: node scripts/desktop-archive-browser-smoke.mjs
       - name: Verify local Worker, D1 and built assets
