@@ -103,13 +103,42 @@ jobs:
           New-Item -ItemType Directory -Path $root | Out-Null
           $env:TEMP = $root
           $env:TMP = $root
+          $exitCode = 0
+          $testError = $null
           try {
             $second = Join-Path $root 'symind-v2'
             Expand-Archive -Path $zip -DestinationPath $second
             node scripts/desktop-staged-acceptance.mjs $first $second
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            node scripts/desktop-installer-acceptance.mjs $first $second
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $exitCode = $LASTEXITCODE
+            if ($exitCode -eq 0) {
+              node scripts/desktop-installer-acceptance.mjs $first $second
+              $exitCode = $LASTEXITCODE
+            }
+          } catch {
+            $testError = $_
           } finally {
-            Remove-Item -LiteralPath $root -Recurse -Force
+            # Inno's detached uninstaller may still hold a temporary file
+            # open after the installed files and registry entry are gone.
+            $removed = $false
+            for ($attempt = 1; $attempt -le 20; $attempt++) {
+              try {
+                if (Test-Path -LiteralPath $root -ErrorAction Stop) {
+                  Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop
+                }
+                $removed = -not (Test-Path -LiteralPath $root -ErrorAction Stop)
+                if ($removed) { break }
+              } catch {
+                # Retry only this fresh runner temp directory.
+              }
+              if ($attempt -lt 20) { Start-Sleep -Milliseconds 500 }
+            }
+            if (-not $removed) {
+              if ($testError -or $exitCode -ne 0) {
+                Write-Warning 'Could not remove the disposable Windows test root after the test failed.'
+              } else {
+                throw 'Could not remove the disposable Windows test root after bounded retries.'
+              }
+            }
           }
+          if ($testError) { throw $testError }
+          if ($exitCode -ne 0) { exit $exitCode }
