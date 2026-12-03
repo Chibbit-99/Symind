@@ -1,0 +1,209 @@
+"""Drive a known transient GTK save dialog on the test's private Xvfb only."""
+
+import ctypes as C
+import os
+from pathlib import Path
+import sys
+import time
+
+TITLE = b"Save an unencrypted Symind notes export"
+UL = C.c_ulong
+P = C.c_void_p
+I = C.c_int
+UINT = C.c_uint
+
+
+class Attributes(C.Structure):
+    # XWindowAttributes in Xlib.h; Bool/Status are int even on x86_64.
+    _fields_ = [
+        ("x", I), ("y", I), ("width", I), ("height", I), ("border", I), ("depth", I),
+        ("visual", P), ("root", UL), ("kind", I), ("bit_gravity", I),
+        ("win_gravity", I), ("backing_store", I), ("backing_planes", UL),
+        ("backing_pixel", UL), ("save_under", I), ("colormap", UL),
+        ("map_installed", I), ("map_state", I), ("all_event_masks", C.c_long),
+        ("your_event_mask", C.c_long), ("do_not_propagate_mask", C.c_long),
+        ("override_redirect", I), ("screen", P),
+    ]
+
+
+def bind(library, name, output, *inputs):
+    symbol = getattr(library, name)
+    symbol.restype, symbol.argtypes = output, inputs
+    return symbol
+
+
+def wait_for(test, phase):
+    limit = time.monotonic() + 12
+    while time.monotonic() < limit:
+        value = test()
+        if value:
+            return value
+        time.sleep(0.05)
+    raise RuntimeError(f"Timed out {phase()}.")
+
+
+def drive(root, pid):
+    xlib = C.CDLL("libX11.so.6")
+    xtst = C.CDLL("libXtst.so.6")
+    display = bind(xlib, "XOpenDisplay", P, C.c_char_p)(None)
+    if not display:
+        raise RuntimeError("The private Xvfb display is unavailable.")
+    close = bind(xlib, "XCloseDisplay", I, P)
+    # A candidate can disappear between QueryTree and its inspection. Xlib's
+    # default handler would exit before the bounded wait can try again.
+    error_handler = C.CFUNCTYPE(I, P, P)
+    ignore_x_race = error_handler(lambda _display, _event: 0)
+    bind(xlib, "XSetErrorHandler", P, error_handler)(ignore_x_race)
+    free = bind(xlib, "XFree", I, P)
+    root_window = bind(xlib, "XDefaultRootWindow", UL, P)(display)
+    children = bind(xlib, "XQueryTree", I, P, UL, C.POINTER(UL), C.POINTER(UL),
+                    C.POINTER(C.POINTER(UL)), C.POINTER(UINT))
+    name = bind(xlib, "XFetchName", I, P, UL, C.POINTER(P))
+    hints = bind(xlib, "XGetTransientForHint", I, P, UL, C.POINTER(UL))
+    attrs = bind(xlib, "XGetWindowAttributes", I, P, UL, C.POINTER(Attributes))
+    prop = bind(xlib, "XGetWindowProperty", I, P, UL, UL, C.c_long, C.c_long,
+                I, UL, C.POINTER(UL), C.POINTER(I), C.POINTER(UL), C.POINTER(UL), C.POINTER(P))
+    focus = bind(xlib, "XSetInputFocus", I, P, UL, I, UL)
+    focused = bind(xlib, "XGetInputFocus", I, P, C.POINTER(UL), C.POINTER(I))
+    sync = bind(xlib, "XSync", I, P, I)
+    string_key = bind(xlib, "XStringToKeysym", UL, C.c_char_p)
+    keycode = bind(xlib, "XKeysymToKeycode", C.c_ubyte, P, UL)
+    key_event = bind(xtst, "XTestFakeKeyEvent", I, P, UINT, I, UL)
+    pid_atom = bind(xlib, "XInternAtom", UL, P, C.c_char_p, I)(display, b"_NET_WM_PID", 0)
+
+    def title(window):
+        value = P()
+        if not name(display, window, C.byref(value)) or not value:
+            return b""
+        try:
+            return C.string_at(value)
+        finally:
+            free(value)
+
+    def process_id(window):
+        kind, fmt, count, remaining, value = UL(), I(), UL(), UL(), P()
+        # X11 CARDINAL is atom 6; Xlib exposes format-32 values as long.
+        rc = prop(display, window, pid_atom, 0, 1, 0, 6, C.byref(kind), C.byref(fmt),
+                  C.byref(count), C.byref(remaining), C.byref(value))
+        try:
+            return C.cast(value, C.POINTER(UL))[0] if rc == 0 and fmt.value == 32 and count.value == 1 and value else None
+        finally:
+            if value:
+                free(value)
+
+    observed = set()
+
+    def chooser(expected_parent, exclude=None):
+        root_return, parent_return, count = UL(), UL(), UINT()
+        windows = C.POINTER(UL)()
+        if not children(display, root_window, C.byref(root_return), C.byref(parent_return),
+                        C.byref(windows), C.byref(count)):
+            return None
+        try:
+            for window in windows[:count.value]:
+                if window == exclude or title(window) != TITLE:
+                    continue
+                observed.add("title")
+                if process_id(window) != pid:
+                    continue
+                observed.add("process")
+                owner, attribute = UL(), Attributes()
+                if not hints(display, window, C.byref(owner)) or owner.value != expected_parent:
+                    continue
+                observed.add("parent")
+                if attrs(display, window, C.byref(attribute)) and attribute.map_state == 2:  # IsViewable
+                    return window
+            return None
+        finally:
+            if windows:
+                free(windows)
+
+    def press(key, down):
+        code = keycode(display, string_key(key))
+        if not code or not key_event(display, code, int(down), 0):
+            raise RuntimeError("XTEST could not send a key to the private display.")
+
+    def input_to(window, keys, control=None):
+        current, mode = UL(), I()
+        focus(display, window, 2, 0)  # RevertToParent, CurrentTime
+        sync(display, 0)
+        focused(display, C.byref(current), C.byref(mode))
+        if current.value != window:
+            raise RuntimeError("The confirmed GTK window did not receive private Xvfb focus.")
+        if control:
+            press(control, True)
+        try:
+            for key in keys:
+                press(key, True)
+                press(key, False)
+        finally:
+            if control:
+                press(control, False)
+        sync(display, 0)
+
+    def parent_from(marker):
+        try:
+            text = (root / marker).read_text(encoding="ascii")
+        except FileNotFoundError:
+            return None
+        if not text:
+            return None  # A newly created marker may not have its bytes yet.
+        if not text.isdecimal() or not 0 < int(text) <= 0xffffffff:
+            raise RuntimeError("The trusted X11 parent marker is malformed.")
+        return int(text)
+
+    def dialog_phase(action):
+        evidence = "/".join(sorted(observed)) or "none"
+        return f"waiting for the {action} chooser (matched title/process/parent stages: {evidence})"
+
+    try:
+        print("Waiting for the trusted cancellation marker on private Xvfb.", flush=True)
+        parent = wait_for(lambda: parent_from("gtk-cancel-ready"), lambda: "waiting for the cancellation marker")
+        first = wait_for(lambda: chooser(parent), lambda: dialog_phase("cancellation"))
+        input_to(first, [b"Escape"])
+        print("Observed the real parented GTK chooser and sent Escape.", flush=True)
+        observed.clear()
+        saved_parent = wait_for(lambda: parent_from("gtk-save-ready"), lambda: "waiting for cancellation and the save marker")
+        if saved_parent != parent:
+            raise RuntimeError("The save phase did not refer to the original trusted parent.")
+        second = wait_for(lambda: chooser(parent, exclude=first), lambda: dialog_phase("save"))
+        # XViewable precedes some GTK widget initialization. Let it settle on
+        # this private display, then use the visible Name/Save mnemonics.
+        time.sleep(0.35)
+
+        def save_input(keys, modifier=None):
+            if chooser(parent, exclude=first) != second:
+                raise RuntimeError("The verified second GTK chooser changed before input.")
+            input_to(second, keys, modifier)
+
+        save_input([b"n"], b"Alt_L")  # GTK 3 "_Name:" focuses the filename entry.
+        save_input([b"a"], b"Control_L")
+        filename = [b"period" if char == "." else char.encode("ascii") for char in "nativechooser.json"]
+        save_input(filename)
+        print("Typed the synthetic filename into the verified GTK dialog.", flush=True)
+        # Chromium gives Save a custom response so pressing Return is NOT a
+        # default acceptance. Activate the GTK 3 stock "_Save" button.
+        save_input([b"s"], b"Alt_L")
+        print("Activated the GTK Save mnemonic; waiting for the dialog to close.", flush=True)
+        wait_for(lambda: chooser(parent, exclude=first) != second, lambda: "waiting for the GTK Save action to close its dialog")
+        print("The verified GTK save chooser closed after explicit Save activation.", flush=True)
+    finally:
+        close(display)
+
+
+if __name__ == "__main__":
+    try:
+        if len(sys.argv) != 3:
+            raise RuntimeError("The private GTK test launcher was not used.")
+        root = Path(sys.argv[1])
+        pid = int(sys.argv[2])
+        if (not root.is_absolute() or not root.name.startswith("symind-staged-acceptance-")
+                or not (root / ".symind-synthetic-acceptance").is_file()
+                or os.environ.get("SYMIND_NATIVE_DIALOG_MODE") != "gtk-export"
+                or os.environ.get("SYMIND_STAGED_ACCEPTANCE_ROOT") != str(root)
+                or pid <= 1 or os.getuid() == 0):
+            raise RuntimeError("The private GTK test fixture is not present.")
+        drive(root, pid)
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"GTK X11 chooser proof failed ({type(exc).__name__}): {exc if isinstance(exc, RuntimeError) else 'driver or fixture unavailable.'}", file=sys.stderr)
+        sys.exit(1)

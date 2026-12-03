@@ -18,6 +18,8 @@ on:
       - 'scripts/desktop-staged-acceptance.mjs'
       - 'scripts/desktop-installer-acceptance.mjs'
       - 'scripts/desktop-appimage-acceptance.mjs'
+      - 'scripts/desktop-native-dialog-acceptance.mjs'
+      - 'scripts/desktop-native-dialog-x11.py'
       - 'test/desktop-appimage.test.ts'
       - 'scripts/desktop-test-package.mjs'
       - 'test/desktop-test-package.test.ts'
@@ -75,6 +77,13 @@ jobs:
           printf '%s  %s\n' 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d "$runtime" | sha256sum --check
           chmod 0755 "$tool"
           xvfb-run -a node scripts/desktop-appimage-acceptance.mjs "$RUNNER_TEMP/symind-electron" "$v2" "$tool" "$runtime"
+      - name: Exercise the actual GTK export chooser on a private display
+        run: |
+          root=$(mktemp -d "$RUNNER_TEMP/symind-gtk-dialog.XXXXXX")
+          trap 'rm -rf -- "$root"' EXIT
+          export TMPDIR="$root"
+          xvfb-run -a -s '-screen 0 1280x1024x24 -nolisten tcp' \
+            node scripts/desktop-native-dialog-acceptance.mjs "$RUNNER_TEMP/symind-electron"
   windows:
     runs-on: windows-2025
     timeout-minutes: 12

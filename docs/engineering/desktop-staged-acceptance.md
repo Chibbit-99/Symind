@@ -90,3 +90,22 @@ helper can override it, and the already verified out-of-mount helper must be
 root-owned mode 4755. Neither Chromium sandbox flags nor any FUSE or AppArmor
 settings are weakened. No package is installed, uploaded, or published.
 Production sandbox provisioning and desktop acceptance remain separate.
+
+
+## Native chooser acceptance
+
+The hosted Ubuntu test opens the real Electron GTK **Save an unencrypted
+Symind notes export** chooser in the staged executable. It does not substitute
+a dialog response. On a private Xvfb display, the driver matches the chooser's
+title and Electron process ID plus its transient parent before sending Escape.
+The app verifies no export was created, opens a second visible chooser, then
+the driver types a new fixed filename and activates Save. The app reads that
+JSON, checks the exact made-up note, and confirms the original SQLite bytes
+are unchanged. Unexpected chooser absence, focus or export outcomes fail CI.
+
+This checks the GTK 3 / X11 fallback only, not an installed/physical desktop,
+Windows, KDE, Wayland portals, or the native open and folder pickers used by
+backup/recovery. The existing injected-path installer tests do not mark any
+of those as complete. The AppImage test separately verified both non-root
+read-only FUSE-mounted launches and extract-and-run for its two synthetic
+versions on hosted Ubuntu; this is not production packaging acceptance.
