@@ -319,6 +319,100 @@ try {
   assert.deepEqual(blocked, [], 'The planner must not send draft data or call an external origin.');
   assert.deepEqual(errors, [], 'The compiled browser app must not throw.');
   console.log('Browser planner: sign-in, local persistence, filter, snooze, completion, reopening, and removal passed.');
+
+  // Separate fresh profile: prior planner assertions deliberately keep service workers blocked.
+  console.log('Browser offline fallback setup: Chrome runtime version %s.', browser.version());
+  const offline = await browser.newContext({ serviceWorkers: 'allow', timezoneId: 'UTC' });
+  try {
+    const scriptURL = `${origin}/symind-sw.js`;
+    const scope = `${origin}/`;
+    const workerAsset = await offline.request.get(scriptURL);
+    assert.equal(workerAsset.status(), 200);
+    assert.match(workerAsset.headers()['content-type'], /javascript/);
+
+    const offlinePage = await offline.newPage();
+    offlinePage.setDefaultTimeout(8_000);
+    await offlinePage.goto(scope);
+    await offlinePage.waitForFunction(async ({ scriptURL, scope }) => {
+      const registration = await navigator.serviceWorker.getRegistration();
+      return registration?.scope === scope && registration.active?.scriptURL === scriptURL &&
+        registration.active.state === 'activated';
+    }, { scriptURL, scope });
+    console.log('Browser offline fallback setup: exact root service worker activated.');
+
+    // The query is deliberately excluded from fallback handling. Browser
+    // control is a requirement for the feature route, not this probe.
+    const probe = await offlinePage.goto(`${scope}?sw-controller-probe=1`);
+    assert.equal(probe?.status(), 200);
+    assert.equal(probe?.fromServiceWorker(), false, 'A query-bearing navigation must bypass the root fallback.');
+
+    const controlledDocument = await offlinePage.goto(scope);
+    const rootResponse = {
+      urlMatches: controlledDocument?.url() === scope,
+      status: controlledDocument?.status() ?? null,
+      fromServiceWorker: controlledDocument?.fromServiceWorker() ?? false,
+    };
+    try {
+      await offlinePage.waitForFunction(({ scriptURL, scope }) => {
+        const worker = navigator.serviceWorker.controller;
+        return location.href === scope && worker?.scriptURL === scriptURL && worker.state === 'activated';
+      }, { scriptURL, scope }, { timeout: 8_000 });
+    } catch (error) {
+      const readiness = await offlinePage.evaluate(async ({ scriptURL, scope }) => {
+        const container = navigator.serviceWorker;
+        const registration = await container.getRegistration();
+        return {
+          atExactRoot: location.href === scope,
+          scopeMatches: registration?.scope === scope,
+          activeMatches: registration?.active?.scriptURL === scriptURL,
+          activeState: registration?.active?.state ?? 'missing',
+          controllerMatches: container.controller?.scriptURL === scriptURL,
+          controllerState: container.controller?.state ?? 'missing',
+        };
+      }, { scriptURL, scope });
+      throw new Error(`Exact root controller not ready: ${JSON.stringify({ response: rootResponse, readiness })}`, { cause: error });
+    }
+    assert.deepEqual(rootResponse, { urlMatches: true, status: 200, fromServiceWorker: true },
+      'Exact root has the activated controller, but its response was not handled by that service worker.');
+    console.log('Browser offline fallback setup: controlled root was served through the exact worker.');
+    await offlinePage.getByLabel('Owner access token').fill(token);
+    await offlinePage.getByRole('button', { name: 'Sign in' }).click();
+    await offlinePage.getByText('Signed in as the owner.', { exact: true }).waitFor();
+    const offlineDraft = 'Synthetic draft kept through offline fallback';
+    const offlineDraftForm = offlinePage.locator('#draft-form');
+    await offlineDraftForm.getByLabel('Title').fill(offlineDraft);
+    await offlineDraftForm.getByLabel('Due date').fill('2024-08-11');
+    await offlineDraftForm.getByRole('button', { name: 'Add draft' }).click();
+    await offlinePage.locator('#draft-groups').getByText(offlineDraft, { exact: false }).first().waitFor();
+    const signedInSession = await offline.request.get(`${origin}/api/owner/session`);
+    assert.equal(signedInSession.status(), 200);
+    assert.equal((await signedInSession.json()).authenticated, true);
+    assert.equal(signedInSession.headers()['cache-control'], 'no-store');
+    assert.deepEqual(await offlinePage.evaluate(() => caches.keys()), []);
+
+    await offline.setOffline(true);
+    assert.equal(await offlinePage.evaluate(async () => {
+      try { await fetch('/api/owner/session', { cache: 'no-store' }); return false; }
+      catch { return true; }
+    }), true, 'The installed service worker must not answer the owner API offline.');
+    const fallback = await offlinePage.reload();
+    assert.equal(fallback?.status(), 503);
+    assert.equal(fallback?.fromServiceWorker(), true);
+    assert.equal(fallback?.headers()['cache-control'], 'no-store');
+    await offlinePage.getByRole('heading', { name: 'Symind is offline' }).waitFor();
+    assert.equal(await offlinePage.locator('script, form, input, #planner').count(), 0);
+    assert.equal((await offlinePage.locator('body').innerText()).includes(offlineDraft), false);
+    assert.deepEqual(await offlinePage.evaluate(() => caches.keys()), []);
+
+    await offline.setOffline(false);
+    const recovered = await offlinePage.reload();
+    assert.equal(recovered?.status(), 200);
+    await offlinePage.getByText('Signed in as the owner.', { exact: true }).waitFor();
+    await offlinePage.locator('#draft-groups').getByText(offlineDraft, { exact: false }).first().waitFor();
+    console.log('Browser offline fallback: public document only, owner API stays network-only, reconnect restores local draft.');
+  } finally {
+    await offline.close();
+  }
 } finally {
   await browser.close();
 }
