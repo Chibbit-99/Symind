@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { IDBFactory } from 'fake-indexeddb';
+import { savedCalendarDeadlines } from '../apps/web/src/calendar.ts';
 import { calendarStorage } from '../apps/web/src/calendar-import-store.ts';
 import { previewCalendar } from '../packages/shared/src/calendar.ts';
 import type { CalendarItem, CalendarPreview } from '../packages/shared/src/calendar.ts';
@@ -68,4 +69,53 @@ test('saved calendar deletion compares the full reviewed snapshot in the same tr
   assert.deepEqual(await tabB.read(), replacement);
   assert.deepEqual(await tabA.remove(replacement), { kind: 'removed' });
   assert.equal(await tabB.read(), null);
+});
+
+test('saved calendar agenda uses seven calendar dates across a DST change, not seven elapsed days', () => {
+  const previousZone = process.env.TZ;
+  process.env.TZ = 'America/Los_Angeles';
+  try {
+    const row = (name: string, when: CalendarItem['when'], kind: CalendarItem['kind'] = 'deadline') => ({
+      title: name, when, kind, sourceUrl: null,
+    });
+    const allDay = (date: string): CalendarItem['when'] => ({ kind: 'date', value: date });
+    const instant = (value: string): CalendarItem['when'] => ({ kind: 'instant', value, timeZone: 'UTC' });
+    const inputs = [
+      row('Last included', allDay('2027-03-16')),
+      row('Outside horizon', allDay('2027-03-17')),
+      row('Previous local day', instant('2027-03-09T23:59:59-08:00')),
+      row('UTC next-day deadline in browser’s previous day', instant('2027-03-13T06:00:00Z')),
+      row('Today all day', allDay('2027-03-10')),
+      row('Not a deadline', allDay('2027-03-10'), 'event'),
+      row('Same local minute keeps snapshot order', instant('2027-03-13T06:00:05Z')),
+      row('Floating as written', { kind: 'floating', value: '2027-03-12T22:00:20' }),
+      row('Spring-forward after shift', instant('2027-03-14T10:30:00Z')),
+      row('Invalid timestamp', instant('not a date')),
+    ];
+    const result = savedCalendarDeadlines(inputs, new Date('2027-03-10T09:00:00Z'));
+    assert.equal(result.first, '2027-03-10');
+    assert.equal(result.last, '2027-03-16');
+    assert.deepEqual(result.rows.map(({ title, day, clock }) => [title, day, clock]), [
+      ['Today all day', '2027-03-10', ''],
+      ['UTC next-day deadline in browser’s previous day', '2027-03-12', '22:00'],
+      ['Same local minute keeps snapshot order', '2027-03-12', '22:00'],
+      ['Floating as written', '2027-03-12', '22:00'],
+      ['Spring-forward after shift', '2027-03-14', '03:30'],
+      ['Last included', '2027-03-16', ''],
+    ]);
+    assert.equal(result.additional, 0);
+  } finally {
+    if (previousZone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousZone;
+  }
+});
+
+test('saved calendar agenda caps visible rows and keeps the exact additional deadline count', () => {
+  const items = Array.from({ length: 14 }, (_, index) => ({
+    title: `Deadline ${index}`, when: { kind: 'date' as const, value: '2027-03-11' },
+    sourceUrl: null, kind: index === 5 ? 'event' as const : 'deadline' as const,
+  }));
+  const { rows, additional } = savedCalendarDeadlines(items, new Date(2027, 2, 11, 12));
+  assert.deepEqual(rows.map(row => row.title), [0, 1, 2, 3, 4, 6, 7, 8, 9, 10].map(i => `Deadline ${i}`));
+  assert.equal(additional, 3);
 });
