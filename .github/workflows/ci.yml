@@ -20,6 +20,8 @@ jobs:
         run: node scripts/extension-toolbar-manual.mjs --preflight
       - name: Verify synthetic selection and privacy boundaries in real Chrome
         run: node scripts/extension-preview-browser-smoke.mjs
+      - name: Verify local capture draft isolation in real Chrome
+        run: node scripts/capture-draft-browser-smoke.mjs
       - name: Verify the offline desktop archive panel in Chrome
         run: node scripts/desktop-archive-browser-smoke.mjs
       - name: Verify local Worker, D1 and built assets
