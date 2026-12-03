@@ -119,7 +119,7 @@ async function verify() {
     // The reviewed helper inherits its environment. Do not inherit tool/config
     // overrides, shell hooks, secret-bearing variables or custom search paths.
     for (const name of Object.keys(process.env)) delete process.env[name];
-    Object.assign(process.env, { PATH: '/usr/bin:/bin', HOME: join(root, 'home'), TMPDIR: root, LC_ALL: 'C',
+    Object.assign(process.env, { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', HOME: join(root, 'home'), TMPDIR: root, LC_ALL: 'C',
       DPKG_COLORS: 'never' });
 
     assert.equal(runTestTool('/usr/bin/dpkg', ['--print-architecture'], { quiet: true }).trim(), 'amd64');
