@@ -23,6 +23,8 @@ placeholder local database ID and disables public Worker and preview URLs.
 The always-on calendar pilot and student connections are not available yet.
 Do not supply real student data or production credentials. Provisioning,
 remote settings, and deployment will be separate owner-approved steps.
+See the [owner Worker runbook](docs/engineering/owner-worker-runbook.md) for
+first install, update, and recovery checkpoints.
 
 ### Try owner sign-in locally
 
