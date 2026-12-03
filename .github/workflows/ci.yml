@@ -16,6 +16,8 @@ jobs:
       - run: npm run check
       - name: Verify the extracted Worker ZIP locally
         run: node scripts/worker-zip-smoke.mjs
+      - name: Preflight the manual extension toolbar harness without a browser
+        run: node scripts/extension-toolbar-manual.mjs --preflight
       - name: Verify synthetic selection and privacy boundaries in real Chrome
         run: node scripts/extension-preview-browser-smoke.mjs
       - name: Verify the offline desktop archive panel in Chrome
