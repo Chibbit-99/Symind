@@ -332,49 +332,58 @@ try {
 
     const offlinePage = await offline.newPage();
     offlinePage.setDefaultTimeout(8_000);
-    await offlinePage.goto(scope);
-    await offlinePage.waitForFunction(async ({ scriptURL, scope }) => {
-      const registration = await navigator.serviceWorker.getRegistration();
-      return registration?.scope === scope && registration.active?.scriptURL === scriptURL &&
-        registration.active.state === 'activated';
-    }, { scriptURL, scope });
-    console.log('Browser offline fallback setup: exact root service worker activated.');
 
-    // The query is deliberately excluded from fallback handling. Browser
-    // control is a requirement for the feature route, not this probe.
-    const probe = await offlinePage.goto(`${scope}?sw-controller-probe=1`);
-    assert.equal(probe?.status(), 200);
-    assert.equal(probe?.fromServiceWorker(), false, 'A query-bearing navigation must bypass the root fallback.');
-
-    const controlledDocument = await offlinePage.goto(scope);
-    const rootResponse = {
-      urlMatches: controlledDocument?.url() === scope,
-      status: controlledDocument?.status() ?? null,
-      fromServiceWorker: controlledDocument?.fromServiceWorker() ?? false,
+    const requireRootController = async (phase, documentResponse) => {
+      const response = {
+        urlMatches: documentResponse?.url() === scope,
+        status: documentResponse?.status() ?? null,
+        fromServiceWorker: documentResponse?.fromServiceWorker() ?? false,
+      };
+      try {
+        await offlinePage.waitForFunction(({ scriptURL, scope }) => {
+          const controller = navigator.serviceWorker.controller;
+          return location.href === scope && controller?.scriptURL === scriptURL && controller.state === 'activated';
+        }, { scriptURL, scope }, { timeout: 8_000 });
+      } catch (error) {
+        const readiness = await offlinePage.evaluate(async ({ scriptURL, scope }) => {
+          const container = navigator.serviceWorker;
+          const registration = await container.getRegistration();
+          return {
+            atExactRoot: location.href === scope,
+            scopeMatches: registration?.scope === scope,
+            activeMatches: registration?.active?.scriptURL === scriptURL,
+            activeState: registration?.active?.state ?? 'missing',
+            controllerMatches: container.controller?.scriptURL === scriptURL,
+            controllerState: container.controller?.state ?? 'missing',
+          };
+        }, { scriptURL, scope });
+        throw new Error(`Exact root controller not ready during ${phase}: ${JSON.stringify({ response, readiness })}`, { cause: error });
+      }
+      return response;
     };
-    try {
-      await offlinePage.waitForFunction(({ scriptURL, scope }) => {
-        const worker = navigator.serviceWorker.controller;
-        return location.href === scope && worker?.scriptURL === scriptURL && worker.state === 'activated';
-      }, { scriptURL, scope }, { timeout: 8_000 });
-    } catch (error) {
-      const readiness = await offlinePage.evaluate(async ({ scriptURL, scope }) => {
-        const container = navigator.serviceWorker;
-        const registration = await container.getRegistration();
-        return {
-          atExactRoot: location.href === scope,
-          scopeMatches: registration?.scope === scope,
-          activeMatches: registration?.active?.scriptURL === scriptURL,
-          activeState: registration?.active?.state ?? 'missing',
-          controllerMatches: container.controller?.scriptURL === scriptURL,
-          controllerState: container.controller?.state ?? 'missing',
-        };
-      }, { scriptURL, scope });
-      throw new Error(`Exact root controller not ready: ${JSON.stringify({ response: rootResponse, readiness })}`, { cause: error });
-    }
-    assert.deepEqual(rootResponse, { urlMatches: true, status: 200, fromServiceWorker: true },
-      'Exact root has the activated controller, but its response was not handled by that service worker.');
+
+    const firstVisit = await offlinePage.goto(scope);
+    const firstDocument = await requireRootController('first visit', firstVisit);
+    assert.deepEqual(firstDocument, { urlMatches: true, status: 200, fromServiceWorker: false },
+      'The first network document must gain the exact controller before any reload.');
+    console.log('Browser offline fallback setup: first root document claimed without a reload.');
+
+    const controlledDocument = await offlinePage.reload();
+    assert.deepEqual(await requireRootController('controlled reload', controlledDocument),
+      { urlMatches: true, status: 200, fromServiceWorker: true },
+      'The claimed root client must reload through the exact service worker.');
     console.log('Browser offline fallback setup: controlled root was served through the exact worker.');
+
+    // Exercise the query exclusion in another tab without replacing the
+    // claimed document that will test offline and reconnection behavior.
+    const queryPage = await offline.newPage();
+    try {
+      const probe = await queryPage.goto(`${scope}?sw-controller-probe=1`, { timeout: 8_000 });
+      assert.equal(probe?.status(), 200);
+      assert.equal(probe?.fromServiceWorker(), false, 'A query-bearing navigation must bypass the root fallback.');
+    } finally {
+      await queryPage.close();
+    }
     await offlinePage.getByLabel('Owner access token').fill(token);
     await offlinePage.getByRole('button', { name: 'Sign in' }).click();
     await offlinePage.getByText('Signed in as the owner.', { exact: true }).waitFor();
