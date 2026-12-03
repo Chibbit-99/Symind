@@ -37,6 +37,8 @@ const showCanvasToday = wireCanvasToday();
 
 async function ownerAccess() {
   const status = document.getElementById('owner-status');
+  const heading = document.getElementById('owner-heading');
+  const today = document.querySelector<HTMLAnchorElement>('#desk-nav a[href="#planner"]');
   const form = document.querySelector<HTMLFormElement>('#owner-login');
   const input = document.querySelector<HTMLInputElement>('#owner-token');
   const logout = document.querySelector<HTMLButtonElement>('#owner-logout');
@@ -74,6 +76,8 @@ async function ownerAccess() {
     if (form.hidden || submit.disabled) return;
     explicitAction = true;
     const wasLocked = view === 'locked';
+    const handoff = heading !== null && form.contains(document.activeElement);
+    if (handoff) heading.focus();
     submit.disabled = true;
     logout.disabled = true;
     const token = input.value.trim();
@@ -81,13 +85,17 @@ async function ownerAccess() {
     const signInFailed = (message: string) => {
       if (wasLocked) show('locked', message + ' ' + unconfirmed);
       else show('signed-out', message);
+      if (handoff && document.activeElement === heading) input.focus();
     };
     try {
       const response = await fetch('/api/owner/login', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }),
       });
-      if (response.ok) show('signed-in', 'Signed in as the owner.');
-      else signInFailed(response.status === 401 ? 'That access token is not valid.' : 'Sign-in is unavailable.');
+      if (response.ok) {
+        const stillHere = handoff && (document.activeElement === heading || form.contains(document.activeElement));
+        show('signed-in', 'Signed in as the owner.');
+        if (stillHere) today?.focus();
+      } else signInFailed(response.status === 401 ? 'That access token is not valid.' : 'Sign-in is unavailable.');
     } catch { signInFailed('Unable to contact the Worker.'); }
     finally {
       submit.disabled = false;
@@ -97,6 +105,8 @@ async function ownerAccess() {
   logout.addEventListener('click', async () => {
     if (logout.disabled || logout.hidden) return;
     explicitAction = true;
+    const handoff = heading !== null && document.activeElement === logout;
+    if (handoff) heading.focus();
     input.value = '';
     // Clear and invalidate the owner presentation before sending the request.
     // A failed response says nothing about revocation, so do not reopen it.
@@ -105,7 +115,10 @@ async function ownerAccess() {
       const response = await fetch('/api/owner/logout', { method: 'POST' });
       if (!response.ok) throw new Error('Sign-out failed');
       show('signed-out', 'Signed out.');
-    } catch { show('locked', unconfirmed); }
+    } catch {
+      show('locked', unconfirmed);
+      if (handoff && document.activeElement === heading) logout.focus();
+    }
   });
 
   try {
