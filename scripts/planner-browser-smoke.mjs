@@ -995,6 +995,129 @@ try {
     await timerContext.close();
   }
 
+  const snoozeContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  try {
+    const externalRequests = [];
+    await snoozeContext.route('**/*', route => {
+      const { origin: requestOrigin } = new URL(route.request().url());
+      if (requestOrigin === origin) return route.continue();
+      externalRequests.push(requestOrigin);
+      return route.abort();
+    });
+    const snoozePage = await snoozeContext.newPage();
+    snoozePage.setDefaultTimeout(8_000);
+    const setSnoozeTime = timestamp => snoozePage.clock.setFixedTime(new Date(timestamp));
+    await setSnoozeTime('2027-03-12T23:58:00Z'); // Friday
+    await snoozePage.goto(origin);
+    await snoozePage.getByText('Worker connected', { exact: true }).waitFor();
+    await snoozePage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    await snoozePage.getByLabel('Owner access token').fill(token);
+    const allOwnerReads = () => [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await snoozePage.waitForResponse(candidate =>
+        candidate.url() === origin + path && candidate.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    const signIn = snoozePage.getByRole('button', { name: 'Sign in', exact: true });
+    await Promise.all([...allOwnerReads(), signIn.click()]);
+    const form = snoozePage.getByRole('form', { name: 'Add a manual deadline' });
+    const custom = snoozePage.locator('#draft-snooze-form');
+    const date = custom.getByLabel('Show again on');
+    const submit = custom.getByRole('button', { name: 'Save snooze date' });
+    const cancel = custom.getByRole('button', { name: 'Cancel snooze' });
+    const groups = snoozePage.locator('#draft-groups');
+    const title = 'Synthetic Friday due date';
+    const dueLine = title + ' · Due 2027-03-12';
+    const snoozedLine = dueLine + ' · Snoozed until 2027-03-15';
+    const snooze = groups.getByRole('button', { name: 'Snooze to date: ' + title, exact: true });
+    const quick = groups.getByRole('button', { name: 'Snooze until tomorrow: ' + title, exact: true });
+    const requests = [];
+    const observe = request => requests.push(request.method());
+    snoozePage.on('request', observe);
+    await form.getByLabel('Title', { exact: true }).fill(title);
+    await form.getByLabel('Due date', { exact: true }).fill('2027-03-12');
+    await form.getByRole('button', { name: 'Add draft' }).click();
+    await snooze.waitFor();
+    assert.equal(await quick.isVisible(), true);
+
+    await snooze.press('Enter');
+    assert.equal(await date.evaluate(element => document.activeElement === element), true);
+    assert.equal(await date.inputValue(), '2027-03-13');
+    assert.equal(await date.getAttribute('min'), '2027-03-13');
+    await date.fill('2027-03-15');
+    await cancel.press('Enter');
+    assert.equal(await custom.isVisible(), false);
+    assert.equal(await date.inputValue(), '');
+    assert.equal(await snooze.evaluate(element => document.activeElement === element), true);
+    await groups.getByText(dueLine, { exact: true }).waitFor();
+    assert.equal(await groups.getByRole('heading', { name: 'Snoozed' }).count(), 0);
+
+    await snooze.press('Enter');
+    await date.fill('2027-03-15');
+    await submit.press('Enter');
+    await snoozePage.getByText('Snoozed until 2027-03-15 in this browser.', { exact: true }).waitFor();
+    await groups.getByText(snoozedLine, { exact: true }).waitFor();
+    assert.equal(await snooze.evaluate(element => document.activeElement === element), true);
+    assert.equal(await quick.isVisible(), false);
+    assert.deepEqual(requests, [], 'Creating, canceling and saving a local snooze must not make requests.');
+    snoozePage.off('request', observe);
+
+    await Promise.all([...allOwnerReads(), snoozePage.reload()]);
+    await groups.getByText(snoozedLine, { exact: true }).waitFor();
+    snoozePage.on('request', observe);
+    await snooze.press('Enter');
+    assert.equal(await date.inputValue(), '2027-03-15');
+    await date.fill('2027-03-13');
+    await setSnoozeTime('2027-03-13T00:01:00Z');
+    await submit.press('Enter');
+    await snoozePage.getByText('Choose a snooze date after today. Nothing was changed.', { exact: true }).waitFor();
+    assert.equal(await date.inputValue(), '2027-03-13');
+    assert.equal(await date.getAttribute('min'), '2027-03-14');
+    assert.equal(await date.evaluate(element => document.activeElement === element), true);
+    await groups.getByText(snoozedLine, { exact: true }).waitFor();
+    await cancel.press('Enter');
+
+    await setSnoozeTime('2027-03-15T08:00:00Z'); // Monday
+    await snoozePage.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await groups.getByRole('heading', { name: 'Due today or overdue' }).waitFor();
+    await groups.getByText(dueLine, { exact: true }).waitFor();
+    assert.equal(await groups.getByRole('heading', { name: 'Snoozed' }).count(), 0);
+    await quick.waitFor();
+    await snooze.press('Enter');
+    await date.fill('2027-03-17');
+    assert.deepEqual(requests, [], 'Local midnight validation and return-to-Today must not make requests.');
+    snoozePage.off('request', observe);
+
+    let releaseLogout;
+    const logoutHeld = new Promise(resolve => { releaseLogout = resolve; });
+    const logoutPath = origin + '/api/owner/logout';
+    await snoozePage.route(logoutPath, async route => {
+      await logoutHeld;
+      return route.continue();
+    });
+    try {
+      await snoozePage.getByRole('button', { name: 'Sign out', exact: true }).click();
+      await snoozePage.getByText(pendingSignOutMessage, { exact: true }).waitFor();
+      assert.equal(await custom.isVisible(), false);
+      assert.equal(await date.inputValue(), '');
+      assert.equal(await date.getAttribute('min'), null);
+      assert.equal(await snoozePage.locator('#draft-snooze-title').textContent(), '');
+      await custom.dispatchEvent('submit');
+    } finally {
+      releaseLogout();
+      await snoozePage.unrouteAll({ behavior: 'wait' });
+    }
+    await snoozePage.getByText('Signed out.', { exact: true }).waitFor();
+    await snoozePage.getByLabel('Owner access token').fill(token);
+    await Promise.all([...allOwnerReads(), signIn.click()]);
+    await groups.getByText(dueLine, { exact: true }).waitFor();
+    assert.equal(await groups.getByRole('heading', { name: 'Snoozed' }).count(), 0);
+    assert.deepEqual(externalRequests, []);
+    console.log('Browser manual snooze: Friday to Monday, midnight validation, due date and lock preserved.');
+  } finally {
+    await snoozeContext.close();
+  }
+
   const editContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
   try {
     const externalRequests = [];
