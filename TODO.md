@@ -31,6 +31,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [x] Add one browser-local `.ics` import with an import timestamp, explicit save or replacement, and removal. Verify reload and sign-out without uploading the file.
 - [ ] Read permitted iCalendar feeds beyond the single Canvas pilot. Verify local synthetic sync before using a real scheduled feed.
 - [x] Keep a bounded internal Canvas snapshot in local D1 tests. Preserve the last successful data on refresh failure, but clear it on feed replacement or disconnect.
+- [x] Confirm Canvas disconnect explicitly and explain retained Inbox/Activity. Verify Cancel sends no request and confirmed disconnect clears the working snapshot without deleting prior notices.
 - [x] Normalize Canvas dates and source IDs, preserve safe links, and show the bounded synced deadline snapshot in Today. Distinguish a failed or overdue check from a normal weekend gap. Disconnect clears Today while keeping prior Inbox notices.
 - [x] Add a school-day deadline-check template for Canvas. The owner can inspect, edit, arm, or pause the weekday schedule in an explicit time zone.
 - [ ] Enable Run now and source selection beyond the first Canvas feed.
@@ -40,6 +41,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [x] Prepare a separate [synthetic-only Cloudflare rehearsal](docs/engineering/synthetic-cloudflare-rehearsal.md) with no school source, no network fetch, and a disabled-by-default runtime.
 - [x] Verify the exact rehearsal entry point with local Cron, Workflow, and D1 across baseline, one change, replay, and an unchanged check.
 - [ ] Measure actual hosted Cron and Workflow CPU and bounded D1 usage on an owner-approved synthetic pilot before accepting live school feeds.
+- [x] Verify local SQLite read paths and page bounds for Inbox and Canvas Activity. [Local query-plan results](docs/engineering/canvas-d1-budget.md) do not measure hosted D1 billing.
 - [x] Wire the opt-in quarter-hour Cron handler to the Workflow and verify it locally. Cron only dispatches due goals, with stable occurrence IDs and goal/source revision fencing. Keep hosted bindings off by default.
 - [x] Commit a synthetic baseline and one source-linked moved-deadline notice through the local Worker, Workflow, and D1. An unchanged or replayed run stays quiet.
 - [x] Show private recent deadline notices in the Inbox, with source links, pagination, and read/unread state. Adopt UI Lab colors and cards in the signed-in web shell.
@@ -81,6 +83,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [x] Verify literal Japanese local note search for two-character kana and three-character kanji inside sentences; benchmark the scan separately from the word index.
 - [x] Add an in-tab focus timer; verify pause, resume, completion, no timer network requests, and reset on sign-out. It does not persist sessions or send notifications.
 - [x] Show a read-only seven-day manual agenda using local deadlines and study blocks. Verify local date rollover and clearing on sign-out.
+- [x] Suggest one next study action from already-loaded manual deadlines and study blocks. Verify overlap handling, no network requests, and clearing on sign-out.
 - [ ] Implement hint-first tutoring and short practice sets. Save generated material and build review from saved flashcards.
 - [x] Add public web app installation metadata and icons. Verify the extracted Worker ZIP and Chrome-reported eligibility; this is not a native installation test.
 - [x] Provide a public, no-cache offline home fallback after the first successful visit. Verify the owner API stays network-only and local drafts return on reconnect.
@@ -129,6 +132,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [x] Verify two separately staged Windows/Linux executable versions reopen the same disposable archive, preserve search, and recover a backup. Record runtime and app bytes separately. This does not verify installation, true AppImage mounting, or interactive dialogs.
 - [x] Exercise disposable unsigned Windows x64 test installers and Ubuntu amd64 DEB install, upgrade, launch, restore, and removal in non-publishing CI. Verify the archived app bytes/version and confirm uninstall leaves synthetic original/recovery data unchanged.
 - [x] Build two test-only versioned x64 Type 2 AppImages in Ubuntu CI and verify extract-and-run retains the marked synthetic archive and search. Attempt a separate non-root read-only FUSE mount only if a probe proves support; report blocked mounts separately.
+- [x] Log verified SHA-256 receipts for the exact Windows installers, Debian packages, and AppImages that passed test acceptance. No production release assets were published.
 - [x] Verify actual non-root read-only FUSE-mounted AppImage archive continuity for both test versions on the hosted Ubuntu runner; extract-and-run passed independently. Physical Linux desktop and production packaging acceptance remain open.
 - [x] Exercise cancellation and saving from the real parented GTK export chooser in the staged Ubuntu CI app with a disposable archive, not an injected file selection.
 - [x] Supply a guarded operator-run Windows staged chooser harness and explicit synthetic cancellation/save receipts. Automated hosted Windows button control is not the acceptance gate.
@@ -138,6 +142,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [ ] Verify native JSON restore chooser coverage, Windows installed dialogs, portal/KDE environments, and hands-on installed desktop acceptance. Keep durable local notes gated.
 - [ ] Produce versioned Windows x64 installers, Linux x64 AppImages and Debian packages. Test Windows installation and upgrade, Debian and Ubuntu package installation, AppImage launch, local database preservation, and backup recovery into a fresh installed profile. Test two actual versioned AppImage filenames with the same archive, record normal mounted launch separately from extract-and-run, and verify the note and search result. Test the real Windows desktop installer in addition to Windows CI.
 - [x] Build the [self-deployment Worker ZIP](docs/engineering/worker-zip.md) with compiled assets, D1 migrations, a sanitized template and setup instructions. Verify the extracted ZIP in local Wrangler with synthetic data; cloud setup and publication remain separate.
+- [x] Verify a packaged local D1 migration and separate pre-upgrade checkpoint recovery using synthetic data. The [owner runbook](docs/engineering/owner-worker-runbook.md) distinguishes code rollback from hosted D1 recovery; hosted setup is not verified.
 - [x] Build and independently extract the [Chrome selection preview ZIP](docs/engineering/extension-zip.md), with `manifest.json` at the archive root. No Chrome Web Store publishing.
 - [ ] Load the extracted ZIP into a fresh Chrome profile as an unpacked extension and verify the actual toolbar action and temporary tab permission with synthetic content.
 - [ ] Add a GitHub Actions release workflow with a deliberate owner-approved version gate. Publish the verified desktop packages, Worker ZIP, extension ZIP, and SHA-256 checksums under **GitHub Releases**, not only as CI artifacts or a tag. Do not publish anything on normal pushes/PRs, and never deploy the Worker from the workflow.
