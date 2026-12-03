@@ -7,6 +7,25 @@ import { chromium } from 'playwright-core';
 const origin = 'http://127.0.0.1:8787';
 const token = process.env.SYMIND_SMOKE_TOKEN;
 if (!token) throw new Error('A synthetic local test token is required.');
+const lockedTabMessage = 'This tab is locked. Sign-out could not be confirmed. ' +
+  'Reloading or using another tab may still show signed-in data. Retry sign-out or sign in again here.';
+const pendingSignOutMessage = 'This tab is locked. Signing out…';
+
+async function assertOwnerPresentationCleared(page) {
+  for (const panel of ['desk-nav', 'planner', 'subjects', 'focus-timer', 'quick-review', 'canvas-connection',
+    'canvas-today', 'school-goal', 'calendar-preview', 'inbox', 'activity']) {
+    assert.equal(await page.locator('#' + panel).isVisible(), false, 'Owner panel must be hidden: ' + panel);
+  }
+  for (const item of ['draft-groups', 'subjects-summary', 'subjects-status', 'weekly-agenda-days',
+    'next-study-status', 'study-block-list', 'study-slot-status', 'calendar-saved-items', 'calendar-saved-meta',
+    'calendar-items', 'canvas-status', 'goal-status', 'today-canvas-deadlines', 'today-canvas-freshness',
+    'inbox-items', 'activity-items', 'focus-status', 'quick-review-prompt', 'quick-review-answer', 'quick-review-status']) {
+    assert.equal(await page.locator('#' + item).textContent(), '', 'Owner content must be cleared: ' + item);
+  }
+  for (const input of ['canvas-url', 'goal-zone', 'quick-review-input']) {
+    assert.equal(await page.locator('#' + input).inputValue(), '', 'Owner input must be cleared: ' + input);
+  }
+}
 const browser = await chromium.launch({ channel: 'chrome', headless: true, timeout: 20_000 });
 try {
   const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
@@ -341,8 +360,69 @@ try {
   page.off('request', trackBlocks);
   assert.deepEqual(blockRequests, [], 'Finding a slot must not make network requests.');
 
-  await page.getByRole('button', { name: 'Sign out' }).click();
+  // Hold one already-started goal read and one live sign-out response. The
+  // response marker fires only after the browser has decoded the old body.
+  let releaseOldGoal;
+  const oldGoalHeld = new Promise(resolve => { releaseOldGoal = resolve; });
+  let releaseSignOut;
+  const signOutHeld = new Promise(resolve => { releaseSignOut = resolve; });
+  await page.evaluate(() => {
+    const readJSON = Response.prototype.json;
+    Response.prototype.json = async function () {
+      const data = await readJSON.call(this);
+      if (this.headers.get('x-symind-old-goal-fixture') === '1') {
+        Response.prototype.json = readJSON;
+        requestAnimationFrame(() => { document.documentElement.dataset.oldGoalDecoded = 'yes'; });
+      }
+      return data;
+    };
+  });
+  // Keep both handlers registered while their concurrent requests are held.
+  // Expiring them on match can disable page interception after the first
+  // completes, forwarding the second before its release gate.
+  let capturedOldGoal = false;
+  let capturedSignOut = false;
+  await page.route(origin + goalApi, async route => {
+    if (capturedOldGoal || route.request().method() !== 'GET') return route.fallback();
+    capturedOldGoal = true;
+    await oldGoalHeld;
+    await route.fulfill({ status: 200, headers: { 'x-symind-old-goal-fixture': '1' }, json: {
+      sourceReady: true, dispatchEnabled: false,
+      goal: { localTime: '04:57', timeZone: 'Asia/Tokyo', status: 'active', nextRunAt: null },
+    } });
+  });
+  await page.route(origin + '/api/owner/logout', async route => {
+    if (capturedSignOut || route.request().method() !== 'POST') return route.fallback();
+    capturedSignOut = true;
+    await signOutHeld;
+    await route.continue();
+  });
+  try {
+    const oldGoalRequest = page.waitForRequest(req => req.url() === origin + goalApi && req.method() === 'GET');
+    await page.evaluate(() => { document.dispatchEvent(new Event('symind-canvas-settings')); });
+    await oldGoalRequest;
+    const departure = page.waitForRequest(origin + '/api/owner/logout');
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await departure;
+    await page.getByText(pendingSignOutMessage, { exact: true }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Sign out' }).isDisabled(), true);
+    assert.equal(await page.locator('#owner-login').isVisible(), false);
+    await assertOwnerPresentationCleared(page);
+
+    releaseOldGoal();
+    await page.locator('html[data-old-goal-decoded="yes"]').waitFor({ state: 'attached' });
+    await assertOwnerPresentationCleared(page);
+    assert.equal(await page.locator('#goal-time').inputValue(), '08:00');
+    await page.getByText(pendingSignOutMessage, { exact: true }).waitFor();
+  } finally {
+    releaseOldGoal();
+    releaseSignOut();
+    // The main page has no other page routes. Let both handlers settle before
+    // removing them; the existing context-level guard remains in place.
+    await page.unrouteAll({ behavior: 'wait' });
+  }
   await page.getByText('Signed out.').waitFor();
+  await assertOwnerPresentationCleared(page);
   assert.equal(await page.locator('#planner').isVisible(), false);
   assert.equal(await page.locator('#draft-groups').textContent(), '');
   assert.equal(await agenda.isVisible(), false);
@@ -383,6 +463,9 @@ try {
   await page.getByLabel('Owner access token').fill(token);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await savedCalendar.getByText('Replacement calendar import', { exact: false }).waitFor();
+  await page.locator('#draft-groups').getByText(title, { exact: false }).waitFor();
+  await page.getByRole('heading', { name: 'Completed', exact: true }).waitFor();
+  console.log('Browser owner lock: held success and stale goal response kept presentation cleared; explicit sign-in reopened saved records.');
   await page.locator('#study-hours-clear:not([disabled])').waitFor();
   assert.equal(await start.inputValue(), '16:15');
   assert.equal(await end.inputValue(), '18:30');
@@ -693,7 +776,11 @@ try {
     } finally {
       finishFailedLogout();
     }
-    await timerPage.getByText('Unable to sign out. Try again when connected.', { exact: true }).waitFor();
+    await timerPage.getByText(lockedTabMessage, { exact: true }).waitFor();
+    await assertOwnerPresentationCleared(timerPage);
+    assert.equal(await timerPage.getByRole('button', { name: 'Retry sign-out' }).isEnabled(), true);
+    await timerPage.getByLabel('Owner access token').fill(token);
+    await timerPage.getByRole('button', { name: 'Sign in', exact: true }).click();
     await focus.waitFor();
     assert.equal(await time.textContent(), '25:00');
     await start.click();
@@ -796,7 +883,12 @@ try {
     await input.fill(pairs);
     await startReview.click();
     await reveal.click();
+    const restoredSession = reviewPage.waitForResponse(response =>
+      response.url() === origin + '/api/owner/session' && response.request().method() === 'GET');
     await reviewPage.reload();
+    const restoredResponse = await restoredSession;
+    assert.equal(restoredResponse.status(), 200);
+    assert.equal((await restoredResponse.json()).authenticated, true);
     await panel.waitFor();
     assert.equal(await input.inputValue(), '');
     assert.equal(await answer.textContent(), '');
@@ -811,9 +903,16 @@ try {
       await route.fulfill({ status: 503 });
     }, { times: 1 });
     const logoutRequest = reviewPage.waitForRequest(origin + '/api/owner/logout');
+    const lockedCalls = [];
+    const observeLocked = request => {
+      if (new URL(request.url()).pathname.startsWith('/api/owner/')) lockedCalls.push(request.method());
+    };
     try {
       await reviewPage.getByRole('button', { name: 'Sign out' }).click();
       await logoutRequest;
+      reviewPage.on('request', observeLocked);
+      await reviewPage.getByText(pendingSignOutMessage, { exact: true }).waitFor();
+      await assertOwnerPresentationCleared(reviewPage);
       assert.equal(await reviewPage.locator('#quick-review').isVisible(), false);
       assert.equal(await prompt.textContent(), '');
       assert.equal(await answer.textContent(), '');
@@ -822,7 +921,21 @@ try {
     } finally {
       finishFailedLogout();
     }
-    await reviewPage.getByText('Unable to sign out. Try again when connected.', { exact: true }).waitFor();
+    await reviewPage.getByText(lockedTabMessage, { exact: true }).waitFor();
+    await assertOwnerPresentationCleared(reviewPage);
+    assert.equal(await input.inputValue(), '');
+    assert.equal(await answer.textContent(), '');
+    assert.equal(await reviewPage.getByRole('button', { name: 'Sign in', exact: true }).isEnabled(), true);
+    const retry = reviewPage.getByRole('button', { name: 'Retry sign-out' });
+    await retry.waitFor();
+    reviewPage.off('request', observeLocked);
+    assert.deepEqual(lockedCalls, [], 'Failed sign-out must not refresh private data or retry automatically.');
+    await retry.click();
+    await reviewPage.getByText('Signed out.', { exact: true }).waitFor();
+    await assertOwnerPresentationCleared(reviewPage);
+    assert.equal((await reviewContext.request.get(origin + inboxApi)).status(), 401);
+    await reviewPage.getByLabel('Owner access token').fill(token);
+    await reviewPage.getByRole('button', { name: 'Sign in', exact: true }).click();
     await panel.waitFor();
     assert.equal(await input.inputValue(), '');
     assert.equal(await answer.textContent(), '');
@@ -836,6 +949,62 @@ try {
     console.log('Browser quick review: literal answers, reveal/score guards, no requests and navigation/sign-out clearing passed.');
   } finally {
     await reviewContext.close();
+  }
+
+  const bootstrapRace = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  try {
+    const bootstrapPage = await bootstrapRace.newPage();
+    bootstrapPage.setDefaultTimeout(8_000);
+    let releaseBootstrap;
+    const bootstrapHeld = new Promise(resolve => { releaseBootstrap = resolve; });
+    await bootstrapPage.addInitScript(() => {
+      const read = window.fetch;
+      window.fetch = async (...args) => {
+        const reply = await read(...args);
+        if (reply.headers.get('x-symind-old-session-fixture') === '1') {
+          const decoded = await reply.json();
+          // The application sees the real response and its decoded synthetic
+          // body; the frame marker runs after its fetch/JSON microtasks.
+          reply.json = async () => decoded;
+          requestAnimationFrame(() => { document.documentElement.dataset.oldSessionReturned = 'yes'; });
+        }
+        return reply;
+      };
+    });
+    const sessionPath = origin + '/api/owner/session';
+    await bootstrapPage.route(sessionPath, async route => {
+      await bootstrapHeld;
+      await route.fulfill({ status: 200, headers: { 'x-symind-old-session-fixture': '1' },
+        json: { authenticated: true } });
+    }, { times: 1 });
+    try {
+      const requested = bootstrapPage.waitForRequest(req => req.url() === sessionPath && req.method() === 'GET');
+      await bootstrapPage.goto(origin);
+      await requested;
+      const ownerLogin = bootstrapPage.locator('#owner-login');
+      assert.equal(await ownerLogin.isVisible(), false);
+      // Model explicit owner interaction even while initial presentation is
+      // waiting; the real sign-in request still has to authorize the action.
+      await ownerLogin.evaluate(form => { form.hidden = false; });
+      await bootstrapPage.getByLabel('Owner access token').fill(token);
+      await bootstrapPage.getByRole('button', { name: 'Sign in', exact: true }).click();
+      await bootstrapPage.getByText('Signed in as the owner.', { exact: true }).waitFor();
+      assert.equal(await bootstrapPage.locator('#planner').isVisible(), true);
+      await bootstrapPage.getByRole('button', { name: 'Sign out', exact: true }).click();
+      await bootstrapPage.getByText('Signed out.', { exact: true }).waitFor();
+      assert.equal((await bootstrapRace.request.get(origin + inboxApi)).status(), 401);
+      releaseBootstrap();
+      await bootstrapPage.locator('html[data-old-session-returned="yes"]').waitFor({ state: 'attached' });
+      await assertOwnerPresentationCleared(bootstrapPage);
+      await bootstrapPage.getByText('Signed out.', { exact: true }).waitFor();
+      assert.equal(await ownerLogin.isVisible(), true);
+      assert.equal(await bootstrapPage.locator('#owner-logout').isVisible(), false);
+      console.log('Browser owner bootstrap: a late authenticated session probe cannot reopen a signed-out tab.');
+    } finally {
+      releaseBootstrap();
+    }
+  } finally {
+    await bootstrapRace.close();
   }
 
   const deniedStorage = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
