@@ -51,6 +51,22 @@
       </section>
       <section id="planner" class="owner" aria-labelledby="planner-heading" hidden>
         <h2 id="planner-heading">Today and upcoming</h2>
+        <section id="focus-timer" aria-labelledby="focus-heading" hidden>
+          <h3 id="focus-heading">Focus timer</h3>
+          <p id="focus-help">A countdown in this tab only. Closing or reloading the page resets it.
+            It does not save sessions or send notifications.</p>
+          <form aria-label="Focus timer controls" aria-describedby="focus-help">
+            <label for="focus-minutes">Focus minutes (1–120)</label>
+            <input id="focus-minutes" type="number" min="1" max="120" step="1" value="25" required>
+            <div class="draft-controls">
+              <button id="focus-start" type="submit">Start focus timer</button>
+              <button id="focus-pause" type="button" disabled>Pause focus timer</button>
+              <button id="focus-reset" type="button">Reset focus timer</button>
+            </div>
+          </form>
+          <p id="focus-time" role="timer" aria-label="Time remaining" aria-live="off">25:00</p>
+          <p id="focus-status" role="status"></p>
+        </section>
         <section id="canvas-today" aria-labelledby="today-canvas-heading" hidden>
           <div class="section-heading">
             <h3 id="today-canvas-heading">Canvas deadlines</h3>
