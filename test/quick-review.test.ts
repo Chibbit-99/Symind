@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  beginQuickReview, parseQuickReview, quickReviewView, revealQuickReview, scoreQuickReview,
+  beginQuickReview, parseQuickReview, quickReviewView, retryQuickReview, revealQuickReview, scoreQuickReview,
 } from '../apps/web/src/quick-review.ts';
 
 test('accepts bounded manual pipes or pasted tab-separated pairs, preserving literal text', () => {
@@ -42,6 +42,8 @@ test('reveals only the current answer and scores each revealed card exactly once
   assert.deepEqual(quickReviewView(done), { kind: 'done', total: 2, got: 1, needsPractice: 1 });
   assert.equal(scoreQuickReview(done, 'needs-practice'), done);
   assert.equal(revealQuickReview(done), done);
+  assert.equal(retryQuickReview(done), done);
+  assert.doesNotMatch(JSON.stringify(done), /First answer|Second answer/);
 });
 
 test('an empty or reset session cannot reveal, score or expose material', () => {
@@ -49,4 +51,39 @@ test('an empty or reset session cannot reveal, score or expose material', () => 
   assert.equal(quickReviewView(null), null);
   assert.equal(revealQuickReview(null), null);
   assert.equal(scoreQuickReview(null, 'got'), null);
+});
+
+test('opt-in retry carries only missed pairs in their original order and cannot repeat again', () => {
+  const parsed = parseQuickReview('One | Answer one\nTwo | Answer two\nThree | Answer three');
+  assert(parsed.ok);
+  const first = beginQuickReview(parsed.cards, true);
+  assert.equal(retryQuickReview(first), first);
+  const second = scoreQuickReview(revealQuickReview(first), 'needs-practice');
+  assert.doesNotMatch(JSON.stringify(quickReviewView(second)), /Answer one|Answer two|Answer three/);
+  const third = scoreQuickReview(revealQuickReview(second), 'got');
+  assert.doesNotMatch(JSON.stringify(third), /Answer two/);
+  const done = scoreQuickReview(revealQuickReview(third), 'needs-practice');
+  assert.deepEqual(quickReviewView(done), { kind: 'done', total: 3, got: 1, needsPractice: 2, canRetry: true });
+  assert.doesNotMatch(JSON.stringify(quickReviewView(done)), /Answer one|Answer two|Answer three/);
+
+  const again = retryQuickReview(done);
+  assert.deepEqual(quickReviewView(again), { kind: 'card', number: 1, total: 2, prompt: 'One' });
+  assert.equal(retryQuickReview(again), again);
+  const againSecond = scoreQuickReview(revealQuickReview(again), 'needs-practice');
+  assert.deepEqual(quickReviewView(againSecond), { kind: 'card', number: 2, total: 2, prompt: 'Three' });
+  assert.doesNotMatch(JSON.stringify(againSecond), /Answer one|Answer two/);
+  const finished = scoreQuickReview(revealQuickReview(againSecond), 'needs-practice');
+  assert.deepEqual(quickReviewView(finished), { kind: 'done', total: 2, got: 0, needsPractice: 2 });
+  assert.equal(retryQuickReview(finished), finished);
+  assert.doesNotMatch(JSON.stringify(finished), /Answer one|Answer two|Answer three/);
+});
+
+test('an opted-in round with no misses retains no cards', () => {
+  const parsed = parseQuickReview('One | Private answer');
+  assert(parsed.ok);
+  const done = scoreQuickReview(revealQuickReview(beginQuickReview(parsed.cards, true)), 'got');
+  assert.deepEqual(quickReviewView(done), { kind: 'done', total: 1, got: 1, needsPractice: 0 });
+  assert.equal(retryQuickReview(done), done);
+  assert.doesNotMatch(JSON.stringify(done), /Private answer/);
+  assert.equal(retryQuickReview(null), null);
 });

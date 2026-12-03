@@ -1,7 +1,7 @@
 type Card = Readonly<{ prompt: string; answer: string }>;
 type ReviewCounts = Readonly<{ total: number; got: number; needsPractice: number }>;
-type Review = (ReviewCounts & { kind: 'card'; remaining: readonly Card[]; revealed: boolean }) |
-  (ReviewCounts & { kind: 'done' });
+type Review = (ReviewCounts & { kind: 'card'; remaining: readonly Card[]; revealed: boolean; retryQueue?: readonly Card[] }) |
+  (ReviewCounts & { kind: 'done'; retryQueue?: readonly Card[] });
 type ParseResult = { ok: true; cards: Card[] } |
   { ok: false; code: 'empty' | 'too-long' | 'too-many' } |
   { ok: false; code: 'bad-line'; line: number };
@@ -31,8 +31,10 @@ export function parseQuickReview(text: string): ParseResult {
   return cards.length === 0 ? { ok: false, code: 'empty' } : { ok: true, cards };
 }
 
-export function beginQuickReview(cards: readonly Card[]): Review | null {
-  return cards.length ? { kind: 'card', remaining: cards, total: cards.length, got: 0, needsPractice: 0, revealed: false } : null;
+export function beginQuickReview(cards: readonly Card[], keepMissed = false): Review | null {
+  if (!cards.length || cards.length > MAX_CARDS) return null;
+  return { kind: 'card', remaining: cards, total: cards.length, got: 0, needsPractice: 0, revealed: false,
+    ...(keepMissed ? { retryQueue: [] } : {}) };
 }
 
 export function revealQuickReview(review: Review | null): Review | null {
@@ -42,15 +44,28 @@ export function revealQuickReview(review: Review | null): Review | null {
 export function scoreQuickReview(review: Review | null, choice: 'got' | 'needs-practice'): Review | null {
   if (review?.kind !== 'card' || !review.revealed) return review;
   const { total, remaining } = review;
+  const [card] = remaining;
+  if (!card) return review;
   const got = review.got + (choice === 'got' ? 1 : 0);
   const needsPractice = review.needsPractice + (choice === 'needs-practice' ? 1 : 0);
-  // Completed cards leave the active state. The final tally holds no material.
-  return remaining.length === 1 ? { kind: 'done', total, got, needsPractice } :
-    { kind: 'card', total, got, needsPractice, remaining: remaining.slice(1), revealed: false };
+  const retryQueue = review.retryQueue && (choice === 'needs-practice' ? [...review.retryQueue, card] : review.retryQueue);
+  // Only opted-in misses survive scoring; a retry round never retains them.
+  return remaining.length === 1 ? { kind: 'done', total, got, needsPractice, ...(retryQueue?.length ? { retryQueue } : {}) } :
+    { kind: 'card', total, got, needsPractice, remaining: remaining.slice(1), revealed: false,
+      ...(retryQueue ? { retryQueue } : {}) };
+}
+
+export function retryQuickReview(review: Review | null): Review | null {
+  if (review?.kind !== 'done' || !review.retryQueue?.length) return review;
+  return beginQuickReview(review.retryQueue);
 }
 
 export function quickReviewView(review: Review | null) {
-  if (review?.kind !== 'card') return review;
+  if (!review) return null;
+  if (review.kind === 'done') {
+    const { total, got, needsPractice } = review;
+    return { kind: 'done' as const, total, got, needsPractice, ...(review.retryQueue?.length ? { canRetry: true } : {}) };
+  }
   const [card] = review.remaining;
   if (!card) return null;
   return {
@@ -63,6 +78,7 @@ export function wireQuickReview() {
   const panel = document.getElementById('quick-review');
   const form = panel?.querySelector<HTMLFormElement>('#quick-review-form');
   const input = form?.querySelector<HTMLTextAreaElement>('#quick-review-input');
+  const keepMissed = form?.querySelector<HTMLInputElement>('#quick-review-keep-missed');
   const status = panel?.querySelector<HTMLElement>('#quick-review-status');
   const card = panel?.querySelector<HTMLElement>('#quick-review-card');
   const prompt = card?.querySelector<HTMLElement>('#quick-review-prompt');
@@ -72,8 +88,9 @@ export function wireQuickReview() {
   const got = scoring?.querySelector<HTMLButtonElement>('#quick-review-got');
   const needsPractice = scoring?.querySelector<HTMLButtonElement>('#quick-review-needs');
   const clear = panel?.querySelector<HTMLButtonElement>('#quick-review-clear');
-  if (!panel || !form || !input || !status || !card || !prompt || !answer || !reveal ||
-      !scoring || !got || !needsPractice || !clear) return (_visible: boolean) => {};
+  const retry = panel?.querySelector<HTMLButtonElement>('#quick-review-retry');
+  if (!panel || !form || !input || !keepMissed || !status || !card || !prompt || !answer || !reveal ||
+      !scoring || !got || !needsPractice || !clear || !retry) return (_visible: boolean) => {};
 
   let review: Review | null = null;
   const draw = () => {
@@ -94,10 +111,13 @@ export function wireQuickReview() {
       status.textContent = 'Review complete. Got it: ' + view.got + '. Needs practice: ' + view.needsPractice + '.';
     } else status.textContent = '';
     clear.textContent = view?.kind === 'done' ? 'Start over' : 'Clear review';
+    retry.hidden = view?.kind !== 'done' || !view.canRetry;
+    retry.disabled = retry.hidden;
   };
   const reset = () => {
     review = null;
     input.value = '';
+    keepMissed.checked = false;
     draw();
   };
 
@@ -113,8 +133,9 @@ export function wireQuickReview() {
       else status.textContent = 'Use no more than 5,000 characters.';
       return;
     }
-    review = beginQuickReview(parsed.cards);
+    review = beginQuickReview(parsed.cards, keepMissed.checked);
     input.value = '';
+    keepMissed.checked = false;
     draw();
     prompt.focus();
   });
@@ -138,6 +159,14 @@ export function wireQuickReview() {
   };
   got.addEventListener('click', () => score('got'));
   needsPractice.addEventListener('click', () => score('needs-practice'));
+  retry.addEventListener('click', () => {
+    if (panel.hidden || retry.disabled) return;
+    const next = retryQuickReview(review);
+    if (next === review) return;
+    review = next;
+    draw();
+    prompt.focus();
+  });
   clear.addEventListener('click', () => {
     if (panel.hidden) return;
     reset();

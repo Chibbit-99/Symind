@@ -1609,6 +1609,8 @@ try {
     const reveal = panel.getByRole('button', { name: 'Reveal answer' });
     const got = reviewPage.locator('#quick-review-got');
     const needs = panel.getByRole('button', { name: 'Needs practice' });
+    const keepMissed = panel.locator('#quick-review-keep-missed');
+    const retryMissed = panel.locator('#quick-review-retry');
     const requests = [];
     const observe = request => requests.push(request.method() + ' ' + new URL(request.url()).pathname);
     reviewPage.on('request', observe);
@@ -1665,25 +1667,76 @@ try {
     assert.equal(await body.isVisible(), false);
     assert.equal(await prompt.textContent(), '');
     assert.equal(await answer.textContent(), '');
+    assert.equal(await retryMissed.isVisible(), false);
+    assert.equal(await retryMissed.isDisabled(), true);
     await panel.getByRole('button', { name: 'Start over' }).click();
     assert.equal(await status.textContent(), '');
     assert.equal(await input.inputValue(), '');
+    assert.equal(await keepMissed.isChecked(), false);
 
-    await input.fill(pairs);
+    await keepMissed.check();
+    await input.fill(pairs + '\nSynthetic third | Literal third answer');
     await startReview.click();
+    assert.equal(await keepMissed.isChecked(), false);
     await reveal.click();
+    await needs.click();
+    await reveal.click();
+    await got.click();
+    await reveal.click();
+    await needs.click();
+    await panel.getByText('Review complete. Got it: 1. Needs practice: 2.', { exact: true }).waitFor();
+    assert.equal(await answer.textContent(), '');
+    assert.doesNotMatch(await panel.innerHTML(), /Literal first answer|Literal second answer|Literal third answer/);
+    await assertFocused(status);
+    await reviewPage.keyboard.press('Tab');
+    await assertFocused(retryMissed);
+    await retryMissed.press('Enter');
+    await assertFocused(prompt);
+    assert.equal(await status.textContent(), 'Card 1 of 2.');
+    assert.equal(await prompt.textContent(), 'Synthetic first');
+    assert.equal(await answer.textContent(), '');
+    assert.doesNotMatch(await body.innerHTML(), /Literal first answer|Literal second answer|Literal third answer/);
+    await reveal.click();
+    assert.equal(await answer.textContent(), '<b>Literal first answer</b>');
+    await needs.click();
+    assert.equal(await prompt.textContent(), 'Synthetic third');
+    assert.equal(await answer.textContent(), '');
+    await reveal.click();
+    assert.equal(await answer.textContent(), 'Literal third answer');
+    await needs.click();
+    await panel.getByText('Review complete. Got it: 0. Needs practice: 2.', { exact: true }).waitFor();
+    assert.equal(await retryMissed.isVisible(), false);
+    await retryMissed.dispatchEvent('click');
+    assert.equal(await body.isVisible(), false);
+    assert.equal(await answer.textContent(), '');
+    await panel.getByRole('button', { name: 'Start over' }).click();
+
+    const finishWithOptedInMiss = async () => {
+      await keepMissed.check();
+      await input.fill('Synthetic retained prompt | Synthetic retained answer');
+      await startReview.click();
+      await reveal.click();
+      await needs.click();
+      await retryMissed.waitFor();
+    };
+    await finishWithOptedInMiss();
+    await panel.getByRole('button', { name: 'Start over' }).press('Enter');
+    await assertFocused(input);
+    assert.equal(await retryMissed.isVisible(), false);
+    assert.equal(await keepMissed.isChecked(), false);
+    await finishWithOptedInMiss();
     await reviewPage.evaluate(() => { window.dispatchEvent(new Event('pagehide')); });
     assert.equal(await body.isVisible(), false);
     assert.equal(await prompt.textContent(), '');
     assert.equal(await answer.textContent(), '');
     assert.equal(await status.textContent(), '');
     assert.equal(await input.inputValue(), '');
+    assert.equal(await retryMissed.isVisible(), false);
+    assert.equal(await keepMissed.isChecked(), false);
     reviewPage.off('request', observe);
     assert.deepEqual(requests, [], 'Quick review must not make network requests.');
 
-    await input.fill(pairs);
-    await startReview.click();
-    await reveal.click();
+    await finishWithOptedInMiss();
     const restoredSession = reviewPage.waitForResponse(response =>
       response.url() === origin + '/api/owner/session' && response.request().method() === 'GET');
     await reviewPage.reload();
@@ -1693,9 +1746,14 @@ try {
     await panel.waitFor();
     assert.equal(await input.inputValue(), '');
     assert.equal(await answer.textContent(), '');
+    assert.equal(await retryMissed.isVisible(), false);
+    assert.equal(await keepMissed.isChecked(), false);
 
+    await keepMissed.check();
     await input.fill(pairs);
     await startReview.click();
+    await reveal.click();
+    await needs.click();
     await reveal.click();
     let finishFailedLogout;
     const heldLogout = new Promise(resolve => { finishFailedLogout = resolve; });
@@ -1755,6 +1813,9 @@ try {
     await panel.waitFor();
     assert.equal(await input.inputValue(), '');
     assert.equal(await answer.textContent(), '');
+    assert.equal(await retryMissed.isVisible(), false);
+    assert.equal(await keepMissed.isChecked(), false);
+    console.log('Browser Quick review: opt-in missed-only retry, one round, hidden answers and lifecycle clearing passed.');
 
     await input.fill('Synthetic unsent | Unsaved answer');
     await reviewPage.getByRole('button', { name: 'Sign out' }).click();
