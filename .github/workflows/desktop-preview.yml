@@ -16,6 +16,9 @@ on:
       - 'apps/desktop/src/study-store.mjs'
       - 'scripts/desktop-archive-electron-smoke.mjs'
       - 'scripts/desktop-staged-acceptance.mjs'
+      - 'scripts/desktop-installer-acceptance.mjs'
+      - 'scripts/desktop-test-package.mjs'
+      - 'test/desktop-test-package.test.ts'
       - 'scripts/stage-desktop-acceptance.mjs'
       - 'test/desktop-staging.test.ts'
       - '.github/workflows/desktop-preview.yml'
@@ -49,7 +52,7 @@ jobs:
           export TMPDIR="$test_root"
           export SYMIND_SMOKE_CLEANUP_BY_LAUNCHER=1
           xvfb-run -a "$RUNNER_TEMP/symind-electron/electron" scripts/desktop-archive-electron-smoke.mjs
-      - name: Launch two versioned staged executables and recover a synthetic archive
+      - name: Test staged launch, archive recovery and disposable installation
         run: |
           test_root=$(mktemp -d "$RUNNER_TEMP/symind-stage.XXXXXX")
           trap 'rm -rf -- "$test_root"' EXIT
@@ -59,6 +62,7 @@ jobs:
           sudo chown root:root "$v2/chrome-sandbox"
           sudo chmod 4755 "$v2/chrome-sandbox"
           xvfb-run -a node scripts/desktop-staged-acceptance.mjs "$RUNNER_TEMP/symind-electron" "$v2"
+          xvfb-run -a node scripts/desktop-installer-acceptance.mjs "$RUNNER_TEMP/symind-electron" "$v2" --github-ubuntu
   windows:
     runs-on: windows-2025
     timeout-minutes: 12
@@ -90,7 +94,7 @@ jobs:
             Remove-Item -LiteralPath $testRoot -Recurse -Force
           }
 
-      - name: Launch two versioned staged executables and recover a synthetic archive
+      - name: Test staged launch, archive recovery and disposable installation
         shell: pwsh
         run: |
           $first = Join-Path $env:RUNNER_TEMP 'symind-electron'
@@ -103,6 +107,8 @@ jobs:
             $second = Join-Path $root 'symind-v2'
             Expand-Archive -Path $zip -DestinationPath $second
             node scripts/desktop-staged-acceptance.mjs $first $second
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            node scripts/desktop-installer-acceptance.mjs $first $second
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
             Remove-Item -LiteralPath $root -Recurse -Force

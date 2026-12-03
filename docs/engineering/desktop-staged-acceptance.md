@@ -30,7 +30,34 @@ This writes only the two runtimes' previously nonexistent `resources/app`
 directories and a temporary synthetic profile. Discard the extracted test
 runtimes after the check; staging will not overwrite an existing app.
 
-Still open: signed Windows installer installation/upgrades, Debian and Ubuntu
-DEB installation/upgrades, a FUSE-mounted AppImage and an independently labeled
-extract-and-run path, real interactive OS dialogs, memory/launch measurements
-and durable local notes. This check does not exercise those.
+## Disposable installer acceptance in CI
+
+After both staged launches, CI builds the same synthetic versions as installers
+inside the runner's temporary storage. Nothing is uploaded or published. Both
+tests install v0.0.1 then upgrade in place to v0.0.2, compare the installed
+executable and manifest to the staged bytes, run the archive/backup/restore
+scenario from the *installed* executable and uninstall. SHA-256 checks verify
+uninstall leaves the original and restored synthetic databases unchanged.
+
+- **Ubuntu hosted runner:** standard `dpkg-deb` creates amd64 DEBs. CI audits
+  the archive for fixed payload paths, regular files and directories, and
+  exactly one control file (no maintainer scripts). `dpkg` uses an explicit
+  alternate installation root, database and log below the runner's temporary
+  directory. The installed Chromium sandbox retains its root-owned setuid mode;
+  the app launches as the normal runner user. Local Debian tests separately
+  exercise package-manager upgrade/purge on a fake executable, optionally via
+  `SYMIND_NAMESPACE_DPKG_UNIT=1 node --test test/desktop-test-package.test.ts`
+  for a root-owned DEB in a mapped user namespace. This is not a full native
+  Electron launch on Debian.
+- **Windows hosted runner:** the Windows Server 2025 runner's installed Inno
+  Setup 6 builds an unsigned current-user fixture. The test uses a unique
+  synthetic installation identity, temp output and installation directory, no
+  elevation, no post-install app launch by the installer, no normal Symind
+  profile, and checks user-only registration then removal. Do not install it
+  on your computer as a normal app.
+
+These fixtures are not the production package format, runtime or dependency
+decision. Still open: production Windows signing and desktop acceptance,
+production Debian/Ubuntu dependencies and actual Debian desktop launches,
+FUSE-mounted AppImage and separately labeled extract-and-run, real interactive
+OS dialogs, and durable local notes.
