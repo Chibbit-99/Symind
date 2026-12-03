@@ -168,13 +168,13 @@ try {
   const calendar = page.locator('#calendar-preview');
   const calendarFile = calendar.getByLabel('Choose a calendar export');
   const savedCalendar = calendar.locator('#calendar-saved-items');
+  const calendarFixture = (title, day) => Buffer.from([
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:local-fixture',
+    `DTSTART;VALUE=DATE:${day}`, `SUMMARY:${title}`,
+    'URL:https://example.test/calendar/synthetic', 'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n'));
   const loadCalendar = async (title, day) => {
-    const buffer = Buffer.from([
-      'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:local-fixture',
-      `DTSTART;VALUE=DATE:${day}`, `SUMMARY:${title}`,
-      'URL:https://example.test/calendar/synthetic', 'END:VEVENT', 'END:VCALENDAR', '',
-    ].join('\r\n'));
-    await calendarFile.setInputFiles({ name: 'synthetic.ics', mimeType: 'text/calendar', buffer });
+    await calendarFile.setInputFiles({ name: 'synthetic.ics', mimeType: 'text/calendar', buffer: calendarFixture(title, day) });
     await calendar.locator('#calendar-items').getByText(title, { exact: false }).waitFor();
   };
   await loadCalendar('Synthetic calendar import', '20270311');
@@ -186,8 +186,69 @@ try {
   await calendar.getByRole('button', { name: 'Save calendar on this browser' }).click();
   await savedCalendar.getByText('Synthetic calendar import · 2027-03-11 (all day)').waitFor();
   assert.equal(await calendar.locator('time').getAttribute('datetime'), '2027-03-10T23:59:00.000Z');
-  await page.reload();
+  const calendarStartup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+    const response = await page.waitForResponse(candidate =>
+      candidate.url() === origin + path && candidate.request().method() === 'GET');
+    assert.equal(response.status(), 200);
+    assert.equal(await response.finished(), null);
+  });
+  await Promise.all([...calendarStartup, page.reload()]);
   await savedCalendar.getByText('Synthetic calendar import', { exact: false }).waitFor();
+  const calendarRequests = [];
+  const observeCalendar = request => calendarRequests.push(request.method());
+  const clearCalendar = calendar.getByRole('button', { name: 'Clear preview' });
+  const calendarPreview = calendar.locator('#calendar-items');
+  const replaceCalendar = calendar.getByRole('button', { name: 'Replace saved calendar' });
+  const assertClearedPreview = async () => {
+    await calendar.getByText('Preview cleared. Nothing was saved or removed.', { exact: true }).waitFor();
+    assert.equal(await calendarFile.inputValue(), '');
+    assert.equal(await calendarPreview.textContent(), '');
+    assert.equal(await replaceCalendar.isDisabled(), true);
+    assert.equal(await clearCalendar.isVisible(), false);
+    await assertFocused(calendarFile);
+    await savedCalendar.getByText('Synthetic calendar import · 2027-03-11 (all day)', { exact: true }).waitFor();
+  };
+  page.on('request', observeCalendar);
+  try {
+    await loadCalendar('Synthetic discardable private preview', '20270312');
+    assert.equal(await replaceCalendar.isEnabled(), true);
+    await clearCalendar.press('Enter');
+    await assertClearedPreview();
+
+    // Hold the exact local File read after its bytes became available.
+    await page.evaluate(() => {
+      const originalRead = File.prototype.arrayBuffer;
+      const descriptor = Object.getOwnPropertyDescriptor(File.prototype, 'arrayBuffer');
+      File.prototype.arrayBuffer = async function () {
+        if (this.name !== 'synthetic-held-preview.ics') return originalRead.call(this);
+        const bytes = await originalRead.call(this);
+        await new Promise(resolve => { window.releaseCalendarPreviewRead = resolve; });
+        if (descriptor) Object.defineProperty(File.prototype, 'arrayBuffer', descriptor);
+        else Reflect.deleteProperty(File.prototype, 'arrayBuffer');
+        return bytes;
+      };
+    });
+    await calendarFile.setInputFiles({ name: 'synthetic-held-preview.ics', mimeType: 'text/calendar',
+      buffer: calendarFixture('Synthetic stale hidden preview', '20270312') });
+    await page.waitForFunction(() => typeof window.releaseCalendarPreviewRead === 'function');
+    await calendar.getByText('Reading the file on this device…', { exact: true }).waitFor();
+    await clearCalendar.press('Enter');
+    await assertClearedPreview();
+    await page.evaluate(async () => {
+      window.releaseCalendarPreviewRead();
+      delete window.releaseCalendarPreviewRead;
+      await new Promise(resolve => requestAnimationFrame(resolve));
+    });
+    await assertClearedPreview();
+    assert.deepEqual(calendarRequests, [], 'Reading or clearing local calendar previews must not make requests.');
+  } finally {
+    page.off('request', observeCalendar);
+  }
+  await page.reload();
+  await savedCalendar.getByText('Synthetic calendar import · 2027-03-11 (all day)', { exact: true }).waitFor();
+  assert.equal(await calendarPreview.textContent(), '');
+  assert.equal(await calendarFile.inputValue(), '');
+  console.log('Browser calendar previews: clear confirmed, withheld read ignored, saved copy retained and no upload.');
   await calendarFile.setInputFiles({ name: 'invalid.ics', mimeType: 'text/calendar', buffer: Buffer.from('not a calendar') });
   assert.equal(await calendar.getByRole('button', { name: 'Replace saved calendar' }).isDisabled(), true);
   await savedCalendar.getByText('Synthetic calendar import', { exact: false }).waitFor();
