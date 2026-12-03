@@ -208,3 +208,35 @@ synthetic SQLite operation tests. The Windows test parses the dialog script
 and loads the platform assembly without opening a window. A packaged native
 window, platform-owned modal behavior and interactive chooser smoke tests on
 Windows, Debian and Ubuntu are still pending.
+
+### Development-only native archive preview
+
+This removable Electron spike exercises the bundled archive panel in a real
+window; it is not the companion's production runtime or the optional
+Playwright mini-browser. Normal `npm ci` and web builds do not install
+Electron. Download and extract the official
+[Electron 44.12.0](https://github.com/electron/electron/releases/tag/v44.12.0)
+archive on your own desktop, and compare the ZIP to its published
+`SHASUMS256.txt` before using it. The x64 archive digests are:
+
+| Runtime | SHA-256 |
+| --- | --- |
+| Linux x64 | `7ce1ba9002735ab63b0de94c176a269c3a95b97e5169e6a4d1867f2105ac21a3` |
+| Windows x64 | `33a8872e1b50a4e82ed68f7d248bd2f42f5d0eb57b4cd345bead1953d59c3191` |
+
+From the repository, run `/path/to/electron apps/desktop/dev/archive-preview.mjs`
+(or the extracted `electron.exe` on Windows). The preview creates only a
+disposable synthetic study archive and uses Electron's parent-window file
+dialogs, separate from the previously tested PowerShell and Zenity adapter.
+The dialog choices and SQLite work stay in the trusted host. Nothing is
+uploaded or served on a port. Preview backups or exports you explicitly
+save outside the disposable profile remain on the device.
+
+Use `node --test test/archive-window-policy.test.ts` for local protocol and
+frame checks. To exercise a real window with synthetic file selections and
+SQLite, run the same verified executable with
+`scripts/desktop-archive-electron-smoke.mjs` (Linux needs a display, such as
+Xvfb, and a working Chromium sandbox). The separate, path-filtered desktop
+development workflow verifies the external binary before its smoke. The
+smoke does not open interactive file dialogs. Product shell selection,
+installer tests and interactive native-dialog acceptance are still pending.

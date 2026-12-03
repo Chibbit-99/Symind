@@ -1,0 +1,124 @@
+// Development-only Electron spike. Not a runtime or packaging choice for the
+// companion or the separately installed Playwright mini-browser.
+import { randomUUID } from 'node:crypto';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { app, BrowserWindow, dialog, ipcMain, protocol, session } from 'electron';
+import { ARCHIVE_PANEL_URL, createArchiveHost } from '../src/archive-host.mjs';
+import {
+  ARCHIVE_CHANNEL, ARCHIVE_ELECTRON_VERSION, archiveAssetResponse, isArchiveRequest, trustedArchiveFrame,
+} from './archive-window-policy.mjs';
+
+if (process.versions.electron !== ARCHIVE_ELECTRON_VERSION) {
+  throw new Error(`The development archive window requires Electron ${ARCHIVE_ELECTRON_VERSION}.`);
+}
+app.enableSandbox();
+app.commandLine.appendSwitch('disable-background-networking');
+protocol.registerSchemesAsPrivileged([{ scheme: 'symind', privileges: { standard: true, secure: true } }]);
+
+export const archivePreload = fileURLToPath(new URL('./archive-preload.cjs', import.meta.url));
+
+function windowDialogs(window, archivePath) {
+  const directory = dirname(archivePath);
+  const filters = extensions => [{ name: 'Symind files', extensions }];
+  const pickOne = result => !result.canceled && result.filePaths.length === 1 ? result.filePaths[0] : null;
+
+  return {
+    async selectFolder({ title, detail }) {
+      return pickOne(await dialog.showOpenDialog(window, {
+        title, message: detail, defaultPath: directory, properties: ['openDirectory', 'dontAddToRecent'],
+      }));
+    },
+    async openFile({ title, extensions }) {
+      return pickOne(await dialog.showOpenDialog(window, {
+        title, defaultPath: directory, filters: filters(extensions), properties: ['openFile', 'dontAddToRecent'],
+      }));
+    },
+    async saveFile({ title, detail, suggestedName, extensions }) {
+      const result = await dialog.showSaveDialog(window, {
+        title, message: detail, defaultPath: join(directory, suggestedName),
+        filters: filters(extensions), properties: ['dontAddToRecent'],
+      });
+      return result.canceled ? null : result.filePath ?? null;
+    },
+  };
+}
+
+export async function openArchiveWindow({ archivePath, dialogs, show = true }) {
+  await app.whenReady();
+  const scope = session.fromPartition(`symind-archive-dev-${randomUUID()}`, { cache: false });
+  scope.protocol.handle('symind', archiveAssetResponse);
+  scope.webRequest.onBeforeRequest((request, callback) => {
+    callback({ cancel: !isArchiveRequest(request.url, request.method) });
+  });
+  scope.setPermissionCheckHandler(() => false);
+  scope.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  scope.setDevicePermissionHandler(() => false);
+  scope.on('will-download', event => event.preventDefault());
+
+  const window = new BrowserWindow({
+    width: 900, height: 720, minWidth: 320, show: false,
+    title: 'Symind archive development preview',
+    webPreferences: {
+      session: scope, preload: archivePreload, sandbox: true, contextIsolation: true,
+      nodeIntegration: false, webSecurity: true, webviewTag: false, devTools: false, spellcheck: false,
+    },
+  });
+  window.removeMenu();
+  const contents = window.webContents;
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  for (const event of ['will-navigate', 'will-frame-navigate', 'will-redirect', 'will-attach-webview']) {
+    contents.on(event, details => details.preventDefault());
+  }
+
+  let host;
+  const active = new Set();
+  const closed = Promise.withResolvers();
+  const revoke = () => {
+    host?.dispose();
+    host = undefined;
+  };
+  // This spike supports one document per window. Any subsequent navigation,
+  // including a same-document navigation, revokes it rather than rebinding.
+  contents.on('did-start-navigation', revoke);
+  contents.on('did-navigate-in-page', revoke);
+  contents.on('render-process-gone', revoke);
+
+  let handlerInstalled = false;
+  window.once('closed', () => {
+    revoke();
+    if (handlerInstalled) ipcMain.removeHandler(ARCHIVE_CHANNEL);
+    scope.protocol.unhandle('symind');
+    void Promise.allSettled([...active]).then(() => closed.resolve());
+  });
+
+  try {
+    await window.loadURL(ARCHIVE_PANEL_URL);
+    const expectedFrame = trustedArchiveFrame(contents, contents, contents.mainFrame);
+    if (!expectedFrame) throw new Error('The trusted archive document did not load.');
+    const windowToken = Object.freeze({});
+    const documentToken = Object.freeze({});
+    const identify = (sender, frame) => trustedArchiveFrame(contents, sender, frame) === expectedFrame
+      ? { windowToken, documentToken, isMainFrame: true, url: ARCHIVE_PANEL_URL }
+      : null;
+
+    host = createArchiveHost({
+      archivePath, windowToken, documentToken,
+      readLivePanel: () => contents.isDestroyed() ? null : identify(contents, contents.mainFrame),
+      dialogs: dialogs ?? windowDialogs(window, archivePath),
+    });
+    ipcMain.handle(ARCHIVE_CHANNEL, async (event, ...args) => {
+      if (!host) return { status: 'denied' };
+      const operation = host.dispatch(identify(event.sender, event.senderFrame), ...args);
+      active.add(operation);
+      try { return await operation; }
+      finally { active.delete(operation); }
+    });
+    handlerInstalled = true;
+    if (show) window.show();
+    return { window, closed: closed.promise };
+  } catch (error) {
+    if (!window.isDestroyed()) window.destroy();
+    throw error;
+  }
+}

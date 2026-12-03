@@ -1,0 +1,63 @@
+name: Desktop archive development smoke
+
+on:
+  pull_request:
+    paths:
+      - 'apps/desktop/dev/**'
+      - 'apps/desktop/renderer/archive.*'
+      - 'apps/desktop/src/archive-host.mjs'
+      - 'apps/desktop/src/archive-actions.mjs'
+      - 'apps/desktop/src/archive-files.mjs'
+      - 'apps/desktop/src/archive-pickers.mjs'
+      - 'apps/desktop/src/study-store.mjs'
+      - 'test/archive-window-policy.test.ts'
+      - 'apps/desktop/src/archive-storage*.mjs'
+      - 'scripts/desktop-archive-electron-smoke.mjs'
+      - '.github/workflows/desktop-preview.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the pinned external Electron runtime
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir symind-electron
+          curl --proto '=https' --fail --silent --show-error --location --retry 3 -o symind-electron.zip \
+            https://github.com/electron/electron/releases/download/v44.12.0/electron-v44.12.0-linux-x64.zip
+          echo '7ce1ba9002735ab63b0de94c176a269c3a95b97e5169e6a4d1867f2105ac21a3  symind-electron.zip' | sha256sum --check
+          unzip -q symind-electron.zip -d symind-electron
+          sudo chown root:root symind-electron/chrome-sandbox
+          sudo chmod 4755 symind-electron/chrome-sandbox
+      - name: Run the development window with synthetic data
+        run: |
+          xvfb-run -a "$RUNNER_TEMP/symind-electron/electron" scripts/desktop-archive-electron-smoke.mjs
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the pinned external Electron runtime
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'symind-electron.zip'
+          Invoke-WebRequest -Uri 'https://github.com/electron/electron/releases/download/v44.12.0/electron-v44.12.0-win32-x64.zip' -OutFile $zip
+          $expected = '33a8872e1b50a4e82ed68f7d248bd2f42f5d0eb57b4cd345bead1953d59c3191'
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'Electron SHA-256 mismatch.' }
+          Expand-Archive -Path $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'symind-electron')
+      - name: Run the development window with synthetic data
+        shell: pwsh
+        run: |
+          $electron = Join-Path $env:RUNNER_TEMP 'symind-electron/electron.exe'
+          $process = Start-Process -FilePath $electron -ArgumentList 'scripts/desktop-archive-electron-smoke.mjs' -NoNewWindow -Wait -PassThru
+          if ($process.ExitCode -ne 0) { exit $process.ExitCode }
