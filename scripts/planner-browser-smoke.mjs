@@ -967,10 +967,20 @@ try {
     } finally {
       await queryPage.close();
     }
+    await offlinePage.getByText('Worker connected', { exact: true }).waitFor();
+    const offlineHelp = offlinePage.locator('#offline-local-help');
+    assert.equal(await offlineHelp.isVisible(), false);
     await offlinePage.getByLabel('Owner access token').fill(token);
-    await offlinePage.getByRole('button', { name: 'Sign in' }).click();
+    const offlineStartup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await offlinePage.waitForResponse(candidate =>
+        candidate.url() === origin + path && candidate.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await Promise.all([...offlineStartup, offlinePage.getByRole('button', { name: 'Sign in' }).click()]);
     await offlinePage.getByText('Signed in as the owner.', { exact: true }).waitFor();
     const offlineDraft = 'Synthetic draft kept through offline fallback';
+    const editedOfflineDraft = 'Synthetic draft edited while actually offline';
     const offlineDraftForm = offlinePage.locator('#draft-form');
     await offlineDraftForm.getByLabel('Title').fill(offlineDraft);
     await offlineDraftForm.getByLabel('Due date').fill('2024-08-11');
@@ -982,7 +992,31 @@ try {
     assert.equal(signedInSession.headers()['cache-control'], 'no-store');
     assert.deepEqual(await offlinePage.evaluate(() => caches.keys()), []);
 
+    const offlineRequests = [];
+    const observeOfflineWork = request => offlineRequests.push(request.method());
+    offlinePage.on('request', observeOfflineWork);
+    try {
+      await offline.setOffline(true);
+      await offlinePage.getByText('Browser offline', { exact: true }).waitFor();
+      assert.equal(await offlinePage.evaluate(() => navigator.onLine), false);
+      await offlineHelp.waitFor();
+      const edit = offlinePage.getByRole('form', { name: 'Edit a manual deadline' });
+      await offlinePage.getByRole('button', { name: 'Edit: ' + offlineDraft, exact: true }).press('Enter');
+      await edit.getByLabel('Title', { exact: true }).fill(editedOfflineDraft);
+      await edit.getByRole('button', { name: 'Save changes' }).press('Enter');
+      const draftRows = offlinePage.locator('#draft-groups');
+      await draftRows.getByText(editedOfflineDraft + ' · Due 2024-08-11', { exact: true }).waitFor();
+      assert.equal(await draftRows.getByText(offlineDraft, { exact: false }).count(), 0);
+      await offline.setOffline(false);
+      await offlinePage.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
+      assert.equal(await offlineHelp.isVisible(), false);
+      assert.deepEqual(offlineRequests, [], 'Offline edits and browser connectivity changes must not send requests.');
+    } finally {
+      offlinePage.off('request', observeOfflineWork);
+    }
+
     await offline.setOffline(true);
+    await offlinePage.getByText('Browser offline', { exact: true }).waitFor();
     assert.equal(await offlinePage.evaluate(async () => {
       try { await fetch('/api/owner/session', { cache: 'no-store' }); return false; }
       catch { return true; }
@@ -993,15 +1027,17 @@ try {
     assert.equal(fallback?.headers()['cache-control'], 'no-store');
     await offlinePage.getByRole('heading', { name: 'Symind is offline' }).waitFor();
     assert.equal(await offlinePage.locator('script, form, input, #planner').count(), 0);
-    assert.equal((await offlinePage.locator('body').innerText()).includes(offlineDraft), false);
+    const publicText = await offlinePage.locator('body').innerText();
+    assert.equal(publicText.includes(offlineDraft), false);
+    assert.equal(publicText.includes(editedOfflineDraft), false);
     assert.deepEqual(await offlinePage.evaluate(() => caches.keys()), []);
 
     await offline.setOffline(false);
     const recovered = await offlinePage.reload();
     assert.equal(recovered?.status(), 200);
     await offlinePage.getByText('Signed in as the owner.', { exact: true }).waitFor();
-    await offlinePage.locator('#draft-groups').getByText(offlineDraft, { exact: false }).first().waitFor();
-    console.log('Browser offline fallback: public document only, owner API stays network-only, reconnect restores local draft.');
+    await offlinePage.locator('#draft-groups').getByText(editedOfflineDraft + ' · Due 2024-08-11', { exact: true }).waitFor();
+    console.log('Browser offline: draft edits persisted; reload stayed public, owner API network-only, no caching.');
   } finally {
     await offline.close();
   }
