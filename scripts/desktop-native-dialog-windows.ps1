@@ -36,6 +36,11 @@ public static class SymindChooserWin32 {
     private delegate bool EnumCallback(IntPtr hwnd, IntPtr arg);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumCallback callback, IntPtr arg);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr child);
+    [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr dialog, int id);
+    [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr control);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumCallback callback, IntPtr arg);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
@@ -76,6 +81,40 @@ public static class SymindChooserWin32 {
     private static bool IsOwnedByProcess(IntPtr hwnd, uint expectedPid) {
         uint pid;
         return GetWindowThreadProcessId(hwnd, out pid) != 0 && pid == expectedPid;
+    }
+
+    public static bool VisibleChild(IntPtr dialog, IntPtr control, uint pid) {
+        return control != IntPtr.Zero && IsOwnedByProcess(dialog, pid) && IsOwnedByProcess(control, pid) &&
+            IsChild(dialog, control) && IsWindowVisible(control) && IsWindowEnabled(control);
+    }
+
+    public static IntPtr FindControl(IntPtr dialog, uint pid, int id, bool edit) {
+        if (!IsOwnedByProcess(dialog, pid) || !IsWindowVisible(dialog)) return IntPtr.Zero;
+        Func<IntPtr, bool> matches = delegate(IntPtr control) {
+            if (!VisibleChild(dialog, control, pid) || GetDlgCtrlID(control) != id) return false;
+            var kind = new StringBuilder(32);
+            GetClassName(control, kind, kind.Capacity);
+            return String.Equals(kind.ToString(), edit ? "Edit" : "Button", StringComparison.OrdinalIgnoreCase);
+        };
+        var direct = GetDlgItem(dialog, id);
+        if (matches(direct)) return direct;
+        if (!edit) return IntPtr.Zero;
+
+        // Some Common Item Dialog providers host the filename Edit inside a
+        // ComboBox, not as an immediate HWND child of the dialog.
+        var result = IntPtr.Zero;
+        bool ambiguous = false;
+        EnumChildWindows(dialog, delegate(IntPtr control, IntPtr arg) {
+            if (!matches(control)) return true;
+            if (result != IntPtr.Zero) {
+                ambiguous = true;
+                return false;
+            }
+            result = control;
+            return true;
+        }, IntPtr.Zero);
+        if (ambiguous) throw new InvalidOperationException("The native file name Edit control is ambiguous.");
+        return result;
     }
 
     public static IntPtr Find(IntPtr parent, uint pid, IntPtr excluded) {
@@ -157,6 +196,9 @@ function Wait-For($Phase, [scriptblock]$Read) {
     if ($null -ne $value) { return $value }
     Start-Sleep -Milliseconds 100
   } while ($watch.Elapsed.TotalSeconds -lt 12)
+  if ($Phase -like 'the scoped*') {
+    throw "Timed out waiting for $Phase (verified scope evidence: $script:ControlEvidence)."
+  }
   throw "Timed out waiting for $Phase."
 }
 
@@ -178,30 +220,61 @@ function Read-Dialog([IntPtr]$Parent, [IntPtr]$Excluded) {
   return $handle
 }
 
+$script:ControlEvidence = 'none'
 function Read-Controls([IntPtr]$Parent, [IntPtr]$Window, [IntPtr]$Excluded, $Role) {
-  if ((Read-Dialog $Parent $Excluded) -ne $Window) { return $null }
+  if ((Read-Dialog $Parent $Excluded) -ne $Window) {
+    $script:ControlEvidence = 'dialog identity no longer matched'
+    return $null
+  }
+  $edit = $Role -eq 'file name'
+  $id = if ($edit) { 1001 } elseif ($Role -eq 'save') { 1 } else { 2 }
+  $type = if ($edit) { [System.Windows.Automation.ControlType]::Edit } else { [System.Windows.Automation.ControlType]::Button }
+  $usage = if ($edit) { [System.Windows.Automation.ValuePattern]::Pattern } else { [System.Windows.Automation.InvokePattern]::Pattern }
+  $control = [SymindChooserWin32]::FindControl($Window, [uint32]$ElectronPid, $id, $edit)
+  $native = if ($control -eq [IntPtr]::Zero) { 'not found' } else { 'found; provider unsuitable' }
   try {
+    if ($control -ne [IntPtr]::Zero) {
+      $direct = [System.Windows.Automation.AutomationElement]::FromHandle($control)
+      $candidate = $null
+      if ($null -ne $direct -and $direct.Current.ProcessId -eq $ElectronPid -and $direct.Current.IsEnabled -and
+          $direct.Current.ControlType -eq $type -and $direct.TryGetCurrentPattern($usage, [ref]$candidate)) {
+        $script:ControlEvidence = 'visible native child HWND with required UIA pattern'
+        return $direct
+      }
+    }
     $element = [System.Windows.Automation.AutomationElement]::FromHandle($Window)
-    if ($null -eq $element -or $element.Current.ProcessId -ne $ElectronPid) { return $null }
-    $type = if ($Role -eq 'file name') { [System.Windows.Automation.ControlType]::Edit } else { [System.Windows.Automation.ControlType]::Button }
+    if ($null -eq $element -or $element.Current.ProcessId -ne $ElectronPid) {
+      $script:ControlEvidence = "native control $native; dialog UIA provider not bound to test process"
+      return $null
+    }
     $condition = [System.Windows.Automation.PropertyCondition]::new(
       [System.Windows.Automation.AutomationElement]::ControlTypeProperty, $type)
     $items = $element.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
-    $selected = @(
+    $sameProcess = 0
+    $roleMatches = 0
+    $usable = @(
       foreach ($item in $items) {
         $current = $item.Current
-        if (-not $current.IsEnabled -or $current.IsOffscreen -or $current.ProcessId -ne $ElectronPid) { continue }
-        if ($Role -eq 'file name') {
-          if ($current.AutomationId -eq '1001' -or $current.Name -in @('File name:', 'File name')) { $item }
-        } elseif (($Role -eq 'save' -and $current.AutomationId -eq '1' -and $current.Name -eq 'Save') -or
-            ($Role -eq 'cancel' -and $current.AutomationId -eq '2' -and $current.Name -eq 'Cancel')) {
-          $item
-        }
+        if ($current.ProcessId -ne $ElectronPid) { continue }
+        $sameProcess++
+        $name = ((([string]$current.Name) -replace '&', '').Trim()).TrimEnd(':')
+        # Fallback is a unique, semantically named control inside the already
+        # verified dialog, not an unscoped AutomationId or a global key press.
+        if ($name -ne $Role) { continue }
+        $roleMatches++
+        if (-not $current.IsEnabled) { continue }
+        if ($current.NativeWindowHandle -ne 0) {
+          if (-not [SymindChooserWin32]::VisibleChild($Window, [IntPtr]$current.NativeWindowHandle, [uint32]$ElectronPid)) { continue }
+        } elseif ($current.IsOffscreen) { continue }
+        $pattern = $null
+        if ($item.TryGetCurrentPattern($usage, [ref]$pattern)) { $item }
       }
     )
-    if ($selected.Count -gt 1) { throw "The scoped Windows $Role control is ambiguous." }
-    if ($selected.Count -eq 1) { return $selected[0] }
+    $script:ControlEvidence = "native control $native; $($items.Count) controls of required type, $sameProcess owned, $roleMatches semantic matches, $($usable.Count) actionable"
+    if ($usable.Count -gt 1) { throw "The scoped Windows $Role control is ambiguous." }
+    if ($usable.Count -eq 1) { return $usable[0] }
   } catch [System.Windows.Automation.ElementNotAvailableException] {
+    $script:ControlEvidence = "native control $native; UIA element was replaced"
     return $null
   }
   return $null
@@ -215,6 +288,7 @@ function Invoke-Button([IntPtr]$Parent, [IntPtr]$Window, [IntPtr]$Excluded, $Rol
     throw "The scoped Windows $Role button does not support UI Automation Invoke."
   }
   $pattern.Invoke()
+  Write-Output "Scoped $Role control matched ($script:ControlEvidence)."
 }
 
 try {
@@ -233,6 +307,7 @@ try {
     throw 'The scoped Windows file name input does not support editable UI Automation Value.'
   }
   $target = Join-Path $FixtureRoot 'data\Symind\nativechooser.json'
+  Write-Output "Scoped file name control matched ($script:ControlEvidence)."
   $field.SetValue($target)
   if ($field.Current.Value -cne $target) { throw 'The scoped Windows file name field did not retain the synthetic target.' }
   Invoke-Button $parent $second $first 'save'
