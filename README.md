@@ -158,3 +158,8 @@ Local note search uses the word index by default. A single Japanese term of
 sentence. This mode scans local notes and returns at most 30 results; it does
 not do transliteration or kana conversion. For a synthetic timing sample, run
 `node scripts/bench-study-search.mjs`. No note content leaves the device.
+
+The desktop host can reuse the archive file operations without a shell
+command. Its action interface accepts an operation name, obtains paths from
+trusted file pickers, and returns only status and recovered note counts to
+the interface. No GUI, native picker, or packaging is enabled yet.

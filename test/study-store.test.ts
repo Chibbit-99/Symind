@@ -6,6 +6,8 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { archiveFileOperation } from '../apps/desktop/src/archive-files.mjs';
+import { createArchiveActions } from '../apps/desktop/src/archive-actions.mjs';
 import { desktopArchivePath } from '../apps/desktop/src/archive-path.mjs';
 import { openStudyStore } from '../apps/desktop/src/study-store.mjs';
 
@@ -317,5 +319,53 @@ test('Japanese search finds short kana and kanji inside sentences while keeping 
       assert.deepEqual(reader.search('ねこ'), []);
       assert.deepEqual(reader.search('いぬ').map(row => row.id), [sentence.id]);
     } finally { reader.close(); }
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test('desktop archive actions use trusted file selections and redact failures', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'symind-archive-actions-'));
+  const primary = join(folder, 'primary.sqlite');
+  const json = join(folder, 'offline-notes.json');
+  const recovery = join(folder, 'separate archive.sqlite');
+  try {
+    const original = openStudyStore(primary);
+    const note = original.create({ title: 'Synthetic desktop note', body: 'One two three' });
+    original.close();
+    let destination: string | null = null;
+    let source: string | null = null;
+    let selectedDestinations = 0;
+    let unlocked = () => {};
+    let pickerDelay: Promise<void> | undefined;
+    const invoke = createArchiveActions({
+      archivePath: primary,
+      chooseSource: () => source,
+      chooseDestination: async () => {
+        selectedDestinations++;
+        await pickerDelay;
+        return destination;
+      },
+      runOnStorage: async (command: string, input: string, output: string) => archiveFileOperation(command, input, output),
+    });
+    assert.deepEqual(await invoke('invalid'), { status: 'unsupported' });
+    assert.deepEqual(await invoke('restore-sqlite'), { status: 'cancelled' });
+    assert.equal(selectedDestinations, 0);
+    assert.deepEqual(await invoke('export'), { status: 'cancelled' });
+    assert(!existsSync(json));
+    pickerDelay = new Promise(resolve => { unlocked = resolve; });
+    destination = json;
+    const running = invoke('export');
+    assert.deepEqual(await invoke('backup'), { status: 'busy' });
+    unlocked();
+    assert.deepEqual(await running, { status: 'complete' });
+    assert.deepEqual(await invoke('export'), { status: 'destination_exists' });
+    source = join(folder, 'missing.json');
+    destination = recovery;
+    assert.deepEqual(await invoke('restore-json'), { status: 'failed' });
+    assert(!existsSync(recovery));
+    source = json;
+    assert.deepEqual(await invoke('restore-json'), { status: 'complete', count: 1 });
+    const restored = openStudyStore(recovery);
+    try { assert.deepEqual(restored.read(note.id), note); }
+    finally { restored.close(); }
   } finally { rmSync(folder, { recursive: true, force: true }); }
 });
