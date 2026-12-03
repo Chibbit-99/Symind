@@ -64,3 +64,24 @@ checks the intended Worker responses, exact archived web assets, a migrated
 D1 table, and a synthetic owner sign-in/sign-out round trip. Test state and
 credentials are temporary. No Cloudflare account is used. The ZIP itself is
 standard and can also be extracted on Windows.
+
+## Rehearse upgrading an existing local D1 state
+
+The same smoke test has a second, synthetic-only phase. It creates local D1
+from the package's migrations through 0008, seeds a disabled source, paused goal,
+working snapshot and read inbox item, then checkpoints the complete persistence
+directory. It applies the current package's migrations to the candidate, checks
+that migration 0009 added its nullable baseline field without losing existing
+rows, and confirms a second apply changes neither the recorded migrations nor
+the fixture rows. It restores the pre-upgrade checkpoint into a different
+empty directory and checks the prior schema, migration history, and rows
+without modifying the checkpoint or replacing the upgraded directory.
+
+For a disposable local rehearsal, stop every process using the persistence
+directory before copying it. Keep the complete pre-change directory separate
+from the candidate and test a recovery in a new directory, never by copying
+over the only working data. This verifies recovery of pre-upgrade `--local`
+state with the pinned Wrangler version. It does not run an older Worker
+against a newer schema, undo a remote D1 migration, or validate any production
+deployment or rollback. The separate desktop SQLite archive is not part of
+this exercise.
