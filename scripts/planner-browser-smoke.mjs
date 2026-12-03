@@ -266,8 +266,8 @@ try {
   assert.equal(await page.locator('#weekly-agenda-days').textContent(), '');
   assert.equal(await nextStudy.isVisible(), false);
   assert.equal(await page.locator('#next-study-status').textContent(), '');
-  assert.equal(await nextChecked.textContent(), '');
-  assert.equal(await nextChecked.getAttribute('datetime'), null);
+  assert.equal(await page.locator('#next-study-checked').textContent(), '');
+  assert.equal(await page.locator('#next-study-checked').getAttribute('datetime'), null);
   assert.equal(await page.locator('#next-study-details').getAttribute('href'), null);
   assert.equal(await page.locator('#next-study-refresh').isDisabled(), true);
   console.log('Browser next study action: transparent priorities, no requests, and sign-out clearing passed.');
