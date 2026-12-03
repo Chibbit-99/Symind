@@ -228,6 +228,74 @@ async function exerciseGtkBackup(root, archivePath, version) {
   }
 }
 
+async function exerciseGtkRecovery(root, archivePath, version) {
+  assert(process.platform === 'linux' && process.getuid() > 0 && version === '0.0.1');
+  app.commandLine.appendSwitch('xdg-portal-required-version', '999');
+  app.commandLine.appendSwitch('gtk-version', '3');
+  const fixtures = join(root, 'recovery-fixtures');
+  const backupFolder = join(fixtures, 'backup');
+  const outputFolder = join(fixtures, 'recovered');
+  const sourcePath = join(backupFolder, 'symind-study.sqlite');
+  const destination = join(outputFolder, 'native-recovered.sqlite');
+  mkdirSync(fixtures, { mode: 0o700 });
+  mkdirSync(outputFolder, { mode: 0o700 });
+
+  closeSync(openSync(archivePath, 'wx', 0o600));
+  const current = openStudyStore(archivePath);
+  let currentNote;
+  try { currentNote = current.create({ title, body }); }
+  finally { current.close(); }
+  const producer = openStudyStore(join(fixtures, 'backup-origin.sqlite'));
+  let expected;
+  try {
+    const note = producer.create({ title: 'Synthetic physics recovery note', body: 'Initial fixture.' });
+    expected = producer.update(note.id, note.revision, { title: note.title, body: 'The recovered pendulum study note.' });
+    assert(expected);
+    producer.backupToNewFolder(backupFolder);
+  } finally { producer.close(); }
+
+  assert.deepEqual(await readdir(outputFolder), []);
+  const original = await readFile(archivePath);
+  const backup = await readFile(sourcePath);
+  phase = 'loading the real GTK SQLite recovery test window';
+  const preview = await openArchiveWindow({ archivePath, disposableRecovery: { source: sourcePath, destination } });
+  try {
+    const native = preview.window.getNativeWindowHandle();
+    assert(native.length === 4 || native.length === 8);
+    const parentXid = native.readUInt32LE(0);
+    assert(parentXid > 0 && (native.length === 4 || native.readUInt32LE(4) === 0));
+    const { webContents } = preview.window;
+    phase = 'awaiting the real GTK backup source and new recovery destination';
+    await writeFile(join(root, 'gtk-open-ready'), String(parentXid), { flag: 'wx', mode: 0o600 });
+    await webContents.executeJavaScript("document.querySelector('[data-command=restore-sqlite]').click()");
+    let finished = false;
+    for (let i = 0; i < 200; i++) {
+      const status = await webContents.executeJavaScript("document.querySelector('#archive-status').textContent");
+      if (status === 'Recovered 1 note to a separate archive. Your current archive is unchanged.') {
+        finished = true;
+        break;
+      }
+      if (!status.startsWith('Recovering')) throw new Error('Unexpected GTK SQLite recovery completion state.');
+      await wait(100);
+    }
+    assert(finished, 'Expected GTK SQLite recovery status did not appear.');
+    assert.deepEqual(await readdir(outputFolder), ['native-recovered.sqlite']);
+    assert(lstatSync(destination).isFile());
+    const restored = openStudyStore(destination, { readOnly: true });
+    try {
+      assert.deepEqual(restored.read(expected.id), expected);
+      assert.deepEqual(restored.search('pendulum').map(note => note.id), [expected.id]);
+      assert.equal(restored.read(currentNote.id), null);
+      assert.deepEqual(restored.search('metamorphic'), []);
+    } finally { restored.close(); }
+    assert.deepEqual(await readFile(archivePath), original);
+    assert.deepEqual(await readFile(sourcePath), backup);
+    console.log('Real GTK source and destination dialogs recovered the exact searchable note to a new SQLite file; current archive and backup were unchanged.');
+  } finally {
+    await preview.close();
+  }
+}
+
 async function exercise() {
   const root = acceptanceRoot();
   const version = app.getVersion();
@@ -248,6 +316,10 @@ async function exercise() {
   }
   if (process.env.SYMIND_NATIVE_DIALOG_MODE === 'gtk-backup') {
     await exerciseGtkBackup(root, archivePath, version);
+    return;
+  }
+  if (process.env.SYMIND_NATIVE_DIALOG_MODE === 'gtk-restore') {
+    await exerciseGtkRecovery(root, archivePath, version);
     return;
   }
   const backupParent = join(root, 'backup');

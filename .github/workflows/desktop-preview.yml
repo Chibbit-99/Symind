@@ -91,6 +91,13 @@ jobs:
           export TMPDIR="$root"
           xvfb-run -a -s '-screen 0 1280x1024x24 -nolisten tcp' \
             node scripts/desktop-native-dialog-acceptance.mjs "$RUNNER_TEMP/symind-electron" backup
+      - name: Exercise actual GTK SQLite recovery open and save on a private display
+        run: |
+          root=$(mktemp -d "$RUNNER_TEMP/symind-gtk-restore.XXXXXX")
+          trap 'rm -rf -- "$root"' EXIT
+          export TMPDIR="$root"
+          xvfb-run -a -s '-screen 0 1280x1024x24 -nolisten tcp' \
+            node scripts/desktop-native-dialog-acceptance.mjs "$RUNNER_TEMP/symind-electron" restore
   windows:
     runs-on: windows-2025
     timeout-minutes: 12

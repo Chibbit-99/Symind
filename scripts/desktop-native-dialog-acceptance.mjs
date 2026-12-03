@@ -8,7 +8,7 @@ import { assertStagedAcceptance } from './desktop-test-package.mjs';
 
 const [, , staged, scenario = 'export', ...extra] = process.argv;
 if (process.platform !== 'linux' || process.getuid() === 0 || process.env.GITHUB_ACTIONS !== 'true' ||
-    process.env.RUNNER_ENVIRONMENT !== 'github-hosted' || !staged || !isAbsolute(staged) || extra.length || !['export', 'backup'].includes(scenario)) {
+    process.env.RUNNER_ENVIRONMENT !== 'github-hosted' || !staged || !isAbsolute(staged) || extra.length || !['export', 'backup', 'restore'].includes(scenario)) {
   throw new Error('GTK dialog automation is only for a disposable, non-root hosted Linux CI display.');
 }
 const display = process.env.DISPLAY;

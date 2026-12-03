@@ -104,7 +104,7 @@ JSON, checks the exact made-up note, and confirms the original SQLite bytes
 are unchanged. Unexpected chooser absence, focus or export outcomes fail CI.
 
 This checks the GTK 3 / X11 fallback only, not an installed/physical desktop,
-Windows, KDE, Wayland portals, or the native open picker used by recovery. The existing injected-path installer tests do not mark any
+Windows, KDE or Wayland portals. SQLite recovery is tested separately below. The existing injected-path installer tests do not mark any
 of those as complete. The AppImage test separately verified both non-root
 read-only FUSE-mounted launches and extract-and-run for its two synthetic
 versions on hosted Ubuntu; this is not production packaging acceptance.
@@ -156,4 +156,22 @@ The trusted host rejects other paths before opening a storage job. Cancellation
 must leave the destination empty; acceptance must create exactly one new dated
 folder with a SQLite copy containing the original note and working full-text
 search, without changing the source bytes. The default Ubuntu export scenario
-still runs on its own display. Restore open/save pickers remain unverified.
+still runs on its own display. The SQLite recovery open/save pickers run separately below.
+
+
+### Ubuntu GTK SQLite recovery
+
+A third private hosted Ubuntu/Xvfb check uses the staged **Recover from SQLite
+backup** button and its real native Open and Save dialogs. The driver matches
+each visible chooser's exact title, Electron PID, and native transient parent
+before entering the fixed, synthetic source or newly named destination. The
+trusted host accepts only those canonical fixture paths, rejects other archive
+actions in this test, and storage refuses to replace an existing file.
+
+The current archive contains a different synthetic note from the source
+backup. A successful run proves the destination was empty before recovery,
+contains the exact source note with its revision and working full-text search,
+does not contain the current archive's note, and leaves both original files
+byte-for-byte unchanged. This is hosted staged GTK SQLite coverage only.
+Native JSON recovery, Windows file dialogs, and installed desktop
+acceptance remain separate gates.

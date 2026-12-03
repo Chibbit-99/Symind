@@ -9,7 +9,9 @@ import time
 TITLES = {
     "export": b"Save an unencrypted Symind notes export",
     "backup": b"Choose a private local folder for an unencrypted Symind backup",
+    "restore": b"Open a Symind archive backup",
 }
+RECOVERY_SAVE_TITLE = b"Save the recovered notes to a new Symind archive"
 UL = C.c_ulong
 P = C.c_void_p
 I = C.c_int
@@ -96,7 +98,7 @@ def drive(root, pid, scenario):
 
     observed = set()
 
-    def chooser(expected_parent, exclude=None):
+    def chooser(expected_parent, exclude=None, wanted_title=None):
         root_return, parent_return, count = UL(), UL(), UINT()
         windows = C.POINTER(UL)()
         if not children(display, root_window, C.byref(root_return), C.byref(parent_return),
@@ -104,7 +106,7 @@ def drive(root, pid, scenario):
             return None
         try:
             for window in windows[:count.value]:
-                if window == exclude or title(window) != TITLES[scenario]:
+                if window == exclude or title(window) != (wanted_title or TITLES[scenario]):
                     continue
                 observed.add("title")
                 if process_id(window) != pid:
@@ -166,7 +168,62 @@ def drive(root, pid, scenario):
         evidence = "/".join(sorted(observed)) or "none"
         return f"waiting for the {action} chooser (matched title/process/parent stages: {evidence})"
 
+    def location_keys(target):
+        path = []
+        punctuation = {"/": (b"slash", False), "-": (b"minus", False), ".": (b"period", False),
+                       "_": (b"minus", True), " ": (b"space", False)}
+        for char in str(target):
+            if char in punctuation:
+                path.append(punctuation[char])
+            elif char.isascii() and char.isalnum():
+                path.append((char.lower().encode("ascii"), char.isupper()))
+            else:
+                raise RuntimeError("The synthetic path is unsupported by this private X11 test keyboard.")
+        return path
+
+    def drive_recovery():
+        parent = wait_for(lambda: parent_from("gtk-open-ready"), lambda: "waiting for the trusted GTK recovery marker")
+        source_window = wait_for(lambda: chooser(parent), lambda: dialog_phase("recovery source"))
+        target = root / "recovery-fixtures" / "backup" / "symind-study.sqlite"
+        if not target.is_file() or target.resolve() != target:
+            raise RuntimeError("The controlled synthetic recovery source is missing or redirected.")
+        time.sleep(0.35)
+
+        def source_input(keys, modifier=None):
+            if chooser(parent) != source_window:
+                raise RuntimeError("The verified GTK recovery source chooser changed before input.")
+            input_to(source_window, keys, modifier)
+
+        source_input([b"l"], b"Control_L")
+        time.sleep(0.25)
+        source_input([b"a"], b"Control_L")
+        source_input(location_keys(target))
+        source_input([b"o"], b"Alt_L")
+        print("Activated Open for the exact fixture in the verified GTK recovery source dialog.", flush=True)
+        observed.clear()
+
+        def save_dialog():
+            return chooser(parent, exclude=source_window, wanted_title=RECOVERY_SAVE_TITLE)
+
+        destination = wait_for(save_dialog, lambda: dialog_phase("recovery destination"))
+        time.sleep(0.35)
+
+        def destination_input(keys, modifier=None):
+            if save_dialog() != destination:
+                raise RuntimeError("The verified GTK recovery destination chooser changed before input.")
+            input_to(destination, keys, modifier)
+
+        destination_input([b"n"], b"Alt_L")
+        destination_input([b"a"], b"Control_L")
+        destination_input(location_keys("native-recovered.sqlite"))
+        destination_input([b"s"], b"Alt_L")
+        print("Activated Save in the verified GTK recovery destination dialog.", flush=True)
+        wait_for(lambda: save_dialog() != destination, lambda: "waiting for the GTK recovery destination chooser to close")
+
     try:
+        if scenario == "restore":
+            drive_recovery()
+            return
         print("Waiting for the trusted cancellation marker on private Xvfb.", flush=True)
         parent = wait_for(lambda: parent_from("gtk-cancel-ready"), lambda: "waiting for the cancellation marker")
         first = wait_for(lambda: chooser(parent), lambda: dialog_phase("cancellation"))
@@ -205,17 +262,7 @@ def drive(root, pid, scenario):
             save_input([b"l"], b"Control_L")  # GTK's location entry, not a global hotkey.
             time.sleep(0.25)
             save_input([b"a"], b"Control_L")
-            path = []
-            punctuation = {"/": (b"slash", False), "-": (b"minus", False), ".": (b"period", False),
-                           "_": (b"minus", True), " ": (b"space", False)}
-            for char in str(target):
-                if char in punctuation:
-                    path.append(punctuation[char])
-                elif char.isascii() and char.isalnum():
-                    path.append((char.lower().encode("ascii"), char.isupper()))
-                else:
-                    raise RuntimeError("The synthetic folder name is unsupported by this private X11 test keyboard.")
-            save_input(path)
+            save_input(location_keys(target))
             # SELECT_FOLDER has Cancel as the default. Explicitly activate
             # the GTK3 stock Open button, not Return.
             save_input([b"o"], b"Alt_L")
