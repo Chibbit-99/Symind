@@ -122,6 +122,13 @@ try {
   const end = hours.getByLabel('End time');
   const saveHours = hours.getByRole('button', { name: 'Save study hours' });
   const clearHours = hours.getByRole('button', { name: 'Clear study hours' });
+  const slot = page.getByRole('region', { name: 'Find a study slot' });
+  const slotStatus = page.locator('#study-slot-status');
+  const slotDuration = slot.getByLabel('Duration (minutes)');
+  const slotDate = slot.getByLabel('By date (optional)');
+  const findSlot = slot.getByRole('button', { name: 'Find slot' });
+  await slot.getByText('Save preferred study hours above to search for a slot.', { exact: true }).waitFor();
+  assert.equal(await findSlot.isDisabled(), true);
   const hourRequests = [];
   const trackHours = (request) => hourRequests.push(`${request.method()} ${new URL(request.url()).pathname}`);
   await start.fill('16:15');
@@ -258,6 +265,29 @@ try {
   page.off('request', trackBlocks);
   assert.deepEqual(blockRequests, [], 'Rechecking the local suggestion must not make network requests.');
 
+  const fit = '2027-03-12 · 18:00–18:30 local time. Checked 2027-03-12 at 17:00. Nothing was added.';
+  page.on('request', trackBlocks);
+  await slotDuration.fill('30');
+  await slotDate.fill('2027-03-12');
+  assert.equal(await slotStatus.textContent(), '');
+  await findSlot.click();
+  await slot.getByText(fit, { exact: true }).waitFor();
+  assert.equal(await slot.getByRole('link', { name: 'Go to manual study blocks' }).getAttribute('href'), '#study-blocks');
+  assert.equal(await blockForm.getByLabel('Block title').inputValue(), '');
+  assert.equal(await blockForm.getByLabel('Block start').inputValue(), '');
+  assert.equal(await blockForm.getByLabel('Block end').inputValue(), '');
+  assert.equal(await blocks.locator('#study-block-list li').count(), 3);
+  await slotDuration.fill('31');
+  assert.equal(await slotStatus.textContent(), '');
+  await findSlot.click();
+  await slot.getByText('No slot fits your saved hours, study blocks and selected dates in the next seven days.',
+    { exact: true }).waitFor();
+  await slotDuration.fill('30');
+  await findSlot.click();
+  await slot.getByText(fit, { exact: true }).waitFor();
+  page.off('request', trackBlocks);
+  assert.deepEqual(blockRequests, [], 'Finding a slot must not make network requests.');
+
   await page.getByRole('button', { name: 'Sign out' }).click();
   await page.getByText('Signed out.').waitFor();
   assert.equal(await page.locator('#planner').isVisible(), false);
@@ -275,6 +305,9 @@ try {
   assert.equal(await page.locator('#study-hours-form [name=start]').inputValue(), '');
   assert.equal(await page.locator('#study-hours-form [name=end]').inputValue(), '');
   assert.equal(await page.locator('#study-hours-status').textContent(), '');
+  assert.equal(await slot.isVisible(), false);
+  assert.equal(await slotStatus.textContent(), '');
+  assert.equal(await page.locator('#study-slot-details').isVisible(), false);
   assert.equal(await blocks.isVisible(), false);
   assert.equal(await page.locator('#study-block-list').textContent(), '');
   assert.equal(await page.locator('#study-block-status').textContent(), '');
@@ -296,12 +329,20 @@ try {
   await page.locator('#study-hours-clear:not([disabled])').waitFor();
   assert.equal(await start.inputValue(), '16:15');
   assert.equal(await end.inputValue(), '18:30');
+  await findSlot.click();
+  await slot.getByText('2027-03-12 · 18:00–18:25 local time. Checked 2027-03-12 at 17:00. Nothing was added.',
+    { exact: true }).waitFor();
+  assert.equal(await slotDate.inputValue(), '');
   page.on('request', trackHours);
   await clearHours.click();
   await hours.getByText('Preferred study hours cleared from this browser.').waitFor();
   page.off('request', trackHours);
   assert.deepEqual(hourRequests, [], 'Clearing preferred hours must not make requests.');
   assert.equal(await clearHours.isDisabled(), true);
+  await slot.getByText('Save preferred study hours above to search for a slot.', { exact: true }).waitFor();
+  assert.equal(await findSlot.isDisabled(), true);
+  assert.equal(await slot.getByRole('link', { name: 'Go to manual study blocks' }).isVisible(), false);
+  console.log('Browser study slot: exact fit, no booking or requests, and stale/sign-out clearing passed.');
   await warnings.first().waitFor();
   assert.deepEqual(await warnings.allTextContents(), overlapWarnings);
   const removeOverlap = blocks.getByRole('button', { name: /^Remove study block: Synthetic overlapping/ });
