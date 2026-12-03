@@ -67,6 +67,7 @@ try {
   await page.clock.setFixedTime(new Date('2027-03-10T23:59:00Z'));
   await page.goto(origin);
   await page.getByText('Sign in with your deployment’s access token.').waitFor();
+  assert.equal(await page.getByRole('navigation', { name: 'Study desk' }).count(), 0);
   assert.equal(await page.locator('#planner').isVisible(), false);
   assert.equal(await page.locator('#next-study-action').isVisible(), false);
   assert.equal(await page.locator('#canvas-connection').isVisible(), false);
@@ -118,6 +119,37 @@ try {
   assert.equal(await page.locator('body').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(243, 244, 246)');
   await page.setViewportSize({ width: 1280, height: 720 });
   console.log('Browser Inbox: escaped source title, safe link, persisted read state, and mobile light/dark shell passed.');
+
+  const desk = page.getByRole('navigation', { name: 'Study desk' });
+  const navigationRequests = [];
+  const observeNavigation = request => navigationRequests.push(request.method());
+  page.on('request', observeNavigation);
+  try {
+    const links = await desk.getByRole('link').evaluateAll(links => links.map(link => {
+      const href = link.getAttribute('href');
+      return [href, document.getElementById(href?.slice(1))?.getAttribute('tabindex')];
+    }));
+    assert.deepEqual(links, ['planner', 'subjects', 'inbox', 'activity',
+      'school-goal', 'canvas-connection', 'calendar-preview'].map(id => ['#' + id, '-1']));
+    await desk.getByRole('link', { name: 'Today', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await page.waitForURL(url => url.hash === '#planner');
+    assert.equal(await page.getByRole('region', { name: 'Today and upcoming' }).evaluate(element =>
+      document.activeElement === element), true);
+
+    await desk.getByRole('link', { name: 'Inbox', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await page.waitForURL(url => url.hash === '#inbox');
+    const inboxRegion = page.getByRole('region', { name: 'Inbox', exact: true });
+    assert.equal(await inboxRegion.evaluate(element => document.activeElement === element), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await inboxRegion.getByRole('button', { name: 'Refresh inbox' }).evaluate(element =>
+      document.activeElement === element), true);
+    assert.deepEqual(navigationRequests, [], 'Study desk fragment navigation must not make requests.');
+  } finally {
+    page.off('request', observeNavigation);
+  }
+  console.log('Browser Study desk: keyboard jumps focus labeled sections without adding tab stops or requests.');
 
   const calendar = page.locator('#calendar-preview');
   const calendarFile = calendar.getByLabel('Choose a calendar export');
