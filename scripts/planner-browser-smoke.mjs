@@ -192,6 +192,7 @@ try {
   const slotDuration = slot.getByLabel('Duration (minutes)');
   const slotDate = slot.getByLabel('By date (optional)');
   const findSlot = slot.getByRole('button', { name: 'Find slot' });
+  const useSlot = slot.getByRole('button', { name: 'Use these times' });
   await slot.getByText('Save preferred study hours above to search for a slot.', { exact: true }).waitFor();
   assert.equal(await findSlot.isDisabled(), true);
   const hourRequests = [];
@@ -421,11 +422,76 @@ try {
   await findSlot.click();
   await slot.getByText('No slot fits your saved hours, study blocks and selected dates in the next seven days.',
     { exact: true }).waitFor();
+  assert.equal(await useSlot.isVisible(), false);
   await slotDuration.fill('30');
   await findSlot.click();
   await slot.getByText(fit, { exact: true }).waitFor();
+
+  const blockTitle = blockForm.getByLabel('Block title');
+  const blockDay = blockForm.getByLabel('Block date');
+  const blockStart = blockForm.getByLabel('Block start');
+  const blockEnd = blockForm.getByLabel('Block end');
+  const savedBlockRows = blocks.locator('#study-block-list li');
+  const initialBlockDay = await blockDay.inputValue();
+  await page.clock.setFixedTime(new Date('2027-03-12T18:01:00Z'));
+  await useSlot.press('Enter');
+  await slot.getByText('This suggestion is no longer current. Find a slot again. Nothing was added.',
+    { exact: true }).waitFor();
+  assert.equal(await useSlot.isVisible(), false);
+  assert.equal(await blockDay.inputValue(), initialBlockDay);
+  assert.equal(await blockStart.inputValue(), '');
+  assert.equal(await blockEnd.inputValue(), '');
+  assert.equal(await savedBlockRows.count(), 3);
+  await page.clock.setFixedTime(new Date('2027-03-12T17:00:00Z'));
+
+  await findSlot.click();
+  await slot.getByText(fit, { exact: true }).waitFor();
+  await blockTitle.fill('Unsaved manual block');
+  await blockDay.fill('2027-03-14');
+  await blockEnd.fill('13:00');
+  await useSlot.press('Enter');
+  await slot.getByText('Your manual form already has unsaved changes. Nothing was changed. Finish or clear it, then find a slot again.',
+    { exact: true }).waitFor();
+  assert.equal(await useSlot.isVisible(), false);
+  assert.equal(await blockTitle.inputValue(), 'Unsaved manual block');
+  assert.equal(await blockDay.inputValue(), '2027-03-14');
+  assert.equal(await blockStart.inputValue(), '');
+  assert.equal(await blockEnd.inputValue(), '13:00');
+  assert.equal(await savedBlockRows.count(), 3);
+
+  await blockTitle.fill('');
+  await blockDay.fill(initialBlockDay);
+  await blockEnd.fill('');
+  await findSlot.click();
+  await slot.getByText(fit, { exact: true }).waitFor();
+  await useSlot.press('Enter');
+  await slot.getByText('Times copied to the manual form. Nothing was added.', { exact: true }).waitFor();
+  assert.equal(await blockTitle.evaluate(element => document.activeElement === element), true);
+  assert.equal(await blockTitle.inputValue(), '');
+  assert.equal(await blockDay.inputValue(), '2027-03-12');
+  assert.equal(await blockStart.inputValue(), '18:00');
+  assert.equal(await blockEnd.inputValue(), '18:30');
+  assert.equal(await savedBlockRows.count(), 3);
+
+  await blockTitle.fill('Synthetic reviewed slot');
+  await blockForm.getByRole('button', { name: 'Add study block' }).press('Enter');
+  const addedSlot = blocks.getByText('Synthetic reviewed slot · 2027-03-12 · 18:00–18:30', { exact: true });
+  await addedSlot.waitFor();
+  assert.equal(await savedBlockRows.count(), 4);
+  page.once('dialog', dialog => dialog.accept());
+  await blocks.getByRole('button', { name: 'Remove study block: Synthetic reviewed slot · 2027-03-12 · 18:00–18:30',
+    exact: true }).click();
+  await addedSlot.waitFor({ state: 'detached' });
+
+  // Leave an unsaved transfer open for the real sign-out privacy check below.
+  await findSlot.click();
+  await slot.getByText(fit, { exact: true }).waitFor();
+  await useSlot.press('Enter');
+  assert.equal(await blockStart.inputValue(), '18:00');
+  assert.equal(await blockEnd.inputValue(), '18:30');
+  assert.equal(await savedBlockRows.count(), 3);
   page.off('request', trackBlocks);
-  assert.deepEqual(blockRequests, [], 'Finding a slot must not make network requests.');
+  assert.deepEqual(blockRequests, [], 'Finding, reviewing or explicitly adding a local slot must not make requests.');
 
   // Hold one already-started goal read and one live sign-out response. The
   // response marker fires only after the browser has decoded the old body.
@@ -512,10 +578,14 @@ try {
   assert.equal(await slot.isVisible(), false);
   assert.equal(await slotStatus.textContent(), '');
   assert.equal(await page.locator('#study-slot-details').isVisible(), false);
+  assert.equal(await page.locator('#study-slot-use').isVisible(), false);
   assert.equal(await blocks.isVisible(), false);
   assert.equal(await page.locator('#study-block-list').textContent(), '');
   assert.equal(await page.locator('#study-block-status').textContent(), '');
   assert.equal(await page.locator('#study-block-form [name=title]').inputValue(), '');
+  assert.equal(await page.locator('#study-block-form [name=day]').inputValue(), '');
+  assert.equal(await page.locator('#study-block-form [name=start]').inputValue(), '');
+  assert.equal(await page.locator('#study-block-form [name=end]').inputValue(), '');
   assert.equal(await calendar.isVisible(), false);
   assert.equal(await savedCalendar.textContent(), '');
   assert.equal(await inbox.isVisible(), false);
@@ -549,7 +619,7 @@ try {
   await slot.getByText('Save preferred study hours above to search for a slot.', { exact: true }).waitFor();
   assert.equal(await findSlot.isDisabled(), true);
   assert.equal(await slot.getByRole('link', { name: 'Go to manual study blocks' }).isVisible(), false);
-  console.log('Browser study slot: exact fit, no booking or requests, and stale/sign-out clearing passed.');
+  console.log('Browser study slot: exact fit, reviewed prefill, dirty/stale protection, explicit Add and sign-out passed.');
   await warnings.first().waitFor();
   assert.deepEqual(await warnings.allTextContents(), overlapWarnings);
   const removeOverlap = blocks.getByRole('button', { name: /^Remove study block: Synthetic overlapping/ });

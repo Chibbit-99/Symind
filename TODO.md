@@ -21,8 +21,10 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 ## 1. Ship the always-on planner
 
 - [ ] Apply the [Symind UI Lab design reference](docs/design/ui-lab/README.md) to the live web app. Adapt navigation, cards, and light/dark and mobile layouts to actual planner states; retain owner sign-in, real connections, and accessible interactions. Do not ship the mock data or mock actions.
+- [x] Verify keyboard jumps focus labeled Study desk sections in Chrome without adding Tab stops or network requests.
 
 - [x] Add a browser-local Today and upcoming list with a subject filter, manual deadlines, completion, and snoozing. Keep these drafts in IndexedDB, not D1.
+- [x] Edit manual deadlines in place without changing their IDs, completion, or snooze state. Verify cancel, keyboard focus, local persistence and sign-out in Chrome.
 - [x] Save and clear one preferred study-hours window locally in the browser. Keep preferences separate from drafts and never sync them by default.
 - [ ] Add full Subjects, Goals, and Activity views. Take any manual data cloud transfer through explicit owner opt-in.
 - [x] Preview a one-time `.ics` file locally in the browser without uploading or saving it. Verify bounded parsing, skipped entries, all-day dates, and source links with synthetic calendar tests.
