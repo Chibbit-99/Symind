@@ -321,6 +321,7 @@ try {
   console.log('Browser planner: sign-in, local persistence, filter, snooze, completion, reopening, and removal passed.');
 
   // Separate fresh profile: prior planner assertions deliberately keep service workers blocked.
+  console.log('Browser offline fallback setup: Chrome runtime version %s.', browser.version());
   const offline = await browser.newContext({ serviceWorkers: 'allow', timezoneId: 'UTC' });
   try {
     const scriptURL = `${origin}/symind-sw.js`;
@@ -339,33 +340,40 @@ try {
     }, { scriptURL, scope });
     console.log('Browser offline fallback setup: exact root service worker activated.');
 
-    // Keep the registration client alive. Cross-document navigation with a
-    // synthetic query establishes control without exercising the root fallback.
+    // The query is deliberately excluded from fallback handling. Browser
+    // control is a requirement for the feature route, not this probe.
     const probe = await offlinePage.goto(`${scope}?sw-controller-probe=1`);
     assert.equal(probe?.status(), 200);
     assert.equal(probe?.fromServiceWorker(), false, 'A query-bearing navigation must bypass the root fallback.');
+
+    const controlledDocument = await offlinePage.goto(scope);
+    const rootResponse = {
+      urlMatches: controlledDocument?.url() === scope,
+      status: controlledDocument?.status() ?? null,
+      fromServiceWorker: controlledDocument?.fromServiceWorker() ?? false,
+    };
     try {
-      await offlinePage.waitForFunction(expected => {
+      await offlinePage.waitForFunction(({ scriptURL, scope }) => {
         const worker = navigator.serviceWorker.controller;
-        return worker?.scriptURL === expected && worker.state === 'activated';
-      }, scriptURL, { timeout: 8_000 });
+        return location.href === scope && worker?.scriptURL === scriptURL && worker.state === 'activated';
+      }, { scriptURL, scope }, { timeout: 8_000 });
     } catch (error) {
-      const observed = await offlinePage.evaluate(async expected => {
+      const readiness = await offlinePage.evaluate(async ({ scriptURL, scope }) => {
         const container = navigator.serviceWorker;
         const registration = await container.getRegistration();
         return {
-          activeMatches: registration?.active?.scriptURL === expected,
+          atExactRoot: location.href === scope,
+          scopeMatches: registration?.scope === scope,
+          activeMatches: registration?.active?.scriptURL === scriptURL,
           activeState: registration?.active?.state ?? 'missing',
-          controllerMatches: container.controller?.scriptURL === expected,
+          controllerMatches: container.controller?.scriptURL === scriptURL,
           controllerState: container.controller?.state ?? 'missing',
         };
-      }, scriptURL);
-      throw new Error(`Offline smoke did not get the activated controller after an explicit navigation: ${JSON.stringify(observed)}`, { cause: error });
+      }, { scriptURL, scope });
+      throw new Error(`Exact root controller not ready: ${JSON.stringify({ response: rootResponse, readiness })}`, { cause: error });
     }
-    const controlledDocument = await offlinePage.goto(scope);
-    assert.equal(controlledDocument?.status(), 200);
-    assert.equal(controlledDocument?.fromServiceWorker(), true,
-      'The activated worker must actually handle a queryless root navigation.');
+    assert.deepEqual(rootResponse, { urlMatches: true, status: 200, fromServiceWorker: true },
+      'Exact root has the activated controller, but its response was not handled by that service worker.');
     console.log('Browser offline fallback setup: controlled root was served through the exact worker.');
     await offlinePage.getByLabel('Owner access token').fill(token);
     await offlinePage.getByRole('button', { name: 'Sign in' }).click();
