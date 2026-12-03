@@ -5,6 +5,7 @@ import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync }
 import { readdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { app } from 'electron';
+import { assertAppImageAcceptance } from './appimage-acceptance-policy.mjs';
 import { openArchiveWindow } from './archive-window.mjs';
 import { desktopArchivePath } from '../src/archive-path.mjs';
 import { openStudyStore } from '../src/study-store.mjs';
@@ -37,7 +38,9 @@ function archiveUnder(root) {
   // LOCALAPPDATA. Exercise the same production path resolver without using
   // inherited user paths or enabling a normal persistent profile.
   const dataRoot = join(root, 'data');
-  const path = desktopArchivePath({ env: { LOCALAPPDATA: dataRoot, XDG_DATA_HOME: dataRoot } });
+  const path = desktopArchivePath({ env: {
+    LOCALAPPDATA: dataRoot, XDG_DATA_HOME: dataRoot, APPIMAGE: process.env.APPIMAGE, APPDIR: process.env.APPDIR,
+  } });
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   assert.equal(relative(root, realpathSync(dirname(path))), join('data', process.platform === 'win32' ? 'Symind' : 'symind'));
   return path;
@@ -48,6 +51,7 @@ async function exercise() {
   const version = app.getVersion();
   assert.equal(relative(process.resourcesPath, app.getAppPath()), 'app');
   assert(['0.0.1', '0.0.2'].includes(version));
+  assertAppImageAcceptance(root, version);
   const profile = join(root, `chromium-${version}`);
   mkdirSync(profile, { mode: 0o700 });
   app.setPath('userData', profile);

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const source = fileURLToPath(new URL('../apps/desktop/', import.meta.url));
 const acceptanceFiles = [
+  'dev/appimage-acceptance-policy.mjs',
   'dev/archive-staged-entry.mjs',
   'dev/archive-window.mjs',
   'dev/archive-window-policy.mjs',
