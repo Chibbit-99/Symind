@@ -663,13 +663,19 @@ try {
     reviewPage.setDefaultTimeout(8_000);
     await reviewPage.goto(origin);
     assert.equal(await reviewPage.locator('#quick-review').isVisible(), false);
+    await reviewPage.getByText('Worker connected', { exact: true }).waitFor();
     await reviewPage.getByLabel('Owner access token').fill(token);
-    await reviewPage.getByRole('button', { name: 'Sign in' }).click();
+    // Attach the exact signed-in data waits before submitting. Unrelated
+    // browser traffic cannot define readiness for the zero-request assertion.
+    const startup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await reviewPage.waitForResponse(candidate =>
+        candidate.url() === origin + path && candidate.request().method() === 'GET');
+      assert.equal(response.status(), 200, `Authenticated startup failed: ${path}`);
+      assert.equal(await response.finished(), null, `Authenticated startup response did not finish: ${path}`);
+    });
+    await Promise.all([...startup, reviewPage.getByRole('button', { name: 'Sign in' }).click()]);
     const panel = reviewPage.getByRole('region', { name: 'Quick review' });
     await panel.waitFor();
-    // Drain the page's unrelated authenticated startup requests before
-    // asserting zero requests from the local practice flow.
-    await reviewPage.waitForLoadState('networkidle');
     const input = reviewPage.locator('#quick-review-input');
     const prompt = reviewPage.locator('#quick-review-prompt');
     const answer = reviewPage.locator('#quick-review-answer');
