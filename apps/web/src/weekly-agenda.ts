@@ -1,5 +1,6 @@
 import { localDay, orderedStudyBlocks, tasksForView } from './planner-store.ts';
 import type { DraftTask, StudyBlock, StudyHours } from './planner-store.ts';
+import type { SavedFileDeadlineScope } from './calendar.ts';
 
 type AgendaDay = { date: string; deadlines: DraftTask[]; blocks: StudyBlock[] };
 export type AgendaHours = StudyHours | null | 'reading' | 'unavailable';
@@ -51,7 +52,14 @@ export function wireWeeklyAgenda(panel: HTMLElement) {
   const content = panel.querySelector<HTMLElement>('#weekly-agenda-days');
   const refresh = panel.querySelector<HTMLButtonElement>('#weekly-preferred-refresh');
   const status = panel.querySelector<HTMLElement>('#weekly-preferred-status');
-  if (!content || !refresh || !status) return null;
+  const fileStatus = panel.querySelector<HTMLElement>('#weekly-saved-file-status');
+  if (!content || !refresh || !status || !fileStatus) return null;
+  let fileScope: SavedFileDeadlineScope = 'hidden';
+  const showCount = (row: HTMLElement) => {
+    const day = row.dataset.savedFileDay ?? '';
+    row.hidden = typeof fileScope !== 'object';
+    row.textContent = typeof fileScope === 'object' ? `Saved-file deadlines: ${fileScope.get(day) ?? 0}.` : '';
+  };
   const setStatus = (text: string) => {
     if (status.textContent !== text) status.textContent = text;
   };
@@ -59,6 +67,17 @@ export function wireWeeklyAgenda(panel: HTMLElement) {
 
   return {
     refresh,
+    showSavedFileDeadlineCounts(scope: SavedFileDeadlineScope) {
+      fileScope = scope;
+      fileStatus.textContent = typeof scope === 'object' ? 'Saved-file counts use the last-loaded copy in this tab.' :
+        {
+          hidden: '',
+          reading: 'Reading saved-file deadline counts…',
+          none: 'No saved calendar file. No saved-file deadline counts.',
+          unavailable: 'This tab could not verify saved-file deadline counts.',
+        }[scope];
+      for (const row of content.querySelectorAll<HTMLElement>('[data-saved-file-day]')) showCount(row);
+    },
     clear() {
       content.replaceChildren();
       refresh.disabled = true;
@@ -118,6 +137,10 @@ export function wireWeeklyAgenda(panel: HTMLElement) {
           }
           section.append(items);
         }
+        const savedFile = document.createElement('p');
+        savedFile.dataset.savedFileDay = day.date;
+        showCount(savedFile);
+        section.append(savedFile);
         nodes.append(section);
       }
       content.replaceChildren(nodes);

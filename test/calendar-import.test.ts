@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { IDBFactory } from 'fake-indexeddb';
-import { savedCalendarDeadlines } from '../apps/web/src/calendar.ts';
+import { savedCalendarDeadlines, savedFileDeadlineCounts } from '../apps/web/src/calendar.ts';
 import { calendarStorage } from '../apps/web/src/calendar-import-store.ts';
 import { previewCalendar } from '../packages/shared/src/calendar.ts';
 import type { CalendarItem, CalendarPreview } from '../packages/shared/src/calendar.ts';
@@ -104,6 +104,9 @@ test('saved calendar agenda uses seven calendar dates across a DST change, not s
       ['Last included', '2027-03-16', ''],
     ]);
     assert.equal(result.additional, 0);
+    assert.deepEqual(savedFileDeadlineCounts(inputs), new Map([
+      ['2027-03-16', 1], ['2027-03-17', 1], ['2027-03-09', 1], ['2027-03-12', 3], ['2027-03-10', 1], ['2027-03-14', 1],
+    ]));
   } finally {
     if (previousZone === undefined) delete process.env.TZ;
     else process.env.TZ = previousZone;
@@ -116,6 +119,11 @@ test('saved calendar agenda caps visible rows and keeps the exact additional dea
     sourceUrl: null, kind: index === 5 ? 'event' as const : 'deadline' as const,
   }));
   const { rows, additional } = savedCalendarDeadlines(items, new Date(2027, 2, 11, 12));
+  assert.deepEqual(savedFileDeadlineCounts(items), new Map([['2027-03-11', 13]]));
+  const single = items[0];
+  assert(single);
+  assert.deepEqual(savedFileDeadlineCounts(Array.from({ length: 250 }, () => single)), new Map([['2027-03-11', 250]]));
+  assert.equal(savedFileDeadlineCounts(Array.from({ length: 251 }, () => single)), null);
   assert.deepEqual(rows.map(row => row.title), [0, 1, 2, 3, 4, 6, 7, 8, 9, 10].map(i => `Deadline ${i}`));
   assert.equal(additional, 3);
 });
