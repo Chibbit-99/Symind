@@ -43,11 +43,12 @@ export function wireCalendarPreview() {
   const status = document.getElementById('calendar-status');
   const list = document.getElementById('calendar-items');
   const save = document.querySelector<HTMLButtonElement>('#calendar-save');
+  const clear = document.querySelector<HTMLButtonElement>('#calendar-clear-preview');
   const remove = document.querySelector<HTMLButtonElement>('#calendar-remove');
   const savedMeta = document.getElementById('calendar-saved-meta');
   const savedItems = document.getElementById('calendar-saved-items');
   const storageStatus = document.getElementById('calendar-storage-status');
-  if (!section || !input || !status || !list || !save || !remove || !savedMeta || !savedItems || !storageStatus) {
+  if (!section || !input || !status || !list || !save || !clear || !remove || !savedMeta || !savedItems || !storageStatus) {
     return (_visible: boolean) => {};
   }
 
@@ -61,6 +62,8 @@ export function wireCalendarPreview() {
   const controls = () => {
     save.textContent = saved ? 'Replace saved calendar' : 'Save calendar on this browser';
     save.disabled = !ready || busy || !preview?.items.length;
+    clear.hidden = !input.files?.length;
+    clear.disabled = busy;
     remove.hidden = saved === null;
     remove.disabled = busy;
     input.disabled = busy;
@@ -102,6 +105,17 @@ export function wireCalendarPreview() {
     } catch (error) {
       if (attempt === change) status.textContent = error instanceof Error ? error.message : 'Unable to read this file.';
     }
+  });
+
+  clear.addEventListener('click', () => {
+    if (section.hidden || busy || !input.files?.length) return;
+    change++;
+    preview = undefined;
+    input.value = '';
+    list.replaceChildren();
+    status.textContent = 'Preview cleared. Nothing was saved or removed.';
+    if (document.activeElement === clear) input.focus();
+    controls();
   });
 
   async function store(operation: (db: ReturnType<typeof calendarStorage>) => Promise<SavedCalendar | null>, message: string) {
