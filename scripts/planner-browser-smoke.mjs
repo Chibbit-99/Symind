@@ -329,29 +329,44 @@ try {
     assert.equal(workerAsset.status(), 200);
     assert.match(workerAsset.headers()['content-type'], /javascript/);
 
-    // An active registration can still be activating. A first-load document does
-    // not gain a controller just by waiting; start a fresh navigation after activation.
-    const registrationPage = await offline.newPage();
-    await registrationPage.goto(origin);
-    await registrationPage.waitForFunction(async ({ scriptURL, scope }) => {
+    const offlinePage = await offline.newPage();
+    offlinePage.setDefaultTimeout(8_000);
+    await offlinePage.goto(scope);
+    await offlinePage.waitForFunction(async ({ scriptURL, scope }) => {
       const registration = await navigator.serviceWorker.getRegistration();
       return registration?.scope === scope && registration.active?.scriptURL === scriptURL &&
         registration.active.state === 'activated';
-    }, { scriptURL, scope }, { timeout: 8_000 });
+    }, { scriptURL, scope });
     console.log('Browser offline fallback setup: exact root service worker activated.');
-    await registrationPage.close();
 
-    const offlinePage = await offline.newPage();
-    offlinePage.setDefaultTimeout(8_000);
-    const controlledDocument = await offlinePage.goto(origin);
+    // Keep the registration client alive. Cross-document navigation with a
+    // synthetic query establishes control without exercising the root fallback.
+    const probe = await offlinePage.goto(`${scope}?sw-controller-probe=1`);
+    assert.equal(probe?.status(), 200);
+    assert.equal(probe?.fromServiceWorker(), false, 'A query-bearing navigation must bypass the root fallback.');
+    try {
+      await offlinePage.waitForFunction(expected => {
+        const worker = navigator.serviceWorker.controller;
+        return worker?.scriptURL === expected && worker.state === 'activated';
+      }, scriptURL, { timeout: 8_000 });
+    } catch (error) {
+      const observed = await offlinePage.evaluate(async expected => {
+        const container = navigator.serviceWorker;
+        const registration = await container.getRegistration();
+        return {
+          activeMatches: registration?.active?.scriptURL === expected,
+          activeState: registration?.active?.state ?? 'missing',
+          controllerMatches: container.controller?.scriptURL === expected,
+          controllerState: container.controller?.state ?? 'missing',
+        };
+      }, scriptURL);
+      throw new Error(`Offline smoke did not get the activated controller after an explicit navigation: ${JSON.stringify(observed)}`, { cause: error });
+    }
+    const controlledDocument = await offlinePage.goto(scope);
     assert.equal(controlledDocument?.status(), 200);
-    const controller = await offlinePage.evaluate(expected => {
-      const worker = navigator.serviceWorker.controller;
-      return { matches: worker?.scriptURL === expected, state: worker?.state ?? 'missing' };
-    }, scriptURL);
-    assert.deepEqual(controller, { matches: true, state: 'activated' },
-      'A fresh document in the same context must be controlled by the exact activated worker.');
-    console.log('Browser offline fallback setup: fresh root document controlled.');
+    assert.equal(controlledDocument?.fromServiceWorker(), true,
+      'The activated worker must actually handle a queryless root navigation.');
+    console.log('Browser offline fallback setup: controlled root was served through the exact worker.');
     await offlinePage.getByLabel('Owner access token').fill(token);
     await offlinePage.getByRole('button', { name: 'Sign in' }).click();
     await offlinePage.getByText('Signed in as the owner.', { exact: true }).waitFor();
@@ -374,6 +389,7 @@ try {
     }), true, 'The installed service worker must not answer the owner API offline.');
     const fallback = await offlinePage.reload();
     assert.equal(fallback?.status(), 503);
+    assert.equal(fallback?.fromServiceWorker(), true);
     assert.equal(fallback?.headers()['cache-control'], 'no-store');
     await offlinePage.getByRole('heading', { name: 'Symind is offline' }).waitFor();
     assert.equal(await offlinePage.locator('script, form, input, #planner').count(), 0);
