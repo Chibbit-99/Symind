@@ -99,6 +99,8 @@
             <label for="quick-review-input">Review pairs</label>
             <textarea id="quick-review-input" required maxlength="5000" rows="4"
               autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+            <label><input id="quick-review-keep-missed" type="checkbox" autocomplete="off">
+              Keep missed cards in this tab for one optional retry round</label>
             <button type="submit">Start review</button>
           </form>
           <p id="quick-review-status" role="status" tabindex="-1"></p>
@@ -111,6 +113,7 @@
               <button id="quick-review-needs" type="button">Needs practice</button>
             </div>
           </div>
+          <button id="quick-review-retry" type="button" hidden disabled>Retry missed cards</button>
           <button id="quick-review-clear" type="button">Clear review</button>
         </section>
         <section id="canvas-today" aria-labelledby="today-canvas-heading" hidden>
