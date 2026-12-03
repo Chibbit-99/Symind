@@ -80,7 +80,10 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [ ] In the packaged desktop editor and search, verify native Japanese IME commit does not submit or move focus; test a deliberate search after composition.
 - [x] Verify literal Japanese local note search for two-character kana and three-character kanji inside sentences; benchmark the scan separately from the word index.
 - [ ] Implement hint-first tutoring and short practice sets. Save generated material for reuse and build review from saved flashcards, a focus timer, and a weekly study planner.
-- [ ] Add an installable web app shell and IndexedDB drafts. Use stable draft IDs so offline capture syncs once. Provide a clear pending-sync state.
+- [x] Add public web app installation metadata and icons. Verify the extracted Worker ZIP and Chrome-reported eligibility; this is not a native installation test.
+- [x] Provide a public, no-cache offline home fallback after the first successful visit. Verify the owner API stays network-only and local drafts return on reconnect.
+- [ ] Verify native installation and standalone launch on supported browsers and platforms.
+- [ ] Add IndexedDB drafts with stable IDs so explicitly approved offline capture can sync once. Show a clear pending-sync state without mirroring the private archive.
 - [ ] **Verify AI fallback.** Revoke a test key or exhaust a test budget. Check that source sync, reminders, offline drafts, and saved study material remain usable.
 
 ## 3. Connect school accounts and approve external actions
