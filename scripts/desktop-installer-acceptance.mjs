@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
-import { lstat, mkdir, realpath, stat } from 'node:fs/promises';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { lstat, mkdir, realpath } from 'node:fs/promises';
+import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { launchAcceptance, withAcceptanceProfile } from './desktop-staged-acceptance.mjs';
@@ -33,6 +33,31 @@ async function digest(path) {
   return sha.digest('hex');
 }
 
+async function packageFingerprint(path) {
+  const before = await lstat(path);
+  assert(before.isFile() && before.size > 0 && await realpath(path) === path,
+    'Expected a canonical, nonempty desktop test package.');
+  const sha256 = await digest(path);
+  const after = await lstat(path);
+  assert(after.isFile() && after.size === before.size && after.mtimeMs === before.mtimeMs &&
+    after.dev === before.dev && after.ino === before.ino,
+  'Desktop test package changed during checksum calculation.');
+  return { bytes: before.size, sha256 };
+}
+
+async function printAcceptedInstallers(packages, kind, acceptance) {
+  // Report receipts only after every package and existing acceptance check passes.
+  for (const { path, fingerprint } of packages) {
+    assert.deepEqual(await packageFingerprint(path), fingerprint, 'Installer bytes changed during acceptance.');
+  }
+  for (const { path, version, fingerprint } of packages) {
+    console.log('Synthetic desktop package receipt: %s', JSON.stringify({
+      testOnly: true, kind, platform: process.platform, arch: 'x64', version,
+      artifact: basename(path), ...fingerprint, acceptance,
+    }));
+  }
+}
+
 async function archiveReceipt(root) {
   const name = process.platform === 'win32' ? 'Symind' : 'symind';
   const paths = [join(root, 'data', name, 'symind-study.sqlite'), join(root, 'restored.sqlite')];
@@ -60,11 +85,14 @@ async function linuxInstall(root, env) {
   await prepareDpkgRoot(installRoot);
   const install = join(installRoot, debRelativeInstall);
   let receipt;
+  const packages = [];
   try {
     for (const [runtime, version] of versions) {
       console.log(`Building a disposable amd64 Debian package ${version}.`);
       const deb = await buildDebTestPackage(runtime, version, root);
-      console.log(`Installing Debian package ${version} (${(await stat(deb)).size} bytes).`);
+      const fingerprint = await packageFingerprint(deb);
+      packages.push({ path: deb, version, fingerprint });
+      console.log(`Installing Debian package ${version} (${fingerprint.bytes} bytes).`);
       auditDebTestPackage(deb);
       dpkgInstall(installRoot, deb, 'ci');
       dpkgVerify(installRoot, version);
@@ -89,6 +117,7 @@ async function linuxInstall(root, env) {
   }
   assert.deepEqual(await archiveReceipt(root), receipt);
   console.log('Debian package install, upgrade, executable launch, recovery and purge passed.');
+  await printAcceptedInstallers(packages, 'deb', 'isolated dpkg root: install, upgrade, launch, recovery and purge');
 }
 
 function registries() {
@@ -114,6 +143,7 @@ async function windowsInstall(root, env) {
   const source = fileURLToPath(new URL('../apps/desktop/dev/windows-synthetic-acceptance.iss', import.meta.url));
   const silent = ['/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'];
   let receipt;
+  const packages = [];
   try {
     for (const [runtime, version] of versions) {
       await assertStagedAcceptance(runtime, version);
@@ -122,7 +152,9 @@ async function windowsInstall(root, env) {
         `/DAcceptanceVersion=${version}`, `/DRuntimeDir=${runtime}`, `/DAcceptanceDir=${install}`, `/O${root}`, source,
       ], { timeout: 240_000 });
       const installer = join(root, `${testPackageName}-${version}.exe`);
-      console.log(`Installing Windows package ${version} (${(await stat(installer)).size} bytes).`);
+      const fingerprint = await packageFingerprint(installer);
+      packages.push({ path: installer, version, fingerprint });
+      console.log(`Installing Windows package ${version} (${fingerprint.bytes} bytes).`);
       runTestTool(installer, [...silent, `/DIR=${install}`]);
       assert.deepEqual(registries(), { user: true, machine: false });
       await verifyInstalledPayload(runtime, install, version);
@@ -142,6 +174,7 @@ async function windowsInstall(root, env) {
   assert.deepEqual(registries(), { user: false, machine: false });
   assert.deepEqual(await archiveReceipt(root), receipt);
   console.log('Current-user Windows install, upgrade, executable launch, recovery and uninstall passed.');
+  await printAcceptedInstallers(packages, 'exe', 'current user: install, upgrade, launch, recovery and uninstall');
 }
 
 if (!['win32', 'linux'].includes(process.platform)) throw new Error('Unsupported desktop test installer target.');
