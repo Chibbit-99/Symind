@@ -168,8 +168,8 @@ The offline archive panel at `apps/desktop/renderer/archive.html` starts with
 its buttons disabled. A trusted desktop host can enable backup, export and
 two recovery actions by exposing only `symindArchive.run(command)` to this
 bundled page. This renderer sends no file paths or network requests. It is
-not included in the hosted web app. A native window, platform file dialogs
-and the restricted host bridge still need to be wired and verified.
+not included in the hosted web app. A native window and its IPC and platform
+file dialogs still need to be wired and verified.
 
 Use `node --test test/archive-renderer.test.ts` for renderer state tests.
 `node scripts/desktop-archive-browser-smoke.mjs` uses Chrome, intercepts
@@ -177,3 +177,15 @@ only the bundled panel assets in memory, and drives synthetic file selections
 against temporary SQLite archives. To use an installed Chromium executable,
 set `SYMIND_TEST_CHROMIUM` to its path. The test-only bridge is never part of
 the bundled renderer and does not start a server.
+
+The host guard in `apps/desktop/src/archive-host.mjs` accepts only one
+allowlisted command from the top-level bundled `symind://desktop/archive.html`
+document. A packaged shell must supply the sender and navigation identities
+from native IPC metadata, not from the command payload, and dispose the
+binding on navigation, reload, or close. It checks that the panel is still
+active after dialog choices and before writing; already-dispatched operations
+can finish safely without reporting results to a revoked document. Archive
+file operations run off the UI event loop in a local Node worker thread.
+This is not a process sandbox or a packaged native integration. No listener
+or HTTP archive API is created. `node --test test/archive-host.test.ts`
+exercises the guard and real local SQLite operations with synthetic dialogs.

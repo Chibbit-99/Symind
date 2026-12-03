@@ -59,7 +59,8 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [x] Share archive actions between the CLI and future desktop host, with cancellable trusted file selection and redacted UI outcomes.
 - [x] Prepare the desktop host picker adapter: choose a backup parent, create a new named child, and select separate recovery input and output files.
 - [x] Add the offline archive renderer with accessible backup, export and recovery controls that are disabled without a trusted desktop bridge.
-- [ ] Wire and verify the desktop host bridge and OS file dialogs for export, backup and restore before enabling durable notes, chat transcripts, or flashcard libraries in the app. Keep local browser packaging separate.
+- [x] Prepare the desktop archive host guard for the bundled main-frame document and dispatch SQLite work on a local worker thread. Test rejected senders, navigation revocation, and recovery with synthetic data.
+- [ ] Wire and verify the packaged desktop IPC, bundled panel navigation, and OS file dialogs for export, backup and restore before enabling durable notes, chat transcripts, or flashcard libraries in the app. Keep local browser packaging separate.
 - [ ] Define what leaves the device, with explicit opt-in for owner-selected data needed by an always-on goal. Sync approved records and eligible archives by stable IDs and revisions in bounded batches. Test offline edits, missed reconnection, duplicate delivery, and data removal.
 - [x] Prune old, quiet Canvas run summaries in bounded batches; preserve all Inbox items and their linked runs.
 - [ ] Bound D1 snapshots, recent activity, and usage counters. Keep pending approvals, unread items and necessary deduplication state intact; show stale, waiting-for-device and quota states. Verify no notes, chat transcripts, or unapproved material are copied to D1.
