@@ -105,11 +105,19 @@ async function runSmoke() {
     code = 1;
   } finally {
     if (foreign && !foreign.isDestroyed()) foreign.destroy();
-    if (preview && !preview.window.isDestroyed()) preview.window.destroy();
-    progress('closing windows and draining archive work');
-    await preview?.closed;
-    try { await rm(folder, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); }
-    catch { console.warn('The runtime still holds its disposable development profile open.'); }
+    progress('revoking the archive bridge and draining storage');
+    await preview?.close();
+    // Chromium may retain Windows profile locks until its process exits.
+    // CI owns a private temporary root and removes it after Electron exits.
+    if (process.env.SYMIND_SMOKE_CLEANUP_BY_LAUNCHER !== '1') {
+      progress('removing the disposable fixture');
+      const removed = await Promise.race([
+        rm(folder, { recursive: true, force: true, maxRetries: 1, retryDelay: 100 }).then(() => true, () => false),
+        wait(1_000, false),
+      ]);
+      if (!removed) console.warn('The runtime still holds its disposable development profile open.');
+    }
+    progress('exiting the native smoke process');
     clearTimeout(watchdog);
     app.exit(code);
   }

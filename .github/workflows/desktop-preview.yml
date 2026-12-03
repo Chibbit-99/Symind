@@ -39,6 +39,10 @@ jobs:
           sudo chmod 4755 symind-electron/chrome-sandbox
       - name: Run the development window with synthetic data
         run: |
+          test_root=$(mktemp -d "$RUNNER_TEMP/symind-native-smoke.XXXXXX")
+          trap 'rm -rf -- "$test_root"' EXIT
+          export TMPDIR="$test_root"
+          export SYMIND_SMOKE_CLEANUP_BY_LAUNCHER=1
           xvfb-run -a "$RUNNER_TEMP/symind-electron/electron" scripts/desktop-archive-electron-smoke.mjs
   windows:
     runs-on: windows-2025
@@ -59,5 +63,14 @@ jobs:
         shell: pwsh
         run: |
           $electron = Join-Path $env:RUNNER_TEMP 'symind-electron/electron.exe'
-          $process = Start-Process -FilePath $electron -ArgumentList 'scripts/desktop-archive-electron-smoke.mjs' -NoNewWindow -Wait -PassThru
-          if ($process.ExitCode -ne 0) { exit $process.ExitCode }
+          $testRoot = Join-Path $env:RUNNER_TEMP ('symind-native-smoke-' + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $testRoot | Out-Null
+          $env:TEMP = $testRoot
+          $env:TMP = $testRoot
+          $env:SYMIND_SMOKE_CLEANUP_BY_LAUNCHER = '1'
+          try {
+            $process = Start-Process -FilePath $electron -ArgumentList 'scripts/desktop-archive-electron-smoke.mjs' -NoNewWindow -Wait -PassThru
+            if ($process.ExitCode -ne 0) { exit $process.ExitCode }
+          } finally {
+            Remove-Item -LiteralPath $testRoot -Recurse -Force
+          }

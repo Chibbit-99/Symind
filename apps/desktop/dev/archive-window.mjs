@@ -94,12 +94,24 @@ export async function openArchiveWindow({ archivePath, dialogs, show = true, pro
   });
 
   let handlerInstalled = false;
-  window.once('closed', () => {
+  let draining;
+  const shutdown = () => {
+    if (draining) return draining;
     revoke();
     if (handlerInstalled) ipcMain.removeHandler(ARCHIVE_CHANNEL);
-    scope.protocol.unhandle('symind');
-    void Promise.allSettled([...active]).then(() => closed.resolve());
-  });
+    // Start the drain from the trusted host, not from renderer or platform
+    // window notifications. The native closed event uses the same path.
+    draining = Promise.allSettled([...active]).then(() => { scope.protocol.unhandle('symind'); });
+    void draining.then(closed.resolve, closed.reject);
+    return draining;
+  };
+  window.once('closed', shutdown);
+  const close = async () => {
+    try { await shutdown(); }
+    finally {
+      if (!window.isDestroyed()) window.destroy();
+    }
+  };
 
   try {
     progress('loading bundled archive document');
@@ -128,7 +140,7 @@ export async function openArchiveWindow({ archivePath, dialogs, show = true, pro
     handlerInstalled = true;
     if (show) window.show();
     progress('archive window loaded and IPC bound');
-    return { window, closed: closed.promise };
+    return { window, close, closed: closed.promise };
   } catch (error) {
     if (!window.isDestroyed()) window.destroy();
     throw error;
