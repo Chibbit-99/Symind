@@ -9,22 +9,50 @@ import { wirePlanner } from './planner.ts';
 import { wireCalendarPreview } from './calendar.ts';
 import { isHealth } from '../../../packages/shared/src/contracts.ts';
 
-async function showServiceState() {
+function wireServiceState() {
   const badge = document.getElementById('service-status');
-  if (!badge) return;
-  try {
-    const response = await fetch('/api/health', { cache: 'no-store' });
-    const value: unknown = await response.json();
-    if (!response.ok || !isHealth(value)) throw new Error('Service unavailable');
-    badge.textContent = 'Worker connected';
-    badge.dataset.state = 'ready';
-  } catch {
-    badge.textContent = 'Worker unavailable';
-    badge.dataset.state = 'offline';
-  }
+  const guidance = document.getElementById('offline-local-help');
+  if (!badge) return (_ownerVisible: boolean) => {};
+
+  let ownerVisible = false;
+  let interrupted = false;
+  let health: 'checking' | 'ready' | 'unavailable' = 'checking';
+  const show = () => {
+    const offline = navigator.onLine === false;
+    if (offline) interrupted = true;
+    if (guidance) guidance.hidden = !offline || !ownerVisible;
+    // An online event describes the browser, not a verified Worker response.
+    const state = offline ? 'offline' : interrupted ? 'unverified' : health;
+    const text = {
+      offline: 'Browser offline',
+      unverified: 'Browser online; Worker not rechecked',
+      checking: 'Checking the Worker…',
+      ready: 'Worker connected',
+      unavailable: 'Worker unavailable',
+    }[state];
+    if (badge.textContent !== text) badge.textContent = text;
+    badge.dataset.state = state;
+  };
+  window.addEventListener('offline', () => { interrupted = true; show(); });
+  window.addEventListener('online', show);
+  show();
+
+  void (async () => {
+    try {
+      const response = await fetch('/api/health', { cache: 'no-store' });
+      const value: unknown = await response.json();
+      if (!response.ok || !isHealth(value)) throw new Error('Service unavailable');
+      health = 'ready';
+    } catch {
+      health = 'unavailable';
+    }
+    show();
+  })();
+
+  return (visible: boolean) => { ownerVisible = visible; show(); };
 }
 
-void showServiceState();
+const showServiceOwner = wireServiceState();
 const showCalendar = wireCalendarPreview();
 const showPlanner = wirePlanner();
 const showFocusTimer = wireFocusTimer();
@@ -60,6 +88,7 @@ async function ownerAccess() {
     logout.hidden = next === 'signed-out';
     logout.disabled = next === 'signing-out' || submit.disabled;
     logout.textContent = next === 'locked' ? 'Retry sign-out' : 'Sign out';
+    showServiceOwner(signedIn);
     showCalendar(signedIn);
     showPlanner(signedIn);
     showFocusTimer(signedIn);
