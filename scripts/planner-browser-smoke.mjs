@@ -264,7 +264,7 @@ try {
   await page.locator('#draft-form').getByLabel('Subject (optional)').fill('Maths');
   await page.locator('#draft-form').getByLabel('Due date').fill('2024-08-11');
   await submit.click();
-  await page.getByText('Due today or overdue').waitFor();
+  await page.locator('#draft-groups').getByRole('heading', { name: 'Due today or overdue', exact: true }).waitFor();
   assert.equal(await agenda.getByText(title, { exact: false }).count(), 0);
   const nextStudy = page.getByRole('region', { name: 'Next study action' });
   const nextStatus = nextStudy.getByRole('status');
@@ -291,7 +291,7 @@ try {
   await page.clock.setFixedTime(new Date('2027-03-12T00:01:00Z'));
   // Exercise the handler used when the already-open document becomes visible.
   await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
-  await page.getByText('Due today or overdue').waitFor();
+  await page.locator('#draft-groups').getByRole('heading', { name: 'Due today or overdue', exact: true }).waitFor();
   assert.equal(await page.getByRole('heading', { name: 'Snoozed' }).count(), 0);
   assert.equal(await agendaDates.first().getAttribute('datetime'), '2027-03-12');
   assert.equal(await agendaDates.last().getAttribute('datetime'), '2027-03-18');
@@ -428,7 +428,7 @@ try {
   console.log('Browser calendar: preview without saving, local import, replacement, sign-out, and deletion passed.');
   await page.getByRole('heading', { name: 'Completed' }).waitFor();
   await page.getByRole('button', { name: `Reopen: ${title}` }).click();
-  await page.getByText('Due today or overdue').waitFor();
+  await page.locator('#draft-groups').getByRole('heading', { name: 'Due today or overdue', exact: true }).waitFor();
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: `Remove: ${title}` }).click();
   await page.getByText('Draft removed from this browser.').waitFor();
