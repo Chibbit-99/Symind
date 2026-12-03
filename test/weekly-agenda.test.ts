@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { DraftTask, StudyBlock } from '../apps/web/src/planner-store.ts';
-import { manualAgendaForWeek } from '../apps/web/src/weekly-agenda.ts';
+import { manualAgendaForWeek, unallocatedPreferredMinutes } from '../apps/web/src/weekly-agenda.ts';
 
 test('weekly manual agenda has seven date-only slots across year and daylight-saving boundaries', () => {
   assert.deepEqual(
@@ -45,4 +45,50 @@ test('agenda combines active original deadlines and timed blocks without changin
   assert.deepEqual(days.map(day => day.blocks.map(task => task.id)),
     [[], [], ['earlier', 'later'], [], [], [], ['last']]);
   assert.deepEqual({ drafts, blocks }, original);
+});
+
+test('unallocated time subtracts the clipped union, not the sum of overlapping blocks', () => {
+  const day = '2027-03-11';
+  const timed = (id: string, start: string, end: string, date = day): StudyBlock =>
+    ({ id, day: date, title: id, start, end });
+  const items = [
+    timed('after', '12:30', '14:00'), timed('adjacent', '09:30', '10:00'),
+    timed('partial before', '08:30', '09:15'), timed('overlap', '09:10', '09:30'),
+    timed('partial after', '11:40', '12:15'), timed('other day', '09:00', '12:00', '2027-03-10'),
+    timed('touch start', '07:30', '09:00'), timed('touch end', '12:00', '12:30'),
+  ];
+  const original = structuredClone(items);
+  const now = new Date(2027, 2, 10, 23, 59);
+  const hours = { start: '09:00', end: '12:00' };
+  assert.equal(unallocatedPreferredMinutes(day, items, hours, now), 100);
+  assert.deepEqual(items, original);
+});
+
+test('today excludes elapsed and partially elapsed minutes without carrying time across dates', () => {
+  const date = '2027-03-11';
+  const hours = { start: '09:00', end: '10:00' };
+  const block = { id: 'short', title: 'short', day: date, start: '09:20', end: '09:30' };
+  assert.equal(unallocatedPreferredMinutes(date, [block], hours, new Date(2027, 2, 11, 8, 59)), 50);
+  assert.equal(unallocatedPreferredMinutes(date, [block], hours, new Date(2027, 2, 11, 9, 15)), 35);
+  assert.equal(unallocatedPreferredMinutes(date, [block], hours, new Date(2027, 2, 11, 9, 15, 1)), 34);
+  assert.equal(unallocatedPreferredMinutes(date, [block], hours, new Date(2027, 2, 11, 9, 25)), 30);
+  assert.equal(unallocatedPreferredMinutes(date, [block], hours, new Date(2027, 2, 11, 10, 0)), 0);
+  assert.equal(unallocatedPreferredMinutes(date, [block], hours, new Date(2027, 2, 12, 0, 1)), 0);
+  assert.equal(unallocatedPreferredMinutes('2027-03-12', [block], hours, new Date(2027, 2, 11, 23, 59)), 60);
+  assert.equal(unallocatedPreferredMinutes(date, [block], null, new Date(2027, 2, 11, 9, 0)), null);
+});
+
+test('preferred time deliberately uses wall-clock minutes on a spring transition', () => {
+  const previous = process.env.TZ;
+  process.env.TZ = 'America/New_York';
+  try {
+    const start = new Date(2027, 2, 14, 1);
+    const end = new Date(2027, 2, 14, 3);
+    assert.equal((end.getTime() - start.getTime()) / 60_000, 60);
+    assert.equal(unallocatedPreferredMinutes('2027-03-14', [], { start: '01:00', end: '03:00' },
+      new Date(2027, 2, 13, 23, 59)), 120);
+  } finally {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  }
 });

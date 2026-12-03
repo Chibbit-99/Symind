@@ -6,6 +6,7 @@ import { nextStudyAction } from './next-study-action.ts';
 import { wireStudySlot } from './study-slot.ts';
 import { summarizeManualSubjects, wireSubjectsSummary } from './subjects-summary.ts';
 import { manualAgendaForWeek, wireWeeklyAgenda } from './weekly-agenda.ts';
+import type { AgendaHours } from './weekly-agenda.ts';
 
 type PlannerStore = Awaited<ReturnType<typeof openDraftStore>>;
 
@@ -310,12 +311,12 @@ export function wirePlanner() {
     filter.focus();
   });
   const slot = wireStudySlot(panel, proposal => studyBlocks?.prepare(proposal) ?? 'unavailable');
-  const studyHours = wireStudyHours(panel, value => slot?.setHours(value), () => slot?.unavailable());
   const agenda = wireWeeklyAgenda(panel);
   const nextAction = wireNextStudyAction(panel);
   let tasks: DraftTask[] = [];
   let agendaTasksReady = false;
   let agendaBlocks: StudyBlock[] | null = null;
+  let agendaHours: AgendaHours = 'reading';
   const setCapacity = (element: HTMLElement, text: string) => {
     if (element.textContent !== text) element.textContent = text;
   };
@@ -325,12 +326,25 @@ export function wirePlanner() {
     }
   };
   nextAction?.refresh.addEventListener('click', () => drawNextAction());
-  const drawAgenda = (now = new Date()) => {
+  const drawWeek = (now = new Date()) => {
     if (!panel.hidden && agendaTasksReady && agendaBlocks !== null) {
-      agenda?.draw(manualAgendaForWeek(tasks, agendaBlocks, now));
-      drawNextAction(now);
+      agenda?.draw(manualAgendaForWeek(tasks, agendaBlocks, now), agendaHours, now);
     }
   };
+  const drawAgenda = (now = new Date()) => {
+    drawWeek(now);
+    drawNextAction(now);
+  };
+  agenda?.refresh.addEventListener('click', () => drawWeek());
+  const studyHours = wireStudyHours(panel, value => {
+    agendaHours = value;
+    slot?.setHours(value);
+    drawWeek();
+  }, () => {
+    agendaHours = 'unavailable';
+    slot?.unavailable();
+    drawWeek();
+  });
   const studyBlocks = wireStudyBlocks(panel, blocks => {
     agendaBlocks = blocks;
     const full = blocks.length >= MAX_STUDY_BLOCKS ? ' Remove a block to make room.' : '';
@@ -653,6 +667,7 @@ export function wirePlanner() {
     slot?.reset(visible);
     agendaTasksReady = false;
     agendaBlocks = null;
+    agendaHours = 'reading';
     agenda?.clear();
     subjectsSummary?.clear(visible ? 'Reading manual deadlines from this browser…' : '');
     nextAction?.clear(visible ? 'Reading your local plan…' : '');

@@ -1,7 +1,37 @@
 import { localDay, orderedStudyBlocks, tasksForView } from './planner-store.ts';
-import type { DraftTask, StudyBlock } from './planner-store.ts';
+import type { DraftTask, StudyBlock, StudyHours } from './planner-store.ts';
 
 type AgendaDay = { date: string; deadlines: DraftTask[]; blocks: StudyBlock[] };
+export type AgendaHours = StudyHours | null | 'reading' | 'unavailable';
+
+const minuteOfDay = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+
+export function unallocatedPreferredMinutes(
+  date: string, blocks: readonly StudyBlock[], hours: StudyHours | null, now: Date,
+): number | null {
+  if (hours === null) return null;
+  const today = localDay(now);
+  if (date < today) return 0;
+  const elapsed = now.getHours() * 60 + now.getMinutes() +
+    (now.getSeconds() !== 0 || now.getMilliseconds() !== 0 ? 1 : 0);
+  const from = Math.max(minuteOfDay(hours.start), date === today ? elapsed : 0);
+  const until = minuteOfDay(hours.end);
+  if (from >= until) return 0;
+
+  const intervals = blocks.filter(block => block.day === date).map(block => ({
+    start: Math.max(from, minuteOfDay(block.start)),
+    end: Math.min(until, minuteOfDay(block.end)),
+  })).sort((a, b) => a.start - b.start || a.end - b.end);
+  let unallocated = until - from;
+  let coveredUntil = from;
+  for (const { start, end } of intervals) {
+    // Clip to the preferred window and count the union of half-open intervals.
+    if (end <= start || end <= coveredUntil) continue;
+    unallocated -= end - Math.max(start, coveredUntil);
+    coveredUntil = end;
+  }
+  return unallocated;
+}
 
 export function manualAgendaForWeek(tasks: DraftTask[], blocks: StudyBlock[], now: Date): AgendaDay[] {
   const days = Array.from({ length: 7 }, (_, offset): AgendaDay =>
@@ -19,17 +49,41 @@ export function manualAgendaForWeek(tasks: DraftTask[], blocks: StudyBlock[], no
 
 export function wireWeeklyAgenda(panel: HTMLElement) {
   const content = panel.querySelector<HTMLElement>('#weekly-agenda-days');
-  if (!content) return null;
+  const refresh = panel.querySelector<HTMLButtonElement>('#weekly-preferred-refresh');
+  const status = panel.querySelector<HTMLElement>('#weekly-preferred-status');
+  if (!content || !refresh || !status) return null;
+  const setStatus = (text: string) => {
+    if (status.textContent !== text) status.textContent = text;
+  };
   const dateLabel = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 
   return {
-    clear() { content.replaceChildren(); },
+    refresh,
+    clear() {
+      content.replaceChildren();
+      refresh.disabled = true;
+      setStatus('');
+    },
     unavailable() {
+      refresh.disabled = true;
+      setStatus('Preferred time estimates are unavailable.');
       const message = document.createElement('p');
       message.textContent = 'The manual agenda is unavailable.';
       content.replaceChildren(message);
     },
-    draw(days: AgendaDay[]) {
+    draw(days: AgendaDay[], hours: AgendaHours, now: Date) {
+      const savedHours = hours && typeof hours === 'object' ? hours : null;
+      refresh.disabled = savedHours === null;
+      if (savedHours) {
+        const time = [now.getHours(), now.getMinutes()].map(value => String(value).padStart(2, '0')).join(':');
+        setStatus(`Preferred time checked ${localDay(now)} at ${time} local time.`);
+      } else if (hours === 'reading') {
+        setStatus('Reading preferred study hours…');
+      } else if (hours === 'unavailable') {
+        setStatus('Preferred time estimates are unavailable.');
+      } else {
+        setStatus('Save preferred study hours to see unallocated time.');
+      }
       const nodes = document.createDocumentFragment();
       for (const day of days) {
         const section = document.createElement('section');
@@ -39,6 +93,12 @@ export function wireWeeklyAgenda(panel: HTMLElement) {
         time.textContent = dateLabel.format(new Date(`${day.date}T12:00:00`));
         heading.append(time);
         section.append(heading);
+        const minutes = unallocatedPreferredMinutes(day.date, day.blocks, savedHours, now);
+        if (minutes !== null) {
+          const estimate = document.createElement('p');
+          estimate.textContent = `Unallocated preferred time: ${minutes} wall-clock minute${minutes === 1 ? '' : 's'}.`;
+          section.append(estimate);
+        }
 
         if (!day.deadlines.length && !day.blocks.length) {
           const empty = document.createElement('p');

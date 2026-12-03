@@ -21,7 +21,7 @@ async function assertOwnerPresentationCleared(page) {
     'canvas-today', 'school-goal', 'calendar-preview', 'inbox', 'activity']) {
     assert.equal(await page.locator('#' + panel).isVisible(), false, 'Owner panel must be hidden: ' + panel);
   }
-  for (const item of ['draft-groups', 'subjects-summary', 'subjects-status', 'weekly-agenda-days',
+  for (const item of ['draft-groups', 'subjects-summary', 'subjects-status', 'weekly-agenda-days', 'weekly-preferred-status',
     'next-study-status', 'study-block-list', 'study-slot-status', 'draft-capacity', 'study-block-capacity',
     'calendar-saved-items', 'calendar-saved-meta',
     'calendar-items', 'canvas-status', 'goal-status', 'today-canvas-deadlines', 'today-canvas-freshness',
@@ -278,8 +278,15 @@ try {
   const slotDate = slot.getByLabel('By date (optional)');
   const findSlot = slot.getByRole('button', { name: 'Find slot' });
   const useSlot = slot.getByRole('button', { name: 'Use these times' });
+  const agenda = page.getByRole('region', { name: 'Next 7 days' });
+  const refreshPreferred = agenda.getByRole('button', { name: 'Refresh preferred time estimates' });
+  const preferredStatus = agenda.locator('#weekly-preferred-status');
+  const agendaDay = date => agenda.locator('section').filter({ has: page.locator('time[datetime="' + date + '"]') });
+  const estimate = minutes => 'Unallocated preferred time: ' + minutes + ' wall-clock minutes.';
   await slot.getByText('Save preferred study hours above to search for a slot.', { exact: true }).waitFor();
   assert.equal(await findSlot.isDisabled(), true);
+  await agenda.getByText('Save preferred study hours to see unallocated time.', { exact: true }).waitFor();
+  assert.equal(await refreshPreferred.isDisabled(), true);
   const hourRequests = [];
   const trackHours = (request) => hourRequests.push(`${request.method()} ${new URL(request.url()).pathname}`);
   await start.fill('16:15');
@@ -287,6 +294,8 @@ try {
   page.on('request', trackHours);
   await saveHours.click();
   await hours.getByText('Preferred study hours saved in this browser.').waitFor();
+  await agendaDay('2027-03-10').getByText(estimate(0), { exact: true }).waitFor();
+  await agendaDay('2027-03-12').getByText(estimate(135), { exact: true }).waitFor();
   await start.fill('22:30');
   await end.fill('08:30');
   await saveHours.click();
@@ -332,12 +341,13 @@ try {
   await warnings.first().waitFor();
   assert.deepEqual(await warnings.allTextContents(), overlapWarnings);
 
-  const agenda = page.getByRole('region', { name: 'Next 7 days' });
   const agendaDates = agenda.locator('h4 time');
   await agendaDates.first().waitFor();
   assert.deepEqual(await agendaDates.evaluateAll(dates => dates.map(date => date.dateTime)),
     ['2027-03-10', '2027-03-11', '2027-03-12', '2027-03-13', '2027-03-14', '2027-03-15', '2027-03-16']);
-  const agendaFriday = agenda.locator('section').filter({ has: page.locator('time[datetime="2027-03-12"]') });
+  const agendaFriday = agendaDay('2027-03-12');
+  await agendaFriday.getByText(estimate(30), { exact: true }).waitFor();
+  await agendaDay('2027-03-11').getByText(estimate(135), { exact: true }).waitFor();
   assert.deepEqual(await agendaFriday.getByRole('listitem').allTextContents(), [
     `Study block: 16:00–17:00 · ${firstBlock}`,
     `Study block: 16:20–16:40 · ${overlapBlock}`,
@@ -487,6 +497,14 @@ try {
   await nextStudy.getByText(`${adjacentBlock} · Your saved study block is in progress: 2027-03-12, 17:00–18:00.`,
     { exact: true }).waitFor();
   assert.equal(await nextChecked.getAttribute('datetime'), '2027-03-12T17:00');
+  await page.clock.setFixedTime(new Date('2027-03-12T18:05:01Z'));
+  await refreshPreferred.press('Enter');
+  await agendaFriday.getByText(estimate(24), { exact: true }).waitFor();
+  assert.equal(await preferredStatus.textContent(), 'Preferred time checked 2027-03-12 at 18:05 local time.');
+  assert.equal(await nextChecked.getAttribute('datetime'), '2027-03-12T17:00');
+  await page.clock.setFixedTime(new Date('2027-03-12T17:00:00Z'));
+  await refreshPreferred.press('Enter');
+  await agendaFriday.getByText(estimate(30), { exact: true }).waitFor();
   page.off('request', trackBlocks);
   assert.deepEqual(blockRequests, [], 'Rechecking the local suggestion must not make network requests.');
 
@@ -649,6 +667,8 @@ try {
   assert.equal(await page.locator('#draft-groups').textContent(), '');
   assert.equal(await agenda.isVisible(), false);
   assert.equal(await page.locator('#weekly-agenda-days').textContent(), '');
+  assert.equal(await page.locator('#weekly-preferred-status').textContent(), '');
+  assert.equal(await page.locator('#weekly-preferred-refresh').isDisabled(), true);
   assert.equal(await subjects.isVisible(), false);
   assert.equal(await page.locator('#subjects-summary').textContent(), '');
   assert.equal(await page.locator('#subjects-status').textContent(), '');
@@ -705,6 +725,9 @@ try {
   page.off('request', trackHours);
   assert.deepEqual(hourRequests, [], 'Clearing preferred hours must not make requests.');
   assert.equal(await clearHours.isDisabled(), true);
+  await agenda.getByText('Save preferred study hours to see unallocated time.', { exact: true }).waitFor();
+  assert.equal(await refreshPreferred.isDisabled(), true);
+  assert.equal(await agenda.getByText(/Unallocated preferred time:/).count(), 0);
   await slot.getByText('Save preferred study hours above to search for a slot.', { exact: true }).waitFor();
   assert.equal(await findSlot.isDisabled(), true);
   assert.equal(await slot.getByRole('link', { name: 'Go to manual study blocks' }).isVisible(), false);
@@ -1773,6 +1796,8 @@ try {
     assert.equal(await unavailableSubjects.getByRole('button').count(), 0);
     assert.equal(await draftCapacity.textContent(), 'Manual deadline count unavailable.');
     assert.equal(await blockCapacity.textContent(), 'Manual study block count unavailable.');
+    assert.equal(await deniedPage.locator('#weekly-preferred-status').textContent(), 'Preferred time estimates are unavailable.');
+    assert.equal(await deniedPage.locator('#weekly-preferred-refresh').isDisabled(), true);
     assert.equal(await opens(), 1);
     const retryRequests = [];
     const observe = request => retryRequests.push(request.method());
