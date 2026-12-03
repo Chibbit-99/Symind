@@ -310,3 +310,62 @@ test('reviewed completed cleanup compares the whole batch before deleting only t
     second.close();
   }
 });
+
+test('manual planner copy freezes only allowed saved data, and rejects malformed or over-cap records', async () => {
+  const factory = new IDBFactory();
+  const store = await openDraftStore(factory);
+  const other = await openDraftStore(factory);
+  const raw = await new Promise<IDBDatabase>((finish, fail) => {
+    const request = factory.open('symind-browser-drafts', 1);
+    request.onsuccess = () => finish(request.result);
+    request.onerror = () => fail(request.error);
+  });
+  const set = (key: string, value: unknown) => new Promise<void>((finish, fail) => {
+    const tx = raw.transaction('planner', 'readwrite');
+    tx.oncomplete = () => finish();
+    tx.onabort = () => fail(tx.error);
+    tx.objectStore('planner').put(value, key);
+  });
+  try {
+    const empty = await store.prepareManualCopy();
+    assert.deepEqual(JSON.parse(empty.json), {
+      kind: 'symind-manual-planner-copy', version: 1, deadlines: [], studyBlocks: [], preferredStudyHours: null,
+    });
+    const completed = { id: 'copied', title: 'Literal <copy> 🧪', dueDate: '2027-03-10', subject: 'General',
+      completed: true, snoozedUntil: null };
+    const snoozed = { id: 'waiting', title: 'Waiting', dueDate: '2027-03-10', subject: '',
+      completed: false, snoozedUntil: '2027-03-12' };
+    const block = { id: 'session', day: '2027-03-11', title: 'Local block', start: '14:00', end: '15:00' };
+    await set('drafts', [{ ...completed, extra: 'excluded draft marker' }, snoozed]);
+    await set('study-blocks', [{ ...block, extra: 'excluded block marker' }]);
+    await set('study-hours', { start: '14:00', end: '16:00', extra: 'excluded preference marker' });
+    await set('unrelated', { private: 'excluded unrelated marker' });
+    const copy = await store.prepareManualCopy();
+    assert.deepEqual([copy.deadlines, copy.blocks, copy.hasPreferredHours], [2, 1, true]);
+    assert.deepEqual(JSON.parse(copy.json), {
+      kind: 'symind-manual-planner-copy', version: 1, deadlines: [completed, snoozed], studyBlocks: [block],
+      preferredStudyHours: { start: '14:00', end: '16:00' },
+    });
+    assert(!copy.json.includes('excluded'));
+    await other.update({ kind: 'reopen', id: 'copied' });
+    assert.equal(JSON.parse(copy.json).deadlines[0].completed, true);
+    assert.equal(JSON.parse((await store.prepareManualCopy()).json).deadlines[0].completed, false);
+    for (const invalid of [
+      [{ ...completed, completed: 'true' }], [{ ...completed, dueDate: '2027-02-29' }],
+      [{ ...completed, snoozedUntil: '2027-03-11' }], [{ ...completed, title: 'x'.repeat(161) }],
+      [completed, completed], new Array(1),
+      Array.from({ length: MAX_DRAFTS + 1 }, (_, n) => ({ ...completed, id: String(n) })),
+    ]) {
+      await set('drafts', invalid);
+      await assert.rejects(store.prepareManualCopy(), /No copy was prepared/);
+    }
+    await set('drafts', [completed]);
+    await set('study-hours', { start: '17:00', end: '15:00' });
+    await assert.rejects(store.prepareManualCopy(), /No copy was prepared/);
+    assert.equal((await store.read()).length, 1);
+  } finally {
+    raw.close();
+    store.close();
+    other.close();
+  }
+});

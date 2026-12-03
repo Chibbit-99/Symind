@@ -176,8 +176,84 @@ function removeReviewedCompleted(drafts: DraftTask[], reviewed: readonly DraftTa
   return drafts.filter(draft => !remove.has(draft.id));
 }
 
+const manualPlannerCopyLimit = 512 * 1024;
+const invalidPlannerCopy = 'Saved manual planner data could not be verified. No copy was prepared.';
+
+function exportField(input: unknown, key: string): unknown {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error(invalidPlannerCopy);
+  const descriptor = Object.getOwnPropertyDescriptor(input, key);
+  if (!descriptor || !('value' in descriptor)) throw new Error(invalidPlannerCopy);
+  return descriptor.value;
+}
+
+function exportString(input: unknown, key: string, limit: number): string {
+  const value = exportField(input, key);
+  if (typeof value !== 'string' || value.length > limit) throw new Error(invalidPlannerCopy);
+  return value;
+}
+
+function exportId(input: unknown): string {
+  const id = exportString(input, 'id', 64);
+  if (!/^[a-zA-Z0-9-]{1,64}$/.test(id)) throw new Error(invalidPlannerCopy);
+  return id;
+}
+
+function exportHours(input: unknown): StudyHours {
+  return validateStudyHours({ start: exportString(input, 'start', 5), end: exportString(input, 'end', 5) });
+}
+
+function exportArray<T extends { id: string }>(input: unknown, limit: number, copy: (row: unknown) => T): T[] {
+  if (input === undefined) return [];
+  if (!Array.isArray(input) || input.length > limit) throw new Error(invalidPlannerCopy);
+  // IndexedDB returns structured clones, but still require own, complete fields.
+  const rows: T[] = [];
+  const ids = new Set<string>();
+  for (let index = 0; index < input.length; index++) {
+    const descriptor = Object.getOwnPropertyDescriptor(input, index);
+    if (!descriptor || !('value' in descriptor)) throw new Error(invalidPlannerCopy);
+    const row = copy(descriptor.value);
+    if (ids.has(row.id)) throw new Error(invalidPlannerCopy);
+    ids.add(row.id);
+    rows.push(row);
+  }
+  return rows;
+}
+
+function plannerCopyFromKeys(drafts: unknown, blocks: unknown, hours: unknown) {
+  try {
+    const deadlines = exportArray(drafts, MAX_DRAFTS, (row): DraftTask => {
+      const completed = exportField(row, 'completed');
+      const snoozed = exportField(row, 'snoozedUntil');
+      if (typeof completed !== 'boolean') throw new Error(invalidPlannerCopy);
+      let snoozedUntil: string | null = null;
+      if (snoozed !== null) {
+        if (typeof snoozed !== 'string' || snoozed.length !== 10 || !isLocalDay(snoozed) || completed) {
+          throw new Error(invalidPlannerCopy);
+        }
+        snoozedUntil = snoozed;
+      }
+      const title = exportString(row, 'title', 160);
+      const subject = exportString(row, 'subject', 60);
+      const details = validateDraftDetails({ title, subject, dueDate: exportString(row, 'dueDate', 10) });
+      if (title !== details.title || subject !== details.subject) throw new Error(invalidPlannerCopy);
+      return { id: exportId(row), ...details, completed, snoozedUntil };
+    });
+    const studyBlocks = exportArray(blocks, MAX_STUDY_BLOCKS, row => {
+      const title = exportString(row, 'title', 160);
+      const block = validateStudyBlock({ id: exportId(row), title, day: exportString(row, 'day', 10), ...exportHours(row) });
+      if (block.title !== title) throw new Error(invalidPlannerCopy);
+      return block;
+    });
+    const preferredStudyHours = hours === undefined ? null : exportHours(hours);
+    const json = JSON.stringify({ kind: 'symind-manual-planner-copy', version: 1, deadlines, studyBlocks, preferredStudyHours }, null, 2) + '\n';
+    if (new TextEncoder().encode(json).byteLength > manualPlannerCopyLimit) throw new Error(invalidPlannerCopy);
+    return { json, deadlines: deadlines.length, blocks: studyBlocks.length, hasPreferredHours: preferredStudyHours !== null };
+  } catch { throw new Error(invalidPlannerCopy); }
+}
+
 export function openDraftStore(factory: IDBFactory): Promise<{
   read: () => Promise<DraftTask[]>;
+  prepareManualCopy: () => Promise<ReturnType<typeof plannerCopyFromKeys>>;
   readStudyBlocks: () => Promise<StudyBlock[]>;
   updateStudyBlocks: (change: StudyBlockChange) => Promise<StudyBlock[]>;
   readStudyHours: () => Promise<StudyHours | null>;
@@ -237,6 +313,20 @@ export function openDraftStore(factory: IDBFactory): Promise<{
           };
         });
       }
+      function prepareManualCopy(): Promise<ReturnType<typeof plannerCopyFromKeys>> {
+        return new Promise((finish, fail) => {
+          const tx = db.transaction('planner', 'readonly');
+          const table = tx.objectStore('planner');
+          const drafts = table.get('drafts');
+          const blocks = table.get(studyBlocksKey);
+          const hours = table.get(studyHoursKey);
+          tx.onabort = () => fail(new Error(invalidPlannerCopy));
+          tx.oncomplete = () => {
+            try { finish(plannerCopyFromKeys(drafts.result, blocks.result, hours.result)); }
+            catch { fail(new Error(invalidPlannerCopy)); }
+          };
+        });
+      }
       function readStudyHours(): Promise<StudyHours | null> {
         return new Promise((finish, fail) => {
           const tx = db.transaction('planner', 'readonly');
@@ -257,7 +347,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
         });
       }
       resolve({
-        read: () => access(), update: change => access(change),
+        read: () => access(), update: change => access(change), prepareManualCopy,
         removeCompleted: async reviewed => {
           if (reviewed.length === 0 || reviewed.length > MAX_DRAFTS) throw new Error(changedCompleted);
           return access({ kind: 'remove-completed', reviewed: reviewed.map(draft => ({ ...draft })) });
