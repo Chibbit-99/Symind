@@ -9,6 +9,7 @@ import { manualAgendaForWeek, wireWeeklyAgenda } from './weekly-agenda.ts';
 import type { AgendaHours } from './weekly-agenda.ts';
 
 type PlannerStore = Awaited<ReturnType<typeof openDraftStore>>;
+export type PrepareCalendarDeadline = (title: string, date: string) => 'prepared' | 'dirty' | 'unavailable';
 
 function wireStudyHours(panel: HTMLElement, receive: (hours: StudyHours | null) => void, onReadError: () => void) {
   const form = panel.querySelector<HTMLFormElement>('#study-hours-form');
@@ -21,6 +22,7 @@ function wireStudyHours(panel: HTMLElement, receive: (hours: StudyHours | null) 
   let db: PlannerStore | null = null;
   let saved: StudyHours | null = null;
   let session = 0;
+  let saving = false;
 
   const draw = (value: StudyHours | null) => {
     saved = value;
@@ -33,6 +35,7 @@ function wireStudyHours(panel: HTMLElement, receive: (hours: StudyHours | null) 
     if (!db || fieldset.disabled || panel.hidden) return;
     const attempt = session;
     fieldset.disabled = true;
+    saving = true;
     status.textContent = '';
     try {
       await db.writeStudyHours(value);
@@ -45,7 +48,10 @@ function wireStudyHours(panel: HTMLElement, receive: (hours: StudyHours | null) 
     } catch (error) {
       if (attempt === session) status.textContent = error instanceof Error ? error.message : 'Could not save preferred study hours.';
     } finally {
-      if (attempt === session) fieldset.disabled = false;
+      if (attempt === session) {
+        saving = false;
+        fieldset.disabled = false;
+      }
     }
   };
 
@@ -56,9 +62,11 @@ function wireStudyHours(panel: HTMLElement, receive: (hours: StudyHours | null) 
   clear.addEventListener('click', () => { if (saved !== null) void apply(null); });
 
   return {
+    saving: () => saving,
     reset() {
       session++;
       db = null;
+      saving = false;
       fieldset.disabled = true;
       draw(null);
       status.textContent = '';
@@ -178,6 +186,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   });
 
   return {
+    saving: () => busy,
     prepare(slot: Pick<StudyBlock, 'day' | 'start' | 'end'>): 'prepared' | 'dirty' | 'unavailable' {
       if (!db || busy || panel.hidden || fieldset.disabled) return 'unavailable';
       // Preserve all manual/prepared values, including partially typed native inputs.
@@ -283,6 +292,8 @@ export function wirePlanner() {
   const form = document.querySelector<HTMLFormElement>('#draft-form');
   const fieldset = form?.querySelector('fieldset');
   const due = form?.querySelector<HTMLInputElement>('[name=due]');
+  const titleInput = form?.querySelector<HTMLInputElement>('[name=title]');
+  const subjectInput = form?.querySelector<HTMLInputElement>('[name=subject]');
   const editForm = document.querySelector<HTMLFormElement>('#draft-edit-form');
   const editFields = editForm?.querySelector('fieldset');
   const editTitle = editForm?.querySelector<HTMLInputElement>('[name=title]');
@@ -300,9 +311,12 @@ export function wirePlanner() {
   const draftCapacity = document.getElementById('draft-capacity');
   const blockCapacity = document.getElementById('study-block-capacity');
   const content = document.getElementById('draft-groups');
-  if (!panel || !form || !fieldset || !due || !editForm || !editFields || !editTitle || !editSubject ||
+  if (!panel || !form || !fieldset || !due || !titleInput || !subjectInput ||
+    !editForm || !editFields || !editTitle || !editSubject ||
     !editDue || !cancelEdit || !snoozeForm || !snoozeFields || !snoozeTitle || !snoozeDate || !cancelSnooze ||
-    !filter || !status || !retry || !draftCapacity || !blockCapacity || !content) return (_visible: boolean) => {};
+    !filter || !status || !retry || !draftCapacity || !blockCapacity || !content) {
+    return { show: (_visible: boolean) => {}, prepareCalendarDeadline: (): 'unavailable' => 'unavailable' };
+  }
 
   const subjectsSummary = wireSubjectsSummary(panel, subject => {
     if (panel.hidden || filter.disabled) return;
@@ -360,6 +374,7 @@ export function wirePlanner() {
   let session = 0;
   let busy = false;
   let drawnDay = '';
+  let defaultDraftDay = '';
   let opening = false;
   let store: PlannerStore | null = null;
   let editing: DraftTask | null = null;
@@ -527,7 +542,11 @@ export function wirePlanner() {
       const result = await store.update(change);
       if (attempt !== session) return;
       tasks = result;
-      if (change.kind === 'add') { form.reset(); due.value = localDay(new Date()); }
+      if (change.kind === 'add') {
+        form.reset();
+        defaultDraftDay = localDay(new Date());
+        due.value = defaultDraftDay;
+      }
       if (change.kind === 'edit' || (change.kind === 'remove' && editing?.id === change.id)) clearEdit();
       if (change.kind !== 'add' && change.id === snoozing) clearSnooze();
       draw(change.kind === 'edit');
@@ -658,7 +677,21 @@ export function wirePlanner() {
     void loadStorage(session);
   });
 
-  return (visible: boolean) => {
+  const prepareCalendarDeadline: PrepareCalendarDeadline = (title, date) => {
+    if (panel.hidden || !store || opening || busy || !agendaTasksReady || fieldset.disabled ||
+      studyHours?.saving() || studyBlocks?.saving() || !title.trim() || title.length > 160 || !isLocalDay(date)) {
+      return 'unavailable';
+    }
+    if (editing || snoozing !== null || titleInput.value !== '' || subjectInput.value !== '' ||
+      due.value !== defaultDraftDay || due.validity.badInput) return 'dirty';
+    titleInput.value = title;
+    due.value = date;
+    status.textContent = 'Review the copied title and date. Use Add draft to save it manually.';
+    titleInput.focus();
+    return 'prepared';
+  };
+
+  const show = (visible: boolean) => {
     if (visible === !panel.hidden) return;
     const attempt = ++session;
     panel.hidden = !visible;
@@ -685,13 +718,17 @@ export function wirePlanner() {
       tasks = [];
       clearEdit();
       clearSnooze();
+      defaultDraftDay = '';
       form.reset();
       filter.replaceChildren(new Option('All subjects', ''));
       status.textContent = '';
       content.replaceChildren();
       return;
     }
-    due.value = localDay(new Date());
+    defaultDraftDay = localDay(new Date());
+    due.value = defaultDraftDay;
     void loadStorage(attempt);
   };
+
+  return { show, prepareCalendarDeadline };
 }

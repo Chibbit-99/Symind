@@ -1,7 +1,8 @@
 import type { CalendarPreview, CalendarTime } from '../../../packages/shared/src/calendar.ts';
-import { MAX_CALENDAR_BYTES, previewCalendar } from '../../../packages/shared/src/calendar.ts';
+import { MAX_CALENDAR_BYTES, MAX_CALENDAR_ITEMS, previewCalendar } from '../../../packages/shared/src/calendar.ts';
 import { calendarStorage } from './calendar-import-store.ts';
 import type { ImportedItem, SavedCalendar } from './calendar-import-store.ts';
+import type { PrepareCalendarDeadline } from './planner.ts';
 
 function label(time: CalendarTime): string {
   switch (time.kind) {
@@ -13,7 +14,7 @@ function label(time: CalendarTime): string {
   }
 }
 
-function render(items: ImportedItem[]): DocumentFragment {
+function render(items: ImportedItem[], use?: (title: string, date: string) => void): DocumentFragment {
   const rows = document.createDocumentFragment();
   for (const item of items) {
     const li = document.createElement('li');
@@ -29,6 +30,15 @@ function render(items: ImportedItem[]): DocumentFragment {
         li.append(' · ', link);
       }
     }
+    if (use && item.kind === 'deadline' && item.when.kind === 'date' && item.title.trim() && item.title.length <= 160) {
+      const date = item.when.value;
+      const action = document.createElement('button');
+      action.type = 'button';
+      action.textContent = 'Use in manual planner';
+      action.setAttribute('aria-label', 'Use in manual planner: ' + item.title);
+      action.addEventListener('click', () => use(item.title, date));
+      li.append(' · ', action);
+    }
     rows.append(li);
   }
   return rows;
@@ -37,7 +47,7 @@ function render(items: ImportedItem[]): DocumentFragment {
 const counts = ({ items, skipped }: Pick<SavedCalendar, 'items' | 'skipped'>) =>
   `${items.length} item(s) · ${skipped} skipped (unsupported, inactive, or incomplete)`;
 
-export function wireCalendarPreview() {
+export function wireCalendarPreview(prepare: PrepareCalendarDeadline) {
   const section = document.getElementById('calendar-preview');
   const input = document.querySelector<HTMLInputElement>('#calendar-file');
   const status = document.getElementById('calendar-status');
@@ -76,8 +86,33 @@ export function wireCalendarPreview() {
     cancelRemoval.disabled = busy;
     input.disabled = busy;
   };
+  const useSavedDeadline = async (source: SavedCalendar, title: string, date: string) => {
+    if (section.hidden || busy || reviewedRemoval || saved !== source || source.items.length > MAX_CALENDAR_ITEMS) return;
+    const session = access;
+    busy = true;
+    controls();
+    storageStatus.textContent = 'Checking the saved calendar on this browser…';
+    try {
+      // Verify only on an explicit Use action. Another tab may have replaced
+      // or deleted the single saved snapshot since these rows were rendered.
+      const current = await calendarStorage(window.indexedDB).read();
+      if (session !== access || section.hidden || saved !== source) return;
+      if (!current || current.items.length > MAX_CALENDAR_ITEMS || JSON.stringify(current) !== JSON.stringify(source)) {
+        storageStatus.textContent = 'The saved calendar changed. Reload to review it before copying a deadline.';
+        return;
+      }
+      const outcome = prepare(title, date);
+      storageStatus.textContent = outcome === 'prepared' ? 'Title and date copied. No draft has been saved.' :
+        outcome === 'dirty' ? 'Your manual planner already has unfinished input. Nothing was changed.' :
+          'The manual planner is not ready to accept this deadline. Nothing was changed.';
+    } catch {
+      if (session === access) storageStatus.textContent = 'Could not check the saved calendar. Nothing was copied.';
+    } finally {
+      if (session === access) { busy = false; controls(); }
+    }
+  };
   const showSaved = (value: SavedCalendar | null) => {
-    const rows = value ? render(value.items) : null;
+    const rows = value ? render(value.items, (title, date) => { void useSavedDeadline(value, title, date); }) : null;
     saved = value;
     reviewedRemoval = null;
     savedMeta.replaceChildren();
