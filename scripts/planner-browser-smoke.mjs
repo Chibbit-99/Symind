@@ -1702,6 +1702,210 @@ try {
     await bootstrapRace.close();
   }
 
+  const handoffContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  try {
+    const offOrigin = [];
+    await handoffContext.route('**/*', route => {
+      const { origin: candidate } = new URL(route.request().url());
+      if (candidate === origin) return route.continue();
+      offOrigin.push(candidate);
+      return route.abort();
+    });
+    const handoffPage = await handoffContext.newPage();
+    handoffPage.setDefaultTimeout(8_000);
+    await handoffPage.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
+    await handoffPage.goto(origin);
+    await handoffPage.getByText('Worker connected', { exact: true }).waitFor();
+    await handoffPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    await handoffPage.getByLabel('Owner access token').fill(token);
+    const startup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await handoffPage.waitForResponse(candidate =>
+        candidate.url() === origin + path && candidate.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await Promise.all([...startup, handoffPage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+
+    const calendarRegion = browserPage => browserPage.getByRole('region', { name: 'Calendar files', exact: true });
+    const handoffCalendar = calendarRegion(handoffPage);
+    const manual = handoffPage.getByRole('form', { name: 'Add a manual deadline' });
+    const title = manual.getByLabel('Title', { exact: true });
+    const subject = manual.getByLabel('Subject (optional)', { exact: true });
+    const due = manual.getByLabel('Due date', { exact: true });
+    const add = manual.getByRole('button', { name: 'Add draft', exact: true });
+    const draftRows = handoffPage.locator('#draft-groups');
+    const saved = handoffPage.locator('#calendar-saved-items');
+    const eligible = 'Synthetic all-day reading <literal>';
+    const newer = 'Synthetic replaced all-day deadline';
+    const latest = 'Synthetic copy in another tab';
+    const selectUse = name => saved.getByRole('button', { name: 'Use in manual planner: ' + name, exact: true });
+    const localFeed = title => Buffer.from([
+      'BEGIN:VCALENDAR', 'VERSION:2.0',
+      'BEGIN:VTODO', 'UID:all-day', 'DUE;VALUE=DATE:20270313', 'SUMMARY:' + title,
+      'URL:https://example.test/calendar/local-only', 'END:VTODO',
+      'BEGIN:VTODO', 'UID:timed', 'DUE:20270313T100000Z', 'SUMMARY:Synthetic timed task', 'END:VTODO',
+      'BEGIN:VEVENT', 'UID:event', 'DTSTART;VALUE=DATE:20270313', 'SUMMARY:Synthetic regular event', 'END:VEVENT',
+      'BEGIN:VTODO', 'UID:long', 'DUE;VALUE=DATE:20270313', 'SUMMARY:' + 'T'.repeat(161), 'END:VTODO',
+      'END:VCALENDAR', '',
+    ].join('\r\n'));
+    const selectFile = (browserPage, text) => calendarRegion(browserPage).getByLabel('Choose a calendar export')
+      .setInputFiles({ name: 'synthetic-calendar-handoff.ics', mimeType: 'text/calendar', buffer: localFeed(text) });
+    const waitPreview = (browserPage, text) => browserPage.locator('#calendar-items')
+      .getByText(text, { exact: false }).waitFor();
+    const actions = [];
+    const observe = request => actions.push(request.method());
+    handoffPage.on('request', observe);
+    await add.waitFor();
+    await selectFile(handoffPage, eligible);
+    await waitPreview(handoffPage, eligible);
+    assert.equal(await handoffPage.locator('#calendar-items').getByRole('button', { name: /Use in manual planner/ }).count(), 0);
+    assert.equal(await title.inputValue(), '');
+    await handoffCalendar.getByRole('button', { name: 'Save calendar on this browser' }).click();
+    await selectUse(eligible).waitFor();
+    assert.equal(await saved.getByRole('listitem').count(), 4);
+    assert.equal(await saved.getByRole('button', { name: /Use in manual planner/ }).count(), 1);
+
+    // Hold delivery of the committed synthetic planner write so the normal
+    // app stays busy while a same-tab Calendar action is genuinely attempted.
+    await handoffPage.evaluate(() => {
+      const native = IDBDatabase.prototype.transaction;
+      IDBDatabase.prototype.transaction = function (stores, mode, options) {
+        const real = native.call(this, stores, mode, options);
+        if (this.name !== 'symind-browser-drafts' || mode !== 'readwrite') return real;
+        IDBDatabase.prototype.transaction = native;
+        const held = { objectStore: real.objectStore.bind(real), abort: real.abort.bind(real) };
+        real.oncomplete = () => { window.releasePlannerHandoffSave = () => held.oncomplete?.(); };
+        real.onabort = () => held.onabort?.();
+        return held;
+      };
+    });
+    await title.fill('Synthetic pending manual write');
+    await add.click();
+    await handoffPage.waitForFunction(() => typeof window.releasePlannerHandoffSave === 'function');
+    try {
+      await selectUse(eligible).press('Enter');
+      await handoffCalendar.getByText('The manual planner is not ready to accept this deadline. Nothing was changed.',
+        { exact: true }).waitFor();
+      assert.equal(await title.inputValue(), 'Synthetic pending manual write');
+    } finally {
+      await handoffPage.evaluate(() => { window.releasePlannerHandoffSave(); delete window.releasePlannerHandoffSave; });
+    }
+    await draftRows.getByText('Synthetic pending manual write · Due 2027-03-10', { exact: true }).waitFor();
+
+    await subject.fill('Synthetic subject already typed');
+    await selectUse(eligible).press('Enter');
+    await handoffCalendar.getByText('Your manual planner already has unfinished input. Nothing was changed.',
+      { exact: true }).waitFor();
+    assert.equal(await subject.inputValue(), 'Synthetic subject already typed');
+    assert.equal(await title.inputValue(), '');
+    assert.equal(await due.inputValue(), '2027-03-10');
+    await subject.fill('');
+    const detachedSource = await selectUse(eligible).elementHandle();
+    await selectUse(eligible).press('Enter');
+    await handoffCalendar.getByText('Title and date copied. No draft has been saved.', { exact: true }).waitFor();
+    await assertFocused(title);
+    assert.equal(await title.inputValue(), eligible);
+    assert.equal(await subject.inputValue(), '');
+    assert.equal(await due.inputValue(), '2027-03-13');
+    assert.equal(await draftRows.locator('li').count(), 1);
+    await add.press('Enter');
+    const manualItem = draftRows.getByRole('listitem').filter({ hasText: eligible + ' · Due 2027-03-13' });
+    await manualItem.waitFor();
+    assert.equal(await manualItem.getByRole('link').count(), 0);
+    assert.equal(await manualItem.locator('literal').count(), 0);
+    await selectUse(eligible).waitFor();
+
+    await selectFile(handoffPage, newer);
+    await waitPreview(handoffPage, newer);
+    await handoffCalendar.getByRole('button', { name: 'Replace saved calendar' }).click();
+    await selectUse(newer).waitFor();
+    await detachedSource.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    assert.equal(await title.inputValue(), '');
+    assert.equal(await due.inputValue(), '2027-03-10');
+
+    const other = await handoffContext.newPage();
+    try {
+      await other.goto(origin);
+      await calendarRegion(other).getByRole('button', { name: 'Use in manual planner: ' + newer, exact: true }).waitFor();
+      await selectFile(other, latest);
+      await waitPreview(other, latest);
+      await calendarRegion(other).getByRole('button', { name: 'Replace saved calendar' }).click();
+      await calendarRegion(other).getByRole('button', { name: 'Use in manual planner: ' + latest, exact: true }).waitFor();
+      await selectUse(newer).press('Enter');
+      await handoffCalendar.getByText('The saved calendar changed. Reload to review it before copying a deadline.',
+        { exact: true }).waitFor();
+      assert.equal(await title.inputValue(), '');
+      await calendarRegion(other).getByRole('button', { name: 'Remove saved calendar', exact: true }).press('Enter');
+      await calendarRegion(other).getByRole('button', { name: 'Confirm removal', exact: true }).press('Enter');
+      await calendarRegion(other).getByText('Saved calendar removed.', { exact: true }).waitFor();
+      await selectUse(newer).press('Enter');
+      await handoffCalendar.getByText('The saved calendar changed. Reload to review it before copying a deadline.',
+        { exact: true }).waitFor();
+      assert.equal(await title.inputValue(), '');
+    } finally {
+      await other.close();
+    }
+    assert.deepEqual(actions, [], 'Manual calendar handoff and explicit local Add must not use the network.');
+    handoffPage.off('request', observe);
+
+    // Prove no handoff into a planner whose storage cannot be opened.
+    await handoffPage.addInitScript(() => {
+      if (!new URLSearchParams(location.search).has('synthetic-planner-denied')) return;
+      const original = IDBFactory.prototype.open;
+      IDBFactory.prototype.open = function (name, ...args) {
+        if (name === 'symind-browser-drafts') throw new DOMException('Synthetic storage denial', 'SecurityError');
+        return original.call(this, name, ...args);
+      };
+    });
+    await handoffPage.goto(origin + '?synthetic-planner-denied');
+    await handoffCalendar.getByText('No calendar saved in this browser.', { exact: true }).waitFor();
+    await handoffPage.getByText('Browser storage is unavailable. Drafts cannot be saved.', { exact: true }).waitFor();
+    await selectFile(handoffPage, latest);
+    await waitPreview(handoffPage, latest);
+    await handoffCalendar.getByRole('button', { name: 'Save calendar on this browser' }).click();
+    await selectUse(latest).press('Enter');
+    await handoffCalendar.getByText('The manual planner is not ready to accept this deadline. Nothing was changed.',
+      { exact: true }).waitFor();
+    assert.equal(await title.inputValue(), '');
+
+    // Hold real local source verification, sign out, then release it. The
+    // stale result must neither prefill nor reopen owner presentation.
+    await handoffPage.goto(origin);
+    await manualItem.waitFor();
+    await selectUse(latest).waitFor();
+    await handoffPage.evaluate(() => {
+      const original = IDBFactory.prototype.open;
+      IDBFactory.prototype.open = function (name, ...args) {
+        const real = original.call(this, name, ...args);
+        if (name !== 'symind-calendar-import') return real;
+        IDBFactory.prototype.open = original;
+        const held = {};
+        real.onsuccess = () => {
+          const db = real.result;
+          const close = db.close.bind(db);
+          db.close = () => { close(); window.releasedHandoffReadClosed = true; };
+          held.result = db;
+          window.releaseCalendarHandoffRead = () => held.onsuccess?.();
+        };
+        real.onerror = () => held.onerror?.();
+        return held;
+      };
+    });
+    await selectUse(latest).press('Enter');
+    await handoffPage.waitForFunction(() => typeof window.releaseCalendarHandoffRead === 'function');
+    await handoffPage.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await handoffPage.getByText('Signed out.', { exact: true }).waitFor();
+    await handoffPage.evaluate(() => window.releaseCalendarHandoffRead());
+    await handoffPage.waitForFunction(() => window.releasedHandoffReadClosed === true);
+    await assertOwnerPresentationCleared(handoffPage);
+    assert.equal(await handoffPage.locator('#draft-form [name=title]').inputValue(), '');
+    assert.equal(await handoffPage.locator('#calendar-storage-status').textContent(), '');
+    assert.deepEqual(offOrigin, []);
+    console.log('Browser saved calendar handoff: supported manual copy, explicit Add, local busy/stale/locked guards and no transfer passed.');
+  } finally {
+    await handoffContext.close();
+  }
+
   const deniedStorage = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
   try {
     const offOrigin = [];

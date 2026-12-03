@@ -53,8 +53,8 @@ function wireServiceState() {
 }
 
 const showServiceOwner = wireServiceState();
-const showCalendar = wireCalendarPreview();
-const showPlanner = wirePlanner();
+const planner = wirePlanner();
+const showCalendar = wireCalendarPreview(planner.prepareCalendarDeadline);
 const showFocusTimer = wireFocusTimer();
 const showQuickReview = wireQuickReview();
 const showCanvas = wireCanvasConnection();
@@ -90,7 +90,7 @@ async function ownerAccess() {
     logout.textContent = next === 'locked' ? 'Retry sign-out' : 'Sign out';
     showServiceOwner(signedIn);
     showCalendar(signedIn);
-    showPlanner(signedIn);
+    planner.show(signedIn);
     showFocusTimer(signedIn);
     showQuickReview(signedIn);
     showCanvas(signedIn);
