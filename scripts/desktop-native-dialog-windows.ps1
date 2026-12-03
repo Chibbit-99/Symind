@@ -40,6 +40,10 @@ public static class SymindChooserWin32 {
     [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr child);
     [DllImport("user32.dll")] private static extern IntPtr GetDlgItem(IntPtr dialog, int id);
     [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr control);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll", EntryPoint="SendMessageTimeoutW", SetLastError=true)]
+    private static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, UIntPtr wParam,
+        IntPtr lParam, uint flags, uint timeout, out UIntPtr result);
     [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumCallback callback, IntPtr arg);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
@@ -115,6 +119,59 @@ public static class SymindChooserWin32 {
         }, IntPtr.Zero);
         if (ambiguous) throw new InvalidOperationException("The native file name Edit control is ambiguous.");
         return result;
+    }
+
+    private static void VerifyActionTarget(IntPtr parent, uint pid, IntPtr excluded, IntPtr dialog,
+        IntPtr control, int id, bool edit) {
+        if (control == IntPtr.Zero || Find(parent, pid, excluded) != dialog ||
+            FindControl(dialog, pid, id, edit) != control)
+            throw new InvalidOperationException("The scoped Windows native control changed before the action.");
+    }
+
+    public static bool ActivateButton(IntPtr parent, uint pid, IntPtr excluded, IntPtr dialog, IntPtr control, int id) {
+        if (id != 1 && id != 2)
+            throw new InvalidOperationException("The scoped Windows button is not an approved chooser control.");
+        VerifyActionTarget(parent, pid, excluded, dialog, control, id, false);
+        bool foreground = GetForegroundWindow() == dialog;
+        UIntPtr result;
+        // BM_CLICK, SMTO_BLOCK | SMTO_ABORTIFHUNG. The button may be destroyed
+        // during the normal operation, so proof is the app's chooser receipt.
+        if (SendMessageTimeout(control, 0x00f5, UIntPtr.Zero, IntPtr.Zero, 3, 3000, out result) == IntPtr.Zero &&
+            Find(parent, pid, excluded) == dialog)
+            throw new InvalidOperationException("The scoped Windows button rejected or timed out on its native action.");
+        return foreground;
+    }
+
+    private static string ReadEdit(IntPtr control) {
+        const int capacity = 1024;
+        IntPtr buffer = Marshal.AllocHGlobal(capacity * 2);
+        try {
+            UIntPtr read;
+            // WM_GETTEXT. Both text messages are system-marshalled across processes.
+            if (SendMessageTimeout(control, 0x000d, new UIntPtr(capacity), buffer, 0x23, 3000, out read) == IntPtr.Zero ||
+                read.ToUInt64() >= capacity)
+                throw new InvalidOperationException("The scoped Windows file name control did not return a bounded value.");
+            return Marshal.PtrToStringUni(buffer, (int)read.ToUInt64());
+        } finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    public static void SetEdit(IntPtr parent, uint pid, IntPtr excluded, IntPtr dialog, IntPtr control, string value) {
+        VerifyActionTarget(parent, pid, excluded, dialog, control, 1001, true);
+        string before = ReadEdit(control);
+        if (!String.Equals(before, "symind-notes.json", StringComparison.OrdinalIgnoreCase) &&
+            !String.Equals(before, "symind-notes", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The scoped Windows file name control did not contain the expected synthetic suggestion.");
+        var text = Marshal.StringToHGlobalUni(value);
+        try {
+            VerifyActionTarget(parent, pid, excluded, dialog, control, 1001, true);
+            UIntPtr result;
+            if (SendMessageTimeout(control, 0x000c, UIntPtr.Zero, text, 0x23, 3000, out result) == IntPtr.Zero ||
+                result == UIntPtr.Zero)
+                throw new InvalidOperationException("The scoped Windows file name control refused the synthetic value.");
+        } finally { Marshal.FreeHGlobal(text); }
+        VerifyActionTarget(parent, pid, excluded, dialog, control, 1001, true);
+        if (ReadEdit(control) != value)
+            throw new InvalidOperationException("The scoped Windows file name control did not retain the synthetic value.");
     }
 
     public static IntPtr Find(IntPtr parent, uint pid, IntPtr excluded) {
@@ -280,8 +337,27 @@ function Read-Controls([IntPtr]$Parent, [IntPtr]$Window, [IntPtr]$Excluded, $Rol
   return $null
 }
 
+function Read-Target([IntPtr]$Parent, [IntPtr]$Window, [IntPtr]$Excluded, $Role) {
+  if ((Read-Dialog $Parent $Excluded) -ne $Window) { return $null }
+  $edit = $Role -eq 'file name'
+  $id = if ($edit) { 1001 } elseif ($Role -eq 'save') { 1 } else { 2 }
+  $handle = [SymindChooserWin32]::FindControl($Window, [uint32]$ElectronPid, $id, $edit)
+  if ($handle -ne [IntPtr]::Zero) {
+    return [PSCustomObject]@{ Handle = $handle; Id = $id; Element = $null }
+  }
+  $element = Read-Controls $Parent $Window $Excluded $Role
+  if ($null -ne $element) { return [PSCustomObject]@{ Handle = [IntPtr]::Zero; Id = $id; Element = $element } }
+  return $null
+}
+
 function Invoke-Button([IntPtr]$Parent, [IntPtr]$Window, [IntPtr]$Excluded, $Role) {
-  $button = Wait-For "the scoped $Role button" { Read-Controls $Parent $Window $Excluded $Role }
+  $target = Wait-For "the scoped $Role button" { Read-Target $Parent $Window $Excluded $Role }
+  if ($target.Handle -ne [IntPtr]::Zero) {
+    $foreground = [SymindChooserWin32]::ActivateButton($Parent, [uint32]$ElectronPid, $Excluded, $Window, $target.Handle, $target.Id)
+    Write-Output "Scoped $Role activated by verified Win32 Button (owned dialog foreground: $foreground)."
+    return
+  }
+  $button = $target.Element
   if ((Read-Dialog $Parent $Excluded) -ne $Window) { throw 'The verified native chooser changed before invocation.' }
   $pattern = $null
   if (-not $button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
@@ -300,16 +376,22 @@ try {
   $savedParent = Wait-For 'verified cancellation and the Windows save marker' { Read-Parent 'windows-save-ready' }
   if ($savedParent -ne $parent) { throw 'The Windows save phase referred to a different parent.' }
   $second = Wait-For 'the second owned Windows export dialog' { Read-Dialog $parent $first }
-  $filename = Wait-For 'the scoped Windows file name input' { Read-Controls $parent $second $first 'file name' }
-  if ((Read-Dialog $parent $first) -ne $second) { throw 'The verified native chooser changed before entering a file name.' }
-  $field = $null
-  if (-not $filename.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$field) -or $field.Current.IsReadOnly) {
-    throw 'The scoped Windows file name input does not support editable UI Automation Value.'
-  }
+  $filename = Wait-For 'the scoped Windows file name input' { Read-Target $parent $second $first 'file name' }
   $target = Join-Path $FixtureRoot 'data\Symind\nativechooser.json'
-  Write-Output "Scoped file name control matched ($script:ControlEvidence)."
-  $field.SetValue($target)
-  if ($field.Current.Value -cne $target) { throw 'The scoped Windows file name field did not retain the synthetic target.' }
+  if (Test-Path -LiteralPath $target) { throw 'The scoped Windows test export target already exists.' }
+  if ($filename.Handle -ne [IntPtr]::Zero) {
+    [SymindChooserWin32]::SetEdit($parent, [uint32]$ElectronPid, $first, $second, $filename.Handle, $target)
+    Write-Output 'Scoped Win32 Edit retained the exact synthetic file name.'
+  } else {
+    if ((Read-Dialog $parent $first) -ne $second) { throw 'The verified native chooser changed before entering a file name.' }
+    $field = $null
+    if (-not $filename.Element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$field) -or $field.Current.IsReadOnly) {
+      throw 'The scoped Windows file name input does not support editable UI Automation Value.'
+    }
+    $field.SetValue($target)
+    if ($field.Current.Value -cne $target) { throw 'The scoped Windows file name field did not retain the synthetic target.' }
+    Write-Output 'Scoped UI Automation Edit retained the exact synthetic file name.'
+  }
   Invoke-Button $parent $second $first 'save'
   Write-Output 'Verified the synthetic file name and invoked Save in the owned Windows export dialog.'
   $null = Wait-For 'the Windows save dialog to close' {
