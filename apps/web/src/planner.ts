@@ -1,5 +1,5 @@
-import { localDay, openDraftStore, tasksForView } from './planner-store.ts';
-import type { DraftChange, DraftTask, StudyHours } from './planner-store.ts';
+import { localDay, openDraftStore, orderedStudyBlocks, overlappingStudyBlocks, tasksForView } from './planner-store.ts';
+import type { DraftChange, DraftTask, StudyBlock, StudyBlockChange, StudyHours } from './planner-store.ts';
 
 type PlannerStore = Awaited<ReturnType<typeof openDraftStore>>;
 
@@ -70,6 +70,123 @@ function wireStudyHours(panel: HTMLElement) {
   };
 }
 
+function wireStudyBlocks(panel: HTMLElement) {
+  const section = panel.querySelector<HTMLElement>('#study-blocks');
+  const form = section?.querySelector<HTMLFormElement>('#study-block-form');
+  const fieldset = form?.querySelector('fieldset');
+  const title = form?.querySelector<HTMLInputElement>('[name=title]');
+  const day = form?.querySelector<HTMLInputElement>('[name=day]');
+  const start = form?.querySelector<HTMLInputElement>('[name=start]');
+  const end = form?.querySelector<HTMLInputElement>('[name=end]');
+  const status = section?.querySelector<HTMLElement>('#study-block-status');
+  const content = section?.querySelector<HTMLElement>('#study-block-list');
+  if (!form || !fieldset || !title || !day || !start || !end || !status || !content) return null;
+
+  let db: PlannerStore | null = null;
+  let busy = false;
+  let session = 0;
+  const draw = (blocks: StudyBlock[]) => {
+    const ordered = orderedStudyBlocks(blocks);
+    if (!ordered.length) {
+      const empty = document.createElement('p');
+      empty.textContent = 'No study blocks saved in this browser.';
+      content.replaceChildren(empty);
+      return;
+    }
+    const list = document.createElement('ul');
+    for (const block of ordered) {
+      const row = document.createElement('li');
+      const detail = document.createElement('span');
+      detail.textContent = `${block.title} · ${block.day} · ${block.start}–${block.end}`;
+      row.append(detail);
+      const overlaps = overlappingStudyBlocks(block, ordered);
+      if (overlaps.length) {
+        const warning = document.createElement('strong');
+        warning.className = 'study-block-warning';
+        warning.textContent = overlaps.length === 1
+          ? `Overlaps ${overlaps[0].title}`
+          : `Overlaps ${overlaps.length} study blocks`;
+        row.append(' · ', warning);
+      }
+      const controls = document.createElement('div');
+      controls.className = 'draft-controls';
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'Remove';
+      remove.setAttribute('aria-label', `Remove study block: ${detail.textContent}`);
+      remove.addEventListener('click', () => {
+        if (!busy && window.confirm('Remove this study block from this browser?')) {
+          void apply({ kind: 'remove', id: block.id });
+        }
+      });
+      controls.append(remove);
+      row.append(controls);
+      list.append(row);
+    }
+    content.replaceChildren(list);
+  };
+
+  const apply = async (change: StudyBlockChange) => {
+    if (!db || busy || panel.hidden) return;
+    const attempt = session;
+    busy = true;
+    fieldset.disabled = true;
+    status.textContent = '';
+    try {
+      const blocks = await db.updateStudyBlocks(change);
+      if (attempt !== session) return;
+      draw(blocks);
+      if (change.kind === 'add') {
+        const overlaps = overlappingStudyBlocks(change.block, blocks);
+        form.reset();
+        day.value = change.block.day;
+        status.textContent = overlaps.length
+          ? 'Study block saved with an overlap.'
+          : 'Study block saved in this browser.';
+      } else {
+        status.textContent = 'Study block removed from this browser.';
+      }
+    } catch (error) {
+      if (attempt === session) status.textContent = error instanceof Error ? error.message : 'Could not save the study block.';
+    } finally {
+      if (attempt === session) { busy = false; fieldset.disabled = false; }
+    }
+  };
+
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    void apply({
+      kind: 'add',
+      block: { id: crypto.randomUUID(), title: title.value, day: day.value, start: start.value, end: end.value },
+    });
+  });
+
+  return {
+    reset() {
+      session++;
+      db = null;
+      busy = false;
+      fieldset.disabled = true;
+      form.reset();
+      content.replaceChildren();
+      status.textContent = '';
+    },
+    async show(store: PlannerStore) {
+      const attempt = ++session;
+      try {
+        const blocks = await store.readStudyBlocks();
+        if (attempt !== session) return;
+        draw(blocks);
+        day.value = localDay(new Date());
+        db = store;
+        fieldset.disabled = false;
+      } catch {
+        if (attempt === session) status.textContent = 'Browser storage is unavailable. Study blocks cannot be saved.';
+      }
+    },
+  };
+}
+
 export function wirePlanner() {
   const panel = document.getElementById('planner');
   const form = document.querySelector<HTMLFormElement>('#draft-form');
@@ -81,6 +198,7 @@ export function wirePlanner() {
   if (!panel || !form || !fieldset || !due || !filter || !status || !content) return (_visible: boolean) => {};
 
   const studyHours = wireStudyHours(panel);
+  const studyBlocks = wireStudyBlocks(panel);
   let tasks: DraftTask[] = [];
   let session = 0;
   let busy = false;
@@ -188,6 +306,7 @@ export function wirePlanner() {
     const attempt = ++session;
     panel.hidden = !visible;
     studyHours?.reset();
+    studyBlocks?.reset();
     fieldset.disabled = true;
     filter.disabled = true;
     busy = false;
@@ -209,6 +328,7 @@ export function wirePlanner() {
         if (attempt !== session) { db.close(); return; }
         store = db;
         void studyHours?.show(db);
+        void studyBlocks?.show(db);
         const result = await db.read();
         if (attempt !== session) return;
         tasks = result;

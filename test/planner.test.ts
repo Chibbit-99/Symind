@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { IDBFactory } from 'fake-indexeddb';
-import { isLocalDay, localDay, MAX_DRAFTS, openDraftStore, tasksForView, validateStudyHours } from '../apps/web/src/planner-store.ts';
+import {
+  isLocalDay, localDay, MAX_DRAFTS, MAX_STUDY_BLOCKS, openDraftStore,
+  orderedStudyBlocks, overlappingStudyBlocks, tasksForView, validateStudyHours,
+} from '../apps/web/src/planner-store.ts';
 
 const make = (id: string, dueDate = '2027-03-10', subject = 'Maths') =>
   ({ kind: 'add', input: { id, title: `Practice ${id}`, dueDate, subject } }) as const;
@@ -84,4 +87,72 @@ test('preferred hours survive reopening, preserve tasks and are only cleared exp
   assert.equal(await cleared.readStudyHours(), null);
   assert.deepEqual((await cleared.read()).map(task => task.id), ['unrelated']);
   cleared.close();
+});
+
+const block = (id: string, start = '16:00', end = '17:00', day = '2027-03-10') =>
+  ({ id, title: `Study ${id}`, day, start, end });
+
+test('study blocks flag both same-day overlaps but not an exact boundary or another day', () => {
+  const base = block('base');
+  const identical = block('identical');
+  const nested = block('nested', '16:15', '16:45');
+  const crossing = block('crossing', '16:45', '18:00');
+  const adjacent = block('adjacent', '17:00', '18:00');
+  const dayAfter = block('tomorrow', '16:00', '17:00', '2027-03-11');
+  const items = [dayAfter, adjacent, crossing, nested, identical, base];
+  assert.deepEqual(orderedStudyBlocks(items).map(item => item.id),
+    ['base', 'identical', 'nested', 'crossing', 'adjacent', 'tomorrow']);
+  assert.deepEqual(overlappingStudyBlocks(base, items).map(item => item.id), ['crossing', 'nested', 'identical']);
+  assert.deepEqual(overlappingStudyBlocks(adjacent, items).map(item => item.id), ['crossing']);
+  assert.deepEqual(overlappingStudyBlocks(nested, [base, nested]).map(item => item.id), ['base']);
+  assert.deepEqual(overlappingStudyBlocks(dayAfter, items), []);
+  assert.deepEqual(overlappingStudyBlocks(base, [base, adjacent]), []);
+});
+
+test('parallel study blocks reopen with warnings, and removal does not affect other local planner records', async () => {
+  const factory = new IDBFactory();
+  const a = await openDraftStore(factory);
+  const b = await openDraftStore(factory);
+  const hours = { start: '17:30', end: '20:00' };
+  const first = block('first');
+  const second = block('second', '16:15', '17:15');
+  assert.deepEqual(await a.readStudyBlocks(), []);
+  await Promise.all([
+    a.updateStudyBlocks({ kind: 'add', block: first }),
+    b.updateStudyBlocks({ kind: 'add', block: second }),
+    a.update(make('draft')),
+    b.writeStudyHours(hours),
+  ]);
+  a.close();
+  b.close();
+  const reopened = await openDraftStore(factory);
+  assert.deepEqual(orderedStudyBlocks(await reopened.readStudyBlocks()), [first, second]);
+  assert.deepEqual(overlappingStudyBlocks(first, await reopened.readStudyBlocks()), [second]);
+  const remaining = await reopened.updateStudyBlocks({ kind: 'remove', id: second.id });
+  assert.deepEqual(remaining, [first]);
+  assert.deepEqual(overlappingStudyBlocks(first, remaining), []);
+  assert.deepEqual((await reopened.read()).map(item => item.id), ['draft']);
+  assert.deepEqual(await reopened.readStudyHours(), hours);
+  reopened.close();
+});
+
+test('invalid, duplicate, stale and over-cap study block writes do not change saved records', async () => {
+  const store = await openDraftStore(new IDBFactory());
+  const first = block('first');
+  await store.updateStudyBlocks({ kind: 'add', block: first });
+  await store.updateStudyBlocks({ kind: 'add', block: { ...first, title: 'Duplicate' } });
+  await assert.rejects(store.updateStudyBlocks({ kind: 'add', block: { ...block('bad-day'), day: '2027-02-29' } }), /valid date/);
+  await assert.rejects(store.updateStudyBlocks({ kind: 'add', block: { ...block('bad-title'), title: '   ' } }), /title/);
+  await assert.rejects(store.updateStudyBlocks({ kind: 'add', block: block('overnight', '22:00', '07:00') }), /same day/);
+  await assert.rejects(store.updateStudyBlocks({ kind: 'add', block: block('zero', '16:00', '16:00') }), /same day/);
+  await assert.rejects(store.updateStudyBlocks({ kind: 'remove', id: 'not-found' }), /no longer available/);
+  assert.deepEqual(await store.readStudyBlocks(), [first]);
+  for (let i = 1; i < MAX_STUDY_BLOCKS; i++) {
+    await store.updateStudyBlocks({ kind: 'add', block: block(String(i)) });
+  }
+  await assert.rejects(store.updateStudyBlocks({ kind: 'add', block: block('overflow') }), /list is full/);
+  const saved = await store.readStudyBlocks();
+  assert.equal(saved.length, MAX_STUDY_BLOCKS);
+  assert.deepEqual(saved[0], first);
+  store.close();
 });
