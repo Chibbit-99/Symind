@@ -43,3 +43,24 @@ export function runArchiveInWorker(command, input, output) {
     worker.once('exit', () => reject(storageError()));
   });
 }
+
+// Separate notes worker with no picker access. The archive path is provided by
+// the native host, never by the panel or an ordinary browser.
+export function runNotesInWorker(archivePath, request) {
+  return new Promise(resolve => {
+    const failed = () => resolve({ status: 'failed' });
+    try {
+      const worker = new Worker(new URL('./local-notes-worker.mjs', import.meta.url), {
+        workerData: { archivePath, request },
+        execArgv: [],
+        env: {},
+      });
+      worker.once('message', resolve);
+      worker.once('messageerror', failed);
+      worker.once('error', failed);
+      worker.once('exit', failed);
+    } catch {
+      failed();
+    }
+  });
+}

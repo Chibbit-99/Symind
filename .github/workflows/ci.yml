@@ -135,4 +135,4 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: node --test test/study-store.test.ts test/archive-pickers.test.ts test/archive-renderer.test.ts test/archive-host.test.ts test/archive-native-dialogs.test.ts
+      - run: node --test test/study-store.test.ts test/archive-pickers.test.ts test/archive-renderer.test.ts test/archive-host.test.ts test/archive-native-dialogs.test.ts test/local-notes.test.ts test/archive-window-policy.test.ts

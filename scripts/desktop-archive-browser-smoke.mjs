@@ -16,6 +16,7 @@ const assets = new Map([
   ['archive.html', 'text/html; charset=utf-8'],
   ['archive.css', 'text/css; charset=utf-8'],
   ['archive.js', 'text/javascript; charset=utf-8'],
+  ['notes.js', 'text/javascript; charset=utf-8'],
 ]);
 const launch = process.env.SYMIND_TEST_CHROMIUM
   ? { executablePath: process.env.SYMIND_TEST_CHROMIUM }
@@ -61,6 +62,7 @@ try {
     };
     await page.goto(`${testOrigin}/archive.html`);
     await message('Open this screen in the Symind desktop app to use archive controls.');
+    assert.equal(await page.locator('#notes-preview').isVisible(), false);
     assert.equal(await page.getByRole('button', { disabled: true }).count(), 4);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
 

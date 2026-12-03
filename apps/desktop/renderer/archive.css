@@ -58,3 +58,19 @@ button[disabled], button[aria-disabled="true"] { opacity: .6; cursor: not-allowe
   .action { grid-template-columns: 1fr; }
   .action button, .actions button { justify-self: start; }
 }
+.note-form { display: grid; gap: .4rem; margin-block: 1rem; }
+.note-form > button { justify-self: start; }
+.note-form input, .note-form textarea {
+  font: inherit;
+  background: var(--card);
+  color: inherit;
+  border: 1px solid var(--stroke);
+  border-radius: .45rem;
+  padding: .5rem;
+  min-width: 0;
+}
+.note-form textarea { resize: vertical; }
+#notes-results { list-style: none; padding: 0; }
+#notes-results li + li { margin-top: .4rem; }
+#notes-results button, #note-detail { text-align: start; overflow-wrap: anywhere; }
+#note-detail-body { white-space: pre-wrap; }

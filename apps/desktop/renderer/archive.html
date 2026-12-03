@@ -7,6 +7,7 @@
 <title>Local archive · Symind</title>
 <link rel="stylesheet" href="archive.css">
 <script src="archive.js" defer></script>
+<script src="notes.js" defer></script>
 </head>
 <body>
 <main>
@@ -15,6 +16,32 @@
     <h1>Local archive</h1>
     <p>Back up and recover the study notes saved on this computer. This screen does not upload your notes.</p>
   </header>
+
+  <section id="notes-preview" aria-labelledby="notes-title" hidden>
+    <h2 id="notes-title">Study notes preview</h2>
+    <p>Try this with made-up notes only. Entries are stored in this session’s temporary, offline database and are not kept when you close the preview.</p>
+    <form id="note-create" class="note-form">
+      <label for="note-title">Title</label>
+      <input id="note-title" required maxlength="160">
+      <label for="note-body">Note text</label>
+      <textarea id="note-body" maxlength="65536" rows="4"></textarea>
+      <button class="primary" type="submit">Save trial note</button>
+    </form>
+    <form id="note-search" class="note-form">
+      <label for="note-query">Search titles and note text</label>
+      <input id="note-query" required maxlength="160">
+      <div class="actions">
+        <button type="submit">Search</button>
+        <button type="button" id="note-list">Show recent notes</button>
+      </div>
+    </form>
+    <p id="notes-status" role="status" aria-live="polite" aria-atomic="true"></p>
+    <ul id="notes-results" aria-label="Study notes results"></ul>
+    <article id="note-detail" aria-labelledby="note-detail-title" tabindex="-1" hidden>
+      <h3 id="note-detail-title"></h3>
+      <p id="note-detail-body"></p>
+    </article>
+  </section>
 
   <aside aria-label="Backup privacy note">
     Backups and exports are not encrypted. Choose a private location and avoid shared or automatically synced folders.

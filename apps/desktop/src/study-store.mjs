@@ -231,6 +231,9 @@ function studyStore(db) {
     RETURNING id, title, body, created_at AS createdAt, updated_at AS updatedAt, revision
   `);
   const remove = db.prepare('DELETE FROM notes WHERE id = ? AND revision = ?');
+  const recent = db.prepare(`
+    SELECT id, title, updated_at AS updatedAt FROM notes ORDER BY updated_at DESC, rowid DESC LIMIT 30
+  `);
   const search = db.prepare(`
     SELECT n.id, n.title, n.updated_at AS updatedAt FROM note_search
     JOIN notes n ON n.rowid = note_search.rowid
@@ -273,6 +276,7 @@ function studyStore(db) {
       return { id, title, body, createdAt: at, updatedAt: at, revision: 1 };
     },
     read,
+    list: () => recent.all().map(row => ({ ...row })),
     update(id, revision, input, now = Date.now()) {
       if (!Number.isSafeInteger(revision) || revision < 1 || revision === Number.MAX_SAFE_INTEGER) throw new Error('Invalid note revision.');
       const { title, body } = noteContent(input);
