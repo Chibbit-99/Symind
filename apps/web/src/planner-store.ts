@@ -176,7 +176,7 @@ function removeReviewedCompleted(drafts: DraftTask[], reviewed: readonly DraftTa
   return drafts.filter(draft => !remove.has(draft.id));
 }
 
-const manualPlannerCopyLimit = 512 * 1024;
+export const MAX_MANUAL_PLANNER_COPY_BYTES = 512 * 1024;
 const invalidPlannerCopy = 'Saved manual planner data could not be verified. No copy was prepared.';
 
 function exportField(input: unknown, key: string): unknown {
@@ -219,7 +219,7 @@ function exportArray<T extends { id: string }>(input: unknown, limit: number, co
   return rows;
 }
 
-function plannerCopyFromKeys(drafts: unknown, blocks: unknown, hours: unknown) {
+function normalizeManualPlannerCopy(drafts: unknown, blocks: unknown, hours: unknown) {
   try {
     const deadlines = exportArray(drafts, MAX_DRAFTS, (row): DraftTask => {
       const completed = exportField(row, 'completed');
@@ -245,10 +245,47 @@ function plannerCopyFromKeys(drafts: unknown, blocks: unknown, hours: unknown) {
       return block;
     });
     const preferredStudyHours = hours === undefined ? null : exportHours(hours);
-    const json = JSON.stringify({ kind: 'symind-manual-planner-copy', version: 1, deadlines, studyBlocks, preferredStudyHours }, null, 2) + '\n';
-    if (new TextEncoder().encode(json).byteLength > manualPlannerCopyLimit) throw new Error(invalidPlannerCopy);
-    return { json, deadlines: deadlines.length, blocks: studyBlocks.length, hasPreferredHours: preferredStudyHours !== null };
+    return { kind: 'symind-manual-planner-copy', version: 1, deadlines, studyBlocks, preferredStudyHours } as const;
   } catch { throw new Error(invalidPlannerCopy); }
+}
+
+function encodeManualPlannerCopy(copy: ReturnType<typeof normalizeManualPlannerCopy>): string {
+  const json = JSON.stringify(copy, null, 2) + '\n';
+  if (new TextEncoder().encode(json).byteLength > MAX_MANUAL_PLANNER_COPY_BYTES) throw new Error(invalidPlannerCopy);
+  return json;
+}
+
+function plannerCopyFromKeys(drafts: unknown, blocks: unknown, hours: unknown) {
+  const copy = normalizeManualPlannerCopy(drafts, blocks, hours);
+  return { json: encodeManualPlannerCopy(copy), deadlines: copy.deadlines.length, blocks: copy.studyBlocks.length,
+    hasPreferredHours: copy.preferredStudyHours !== null };
+}
+
+export function inspectManualPlannerCopy(bytes: Uint8Array) {
+  const invalidFile = 'Choose an original, unedited Symind manual planner JSON copy of 512 KiB or less.';
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_MANUAL_PLANNER_COPY_BYTES) throw new Error(invalidFile);
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    const row: unknown = JSON.parse(text);
+    if (exportField(row, 'kind') !== 'symind-manual-planner-copy' || exportField(row, 'version') !== 1) {
+      throw new Error(invalidFile);
+    }
+    const hours = exportField(row, 'preferredStudyHours');
+    const copy = normalizeManualPlannerCopy(exportField(row, 'deadlines'), exportField(row, 'studyBlocks'),
+      hours === null ? undefined : hours);
+    // This field order, whitespace and escaping are from the v1 writer. Exact
+    // round trip also rejects extra keys, duplicate keys and edited files.
+    if (encodeManualPlannerCopy(copy) !== text) throw new Error(invalidFile);
+    const maxRows = 10;
+    return {
+      deadlineCount: copy.deadlines.length,
+      blockCount: copy.studyBlocks.length,
+      deadlines: copy.deadlines.slice(0, maxRows).map(({ title, subject, dueDate, completed, snoozedUntil }) =>
+        ({ title, subject, dueDate, completed, snoozedUntil })),
+      blocks: copy.studyBlocks.slice(0, maxRows).map(({ title, day, start, end }) => ({ title, day, start, end })),
+      preferredStudyHours: copy.preferredStudyHours,
+    };
+  } catch { throw new Error(invalidFile); }
 }
 
 export function openDraftStore(factory: IDBFactory): Promise<{

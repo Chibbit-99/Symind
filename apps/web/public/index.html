@@ -215,6 +215,25 @@
           </div>
           <p id="manual-planner-copy-status" role="status"></p>
         </section>
+        <section id="manual-planner-inspect" aria-labelledby="manual-planner-inspect-heading">
+          <h3 id="manual-planner-inspect-heading">Inspect a manual planner JSON copy</h3>
+          <p id="manual-planner-inspect-help">Choose the original, unedited export. The browser checks its format and shows a preview.
+            This does not verify who made the file, save any records, restore or sync anything, or upload the file.
+            Only choose a copy you intend to view on this screen.</p>
+          <label for="manual-planner-inspect-file">Choose an original manual planner copy</label>
+          <input id="manual-planner-inspect-file" type="file" accept="application/json,.json" aria-describedby="manual-planner-inspect-help">
+          <button id="manual-planner-inspect-clear" type="button" hidden>Clear file preview</button>
+          <p id="manual-planner-inspect-status" role="status"></p>
+          <div id="manual-planner-inspect-result" hidden>
+            <p id="manual-planner-inspect-hours"></p>
+            <h4>Deadlines in the file</h4>
+            <ul id="manual-planner-inspect-deadlines"></ul>
+            <p id="manual-planner-inspect-more-deadlines"></p>
+            <h4>Study blocks in the file</h4>
+            <ul id="manual-planner-inspect-blocks"></ul>
+            <p id="manual-planner-inspect-more-blocks"></p>
+          </div>
+        </section>
         <form id="study-hours-form" aria-label="Preferred study hours" aria-describedby="study-hours-help">
           <fieldset disabled>
             <legend>Preferred study hours</legend>
