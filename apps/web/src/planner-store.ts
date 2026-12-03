@@ -18,8 +18,12 @@ export type StudyHours = { start: string; end: string };
 const studyHoursKey = 'study-hours';
 const studyBlocksKey = 'study-blocks';
 export const MAX_STUDY_BLOCKS = 100;
-export type StudyBlock = StudyHours & { id: string; title: string; day: string };
-export type StudyBlockChange = { kind: 'add'; block: StudyBlock } | { kind: 'remove'; id: string };
+type StudyBlockDetails = StudyHours & { title: string; day: string };
+export type StudyBlock = StudyBlockDetails & { id: string };
+export type StudyBlockChange =
+  | { kind: 'add'; block: StudyBlock }
+  | { kind: 'remove'; id: string }
+  | { kind: 'edit'; id: string; expected: StudyBlockDetails; input: StudyBlockDetails };
 const wallTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
 export function validateStudyHours({ start, end }: StudyHours): StudyHours {
@@ -40,22 +44,37 @@ export function overlappingStudyBlocks(block: StudyBlock, blocks: readonly Study
     block.start < other.end && other.start < block.end);
 }
 
-function applyStudyBlockChange(blocks: StudyBlock[], change: StudyBlockChange): StudyBlock[] {
-  if (change.kind === 'remove') {
-    if (!blocks.some(block => block.id === change.id)) {
-      throw new Error('That study block is no longer available. Refresh the list.');
-    }
-    return blocks.filter(block => block.id !== change.id);
-  }
-  const { id, day, title: rawTitle } = change.block;
+function validateStudyBlock(block: StudyBlock): StudyBlock {
+  const { id, day, title: rawTitle } = block;
   const title = rawTitle.trim();
   if (!/^[a-zA-Z0-9-]{1,64}$/.test(id) || !isLocalDay(day) || !title || title.length > 160) {
     throw new Error('Enter a title and a valid date for the study block.');
   }
-  const { start, end } = validateStudyHours(change.block);
-  if (blocks.some(block => block.id === id)) return blocks;
-  if (blocks.length >= MAX_STUDY_BLOCKS) throw new Error('This browser’s study block list is full. Remove a block first.');
-  return [...blocks, { id, day, title, start, end }];
+  const { start, end } = validateStudyHours(block);
+  return { id, day, title, start, end };
+}
+
+function sameBlockDetails(a: StudyBlockDetails, b: StudyBlockDetails): boolean {
+  return a.title === b.title && a.day === b.day && a.start === b.start && a.end === b.end;
+}
+
+function applyStudyBlockChange(blocks: StudyBlock[], change: StudyBlockChange): StudyBlock[] {
+  if (change.kind === 'add') {
+    const next = validateStudyBlock(change.block);
+    if (blocks.some(block => block.id === next.id)) return blocks;
+    if (blocks.length >= MAX_STUDY_BLOCKS) throw new Error('This browser’s study block list is full. Remove a block first.');
+    return [...blocks, next];
+  }
+
+  const current = blocks.find(block => block.id === change.id);
+  if (!current) throw new Error('That study block is no longer available. Refresh the list.');
+  if (change.kind === 'remove') return blocks.filter(block => block.id !== current.id);
+  if (!sameBlockDetails(current, change.expected)) {
+    throw new Error('This study block changed in another tab. Reload before editing it again.');
+  }
+  const next = validateStudyBlock({ ...change.input, id: current.id });
+  if (sameBlockDetails(current, next)) return blocks;
+  return blocks.map(block => block.id === current.id ? next : block);
 }
 
 function storedStudyHours(value: unknown): StudyHours | null {
