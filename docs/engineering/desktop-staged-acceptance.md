@@ -109,3 +109,38 @@ backup/recovery. The existing injected-path installer tests do not mark any
 of those as complete. The AppImage test separately verified both non-root
 read-only FUSE-mounted launches and extract-and-run for its two synthetic
 versions on hosted Ubuntu; this is not production packaging acceptance.
+
+
+### Manual Windows staged export chooser
+
+Windows installer CI still proves installed execution and recovery using
+synthetic picker paths; it does **not** verify an actual Windows file chooser.
+Hosted Windows button automation was not sufficiently reliable, so the real
+Windows export chooser is an **operator-run, unverified** gate. No default CI
+step invokes it.
+
+From an interactive Windows terminal with Node.js and the repository checked
+out, supply the [official Electron 44.12.0 Windows x64 ZIP](https://github.com/electron/electron/releases/download/v44.12.0/electron-v44.12.0-win32-x64.zip)
+on a local drive:
+
+```powershell
+node scripts/desktop-native-dialog-windows-manual.mjs C:\Downloads\electron-v44.12.0-win32-x64.zip
+```
+
+The script verifies the ZIP checksum, extracts only to temporary storage, and
+runs a staged executable with a marked disposable SQLite archive and its own
+profile paths. It does not install anything or open an existing study archive.
+
+1. When the first real Windows Save chooser appears, click **Cancel**. The
+   terminal must report a cancellation receipt: no JSON and unchanged SQLite.
+2. When the second native chooser appears, use the prefilled disposable
+   filename (also printed in the terminal) and click **Save**. Any other
+   location or filename is rejected before storage. No outside folder picker,
+   recovery source, or note editing is enabled in this harness.
+3. Record the terminal's final **PASS** only if both receipts verify, including
+   the exact synthetic note in the JSON, unchanged SQLite, and cleanup of the
+   temporary fixture. A cancellation during step 2, wrong path, failed content
+   verification or timeout is not a pass. Do not enter personal data.
+
+A successful run verifies a staged Windows native **export** chooser, not
+installed-app dialogs, native open/folder pickers, or production readiness.

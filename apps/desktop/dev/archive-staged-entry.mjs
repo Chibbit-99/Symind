@@ -14,11 +14,12 @@ import { openStudyStore } from '../src/study-store.mjs';
 app.on('window-all-closed', () => {});
 const title = 'Synthetic geology note';
 const body = 'Synthetic archive recovery uses metamorphic rocks.';
+const manualWindows = process.env.SYMIND_NATIVE_DIALOG_MODE === 'windows-manual-export';
 let phase = 'validating disposable acceptance profile';
 const watchdog = setTimeout(() => {
   console.error(`Staged desktop acceptance timed out while ${phase}.`);
   app.exit(1);
-}, 30_000);
+}, manualWindows ? 240_000 : 30_000);
 
 function acceptanceRoot() {
   const supplied = process.env.SYMIND_STAGED_ACCEPTANCE_ROOT;
@@ -106,6 +107,65 @@ async function exerciseGtkExport(root, archivePath, version) {
   }
 }
 
+async function exerciseManualWindowsExport(root, archivePath, version) {
+  assert(process.platform === 'win32' && version === '0.0.1');
+  const output = join(dirname(archivePath), 'nativechooser.json');
+  closeSync(openSync(archivePath, 'wx', 0o600));
+  const store = openStudyStore(archivePath);
+  let fixture;
+  try { fixture = store.create({ title, body }); }
+  finally { store.close(); }
+  const original = await readFile(archivePath);
+  const preview = await openArchiveWindow({ archivePath, disposableExport: output });
+  const { webContents } = preview.window;
+  // Trigger the normal renderer button. The operator, not this application
+  // harness, acts on the real native window-owned chooser.
+  const openExport = () => webContents.executeJavaScript("document.querySelector('[data-command=export]').click()");
+  const waitForStatus = async expected => {
+    const deadline = Date.now() + 110_000;
+    do {
+      const status = await webContents.executeJavaScript("document.querySelector('#archive-status').textContent");
+      if (status === expected) return true;
+      if (!status.startsWith('Exporting')) return false;
+      await wait(150);
+    } while (Date.now() < deadline);
+    return false;
+  };
+  try {
+    phase = 'verifying manual Windows cancellation';
+    console.log('Step 1: Click Cancel in the Windows export chooser. No file should be written.');
+    await openExport();
+    if (!await waitForStatus('Cancelled. No changes were made.')) {
+      console.error('Expected Cancel in the first native dialog; no acceptance receipt was produced.');
+      throw new Error('Unexpected cancellation result.');
+    }
+    assert.deepEqual((await readdir(dirname(archivePath))).sort(), ['symind-study.sqlite']);
+    assert.deepEqual(await readFile(archivePath), original);
+    console.log('Windows cancellation receipt: no JSON was created; SQLite was unchanged.');
+
+    phase = 'verifying manual Windows save and reading the export';
+    console.log(`Step 2: In the second chooser, select this exact filename and click Save:
+${output}`);
+    await openExport();
+    if (!await waitForStatus('Notes export saved.')) {
+      console.error('Save was not verified. Choose only the displayed disposable filename in its temporary folder; other destinations are rejected.');
+      throw new Error('Unexpected save result.');
+    }
+    assert(lstatSync(output).isFile());
+    const saved = JSON.parse(await readFile(output, 'utf8'));
+    assert.equal(saved.format, 'symind-notes');
+    assert.equal(saved.version, 1);
+    assert.deepEqual(saved.notes, [fixture]);
+    assert.deepEqual(await readFile(archivePath), original);
+    await writeFile(join(root, 'windows-manual-export-receipt.json'), JSON.stringify({
+      mode: 'windows-staged-manual', cancel: 'no-json-created', save: 'exact-synthetic-note', archive: 'unchanged',
+    }), { flag: 'wx', mode: 0o600 });
+    console.log('Windows save receipt: exact synthetic note exported; SQLite was unchanged.');
+  } finally {
+    await preview.close();
+  }
+}
+
 async function exercise() {
   const root = acceptanceRoot();
   const version = app.getVersion();
@@ -116,6 +176,10 @@ async function exercise() {
   mkdirSync(profile, { mode: 0o700 });
   app.setPath('userData', profile);
   const archivePath = archiveUnder(root);
+  if (manualWindows) {
+    await exerciseManualWindowsExport(root, archivePath, version);
+    return;
+  }
   if (process.env.SYMIND_NATIVE_DIALOG_MODE === 'gtk-export') {
     await exerciseGtkExport(root, archivePath, version);
     return;
