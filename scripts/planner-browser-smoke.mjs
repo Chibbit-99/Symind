@@ -24,7 +24,7 @@ async function assertOwnerPresentationCleared(page) {
   for (const item of ['draft-groups', 'subjects-summary', 'subjects-status', 'weekly-agenda-days', 'weekly-preferred-status',
     'next-study-status', 'study-block-list', 'study-slot-status', 'draft-capacity', 'study-block-capacity',
     'calendar-saved-items', 'calendar-saved-meta', 'saved-calendar-agenda-status', 'saved-calendar-agenda-imported',
-    'saved-calendar-agenda-items', 'draft-cleanup-scope', 'draft-cleanup-items', 'manual-planner-copy-status',
+    'saved-calendar-agenda-items', 'weekly-saved-file-status', 'draft-cleanup-scope', 'draft-cleanup-items', 'manual-planner-copy-status',
     'manual-planner-inspect-status', 'manual-planner-inspect-hours', 'manual-planner-inspect-deadlines',
     'manual-planner-inspect-blocks', 'manual-planner-inspect-more-deadlines', 'manual-planner-inspect-more-blocks',
     'calendar-items', 'canvas-status', 'goal-status', 'today-canvas-deadlines', 'today-canvas-freshness',
@@ -2354,6 +2354,29 @@ try {
     const agendaStatus = agenda.getByRole('status');
     const agendaItems = agenda.getByRole('list');
     const recheckDates = agenda.getByRole('button', { name: 'Recheck date window', exact: true });
+    const weekly = handoffPage.getByRole('region', { name: 'Next 7 days', exact: true });
+    const weeklyFileStatus = weekly.locator('#weekly-saved-file-status');
+    const weeklyFile = day => weekly.locator('[data-saved-file-day="' + day + '"]');
+    const weeklyDay = day => weekly.locator('section').filter({ has: handoffPage.locator('time[datetime="' + day + '"]') });
+    const hours = handoffPage.getByRole('form', { name: 'Preferred study hours', exact: true });
+    await hours.getByLabel('Start time', { exact: true }).fill('14:00');
+    await hours.getByLabel('End time', { exact: true }).fill('16:00');
+    await hours.getByRole('button', { name: 'Save study hours', exact: true }).press('Enter');
+    await handoffPage.getByText('Preferred study hours saved in this browser.', { exact: true }).waitFor();
+    const blocks = handoffPage.getByRole('form', { name: 'Add a study block', exact: true });
+    const manualBlock = 'Synthetic manual study remains separate';
+    await blocks.getByLabel('Block title', { exact: true }).fill(manualBlock);
+    await blocks.getByLabel('Block date', { exact: true }).fill('2027-03-13');
+    await blocks.getByLabel('Block start', { exact: true }).fill('14:00');
+    await blocks.getByLabel('Block end', { exact: true }).fill('15:00');
+    await blocks.getByRole('button', { name: 'Add study block', exact: true }).press('Enter');
+    await weeklyDay('2027-03-13').getByText('Study block: 14:00–15:00 · ' + manualBlock, { exact: true }).waitFor();
+    await weeklyDay('2027-03-13').getByText('Unallocated preferred time: 60 wall-clock minutes.', { exact: true }).waitFor();
+    const slotButton = handoffPage.getByRole('button', { name: 'Find slot', exact: true });
+    const slotStatus = handoffPage.locator('#study-slot-status');
+    await slotButton.press('Enter');
+    await handoffPage.getByRole('button', { name: 'Use these times', exact: true }).waitFor();
+    const originalSlot = await slotStatus.textContent();
     const eligible = 'Synthetic all-day reading <literal>';
     const newer = 'Synthetic replaced all-day deadline';
     const latest = 'Synthetic copy in another tab';
@@ -2378,12 +2401,51 @@ try {
     await selectFile(handoffPage, eligible);
     await waitPreview(handoffPage, eligible);
     await agendaStatus.getByText('No saved calendar to show.', { exact: true }).waitFor();
+    assert.equal(await weeklyFileStatus.textContent(), 'No saved calendar file. No saved-file deadline counts.');
+    assert.equal(await weeklyFile('2027-03-13').isVisible(), false);
     assert.equal(await agendaItems.getByRole('listitem').count(), 0, 'An unsaved preview must not appear in Today.');
     assert.equal(await recheckDates.isDisabled(), true);
     assert.equal(await handoffPage.locator('#calendar-items').getByRole('button', { name: /Use in manual planner/ }).count(), 0);
     assert.equal(await title.inputValue(), '');
-    await handoffCalendar.getByRole('button', { name: 'Save calendar on this browser' }).click();
-    await selectUse(eligible).waitFor();
+    await handoffPage.evaluate(() => {
+      const open = IDBFactory.prototype.open;
+      const transaction = IDBDatabase.prototype.transaction;
+      window.weeklySavedFileIO = { opens: [], transactions: [], restore: () => {
+        IDBFactory.prototype.open = open;
+        IDBDatabase.prototype.transaction = transaction;
+      } };
+      IDBFactory.prototype.open = function (name, ...args) {
+        window.weeklySavedFileIO.opens.push(name);
+        return open.call(this, name, ...args);
+      };
+      IDBDatabase.prototype.transaction = function (names, mode, options) {
+        window.weeklySavedFileIO.transactions.push([this.name, mode]);
+        return transaction.call(this, names, mode, options);
+      };
+    });
+    try {
+      await handoffCalendar.getByRole('button', { name: 'Save calendar on this browser' }).click();
+      await selectUse(eligible).waitFor();
+      await weeklyFile('2027-03-12').getByText('Saved-file deadlines: 1.', { exact: true }).waitFor();
+      assert.equal(await weeklyFile('2027-03-13').textContent(), 'Saved-file deadlines: 2.');
+      assert.equal(await weeklyFile('2027-03-14').textContent(), 'Saved-file deadlines: 0.');
+      assert.equal(await weeklyFileStatus.textContent(), 'Saved-file counts use the last-loaded copy in this tab.');
+      assert.equal(await weekly.getByText(eligible, { exact: false }).count(), 0);
+      assert.equal(await weeklyDay('2027-03-13').getByText('Study block: 14:00–15:00 · ' + manualBlock, { exact: true }).count(), 1);
+      assert.equal(await weeklyDay('2027-03-13').getByText('Unallocated preferred time: 60 wall-clock minutes.',
+        { exact: true }).count(), 1);
+      await slotButton.press('Enter');
+      assert.equal(await slotStatus.textContent(), originalSlot);
+      const receipt = await handoffPage.evaluate(() => {
+        const { opens, transactions } = window.weeklySavedFileIO;
+        return { opens, transactions };
+      });
+      assert.deepEqual(receipt, {
+        opens: ['symind-calendar-import'], transactions: [['symind-calendar-import', 'readwrite']],
+      }, 'Weekly counts must reuse the existing saved-file write result without extra opens or reads.');
+    } finally {
+      await handoffPage.evaluate(() => { window.weeklySavedFileIO.restore(); delete window.weeklySavedFileIO; });
+    }
     assert.equal(await saved.getByRole('listitem').count(), 4);
     assert.equal(await saved.getByRole('button', { name: /Use in manual planner/ }).count(), 1);
     await agendaItems.getByText(eligible + ' · Due 2027-03-13 (all day)', { exact: true }).waitFor();
@@ -2490,6 +2552,9 @@ try {
         { exact: true }).waitFor();
       assert.equal(await title.inputValue(), '');
       await agendaStatus.getByText('This tab could not verify the saved calendar. Review Calendar files.', { exact: true }).waitFor();
+      assert.equal(await weeklyFileStatus.textContent(), 'This tab could not verify saved-file deadline counts.');
+      assert.equal(await weeklyFile('2027-03-13').textContent(), '');
+      assert.equal(await weeklyFile('2027-03-13').isVisible(), false);
       assert.equal(await agendaItems.getByRole('listitem').count(), 0);
       assert.equal(await recheckDates.isDisabled(), true);
       await calendarRegion(other).getByRole('button', { name: 'Remove saved calendar', exact: true }).press('Enter');
@@ -2497,6 +2562,9 @@ try {
       await calendarRegion(other).getByText('Saved calendar removed.', { exact: true }).waitFor();
       await other.getByRole('region', { name: 'Saved calendar deadlines · next 7 days' })
         .getByText('No saved calendar to show.', { exact: true }).waitFor();
+      assert.equal(await other.locator('#weekly-saved-file-status').textContent(),
+        'No saved calendar file. No saved-file deadline counts.');
+      assert.equal(await other.locator('#weekly-agenda-days [data-saved-file-day]:not([hidden])').count(), 0);
       await selectUse(newer).press('Enter');
       await handoffCalendar.getByText('The saved calendar changed. Reload to review it before copying a deadline.',
         { exact: true }).waitFor();
@@ -2563,6 +2631,7 @@ try {
     assert.deepEqual(offOrigin, []);
     console.log('Browser saved calendar handoff: supported manual copy, explicit Add, local busy/stale/locked guards and no transfer passed.');
     console.log('Browser saved calendar agenda: saved-only deadlines, local dates, recheck without IO, replacement and lock cleanup passed.');
+    console.log('Browser weekly saved-file counts: source-save reuse, timezone grouping, unchanged manual time and slot, and mismatch/lock cleanup passed.');
   } finally {
     await handoffContext.close();
   }

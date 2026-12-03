@@ -3,7 +3,7 @@ import { MAX_CALENDAR_BYTES, MAX_CALENDAR_ITEMS, previewCalendar } from '../../.
 import { calendarStorage } from './calendar-import-store.ts';
 import type { ImportedItem, SavedCalendar } from './calendar-import-store.ts';
 import type { PrepareCalendarDeadline } from './planner.ts';
-import { localDay } from './planner-store.ts';
+import { isLocalDay, localDay } from './planner-store.ts';
 
 function label(time: CalendarTime): string {
   switch (time.kind) {
@@ -49,32 +49,47 @@ const counts = ({ items, skipped }: Pick<SavedCalendar, 'items' | 'skipped'>) =>
   `${items.length} item(s) · ${skipped} skipped (unsupported, inactive, or incomplete)`;
 
 const AGENDA_LIMIT = 10;
+export type SavedFileDeadlineScope = 'hidden' | 'reading' | 'none' | 'unavailable' | ReadonlyMap<string, number>;
 
-// Use wall dates, not a duration in milliseconds. An all-day or floating date
-// never goes through UTC. Offset-bearing instants are shown in the browser zone.
+// All-day and floating dates stay as written. Offset-bearing instants use
+// this browser's day, not UTC or the source calendar's day.
+function deadlineLocalTime(item: ImportedItem) {
+  if (item.kind !== 'deadline') return null;
+  const { when } = item;
+  if (when.kind === 'instant') {
+    const date = new Date(when.value);
+    if (!Number.isFinite(date.getTime())) return null;
+    return { day: localDay(date), clock: [date.getHours(), date.getMinutes()]
+      .map(value => String(value).padStart(2, '0')).join(':') };
+  }
+  const day = when.value.slice(0, 10);
+  if (!isLocalDay(day)) return null;
+  return { day, clock: when.kind === 'floating' ? when.value.slice(11, 16) : '' };
+}
+
+export function savedFileDeadlineCounts(items: readonly ImportedItem[]): ReadonlyMap<string, number> | null {
+  if (items.length > MAX_CALENDAR_ITEMS) return null;
+  const byDay = new Map<string, number>();
+  for (const item of items) {
+    const timing = deadlineLocalTime(item);
+    if (timing) byDay.set(timing.day, (byDay.get(timing.day) ?? 0) + 1);
+  }
+  return byDay;
+}
 export function savedCalendarDeadlines(items: readonly ImportedItem[], now: Date) {
   const first = localDay(now);
   const last = localDay(now, 6);
   const rows = items.flatMap(item => {
-    if (item.kind !== 'deadline') return [];
-    const when = item.when;
-    let day = when.value.slice(0, 10);
-    let clock = when.kind === 'floating' ? when.value.slice(11, 16) : '';
-    if (when.kind === 'instant') {
-      const date = new Date(when.value);
-      if (!Number.isFinite(date.getTime())) return [];
-      day = localDay(date);
-      clock = [date.getHours(), date.getMinutes()].map(value => String(value).padStart(2, '0')).join(':');
-    }
-    if (day < first || day > last) return [];
-    return [{ title: item.title, day, clock, kind: when.kind }];
+    const timing = deadlineLocalTime(item);
+    if (!timing || timing.day < first || timing.day > last) return [];
+    return [{ title: item.title, ...timing, kind: item.when.kind }];
   });
   // Equal local dates and minutes preserve the normalized snapshot's order.
   rows.sort((a, b) => a.day.localeCompare(b.day) || a.clock.localeCompare(b.clock));
   return { first, last, rows: rows.slice(0, AGENDA_LIMIT), additional: Math.max(0, rows.length - AGENDA_LIMIT) };
 }
 
-function wireSavedCalendarAgenda() {
+function wireSavedCalendarAgenda(receiveCounts: (scope: SavedFileDeadlineScope) => void) {
   const panel = document.getElementById('saved-calendar-agenda');
   const status = document.getElementById('saved-calendar-agenda-status');
   const imported = document.getElementById('saved-calendar-agenda-imported');
@@ -98,6 +113,7 @@ function wireSavedCalendarAgenda() {
       return li;
     });
     list.replaceChildren(...nodes);
+    receiveCounts(savedFileDeadlineCounts(snapshot.items) ?? 'unavailable');
   };
 
   recheck.addEventListener('click', draw);
@@ -109,6 +125,7 @@ function wireSavedCalendarAgenda() {
       list.replaceChildren();
       imported.replaceChildren();
       status.textContent = visible ? 'Reading the saved calendar on this browser…' : '';
+      receiveCounts(visible ? 'reading' : 'hidden');
     },
     unavailable() {
       if (panel.hidden) return;
@@ -117,6 +134,7 @@ function wireSavedCalendarAgenda() {
       list.replaceChildren();
       imported.replaceChildren();
       status.textContent = 'This tab could not verify the saved calendar. Review Calendar files.';
+      receiveCounts('unavailable');
     },
     set(value: SavedCalendar | null) {
       if (panel.hidden) return;
@@ -126,6 +144,7 @@ function wireSavedCalendarAgenda() {
       if (!value) {
         list.replaceChildren();
         status.textContent = 'No saved calendar to show.';
+        receiveCounts('none');
         return;
       }
       const time = document.createElement('time');
@@ -137,7 +156,7 @@ function wireSavedCalendarAgenda() {
   };
 }
 
-export function wireCalendarPreview(prepare: PrepareCalendarDeadline) {
+export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCounts: (scope: SavedFileDeadlineScope) => void) {
   const section = document.getElementById('calendar-preview');
   const input = document.querySelector<HTMLInputElement>('#calendar-file');
   const status = document.getElementById('calendar-status');
@@ -164,7 +183,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline) {
   let preview: CalendarPreview | undefined;
   let saved: SavedCalendar | null = null;
   let reviewedRemoval: SavedCalendar | null = null;
-  const agenda = wireSavedCalendarAgenda();
+  const agenda = wireSavedCalendarAgenda(receiveCounts);
   const controls = () => {
     save.textContent = saved ? 'Replace saved calendar' : 'Save calendar on this browser';
     save.disabled = !ready || busy || !preview?.items.length;

@@ -3,6 +3,7 @@ import {
   openDraftStore, orderedStudyBlocks, overlappingStudyBlocks, tasksForView,
 } from './planner-store.ts';
 import type { DraftChange, DraftTask, StudyBlock, StudyBlockChange, StudyHours } from './planner-store.ts';
+import type { SavedFileDeadlineScope } from './calendar.ts';
 import { nextStudyAction } from './next-study-action.ts';
 import { wireStudySlot } from './study-slot.ts';
 import { summarizeManualSubjects, wireSubjectsSummary } from './subjects-summary.ts';
@@ -537,7 +538,11 @@ export function wirePlanner() {
     !editDue || !cancelEdit || !snoozeForm || !snoozeFields || !snoozeTitle || !snoozeDate || !cancelSnooze ||
     !filter || !status || !retry || !draftCapacity || !blockCapacity || !content ||
     !cleanupTrigger || !cleanup || !cleanupScope || !cleanupItems || !cleanupCancel || !cleanupConfirm) {
-    return { show: (_visible: boolean) => {}, prepareCalendarDeadline: (): 'unavailable' => 'unavailable' };
+    return {
+      show: (_visible: boolean) => {},
+      prepareCalendarDeadline: (): 'unavailable' => 'unavailable',
+      showSavedFileDeadlineCounts: (_scope: SavedFileDeadlineScope) => {},
+    };
   }
 
   const showManualCopy = wireManualPlannerCopy(panel);
@@ -1006,6 +1011,7 @@ export function wirePlanner() {
     agendaTasksReady = false;
     agendaBlocks = null;
     agendaHours = 'reading';
+    agenda?.showSavedFileDeadlineCounts('hidden');
     agenda?.clear();
     subjectsSummary?.clear(visible ? 'Reading manual deadlines from this browser…' : '');
     nextAction?.clear(visible ? 'Reading your local plan…' : '');
@@ -1036,5 +1042,9 @@ export function wirePlanner() {
     void loadStorage(attempt);
   };
 
-  return { show, prepareCalendarDeadline };
+  return {
+    show,
+    prepareCalendarDeadline,
+    showSavedFileDeadlineCounts(scope: SavedFileDeadlineScope) { agenda?.showSavedFileDeadlineCounts(scope); },
+  };
 }
