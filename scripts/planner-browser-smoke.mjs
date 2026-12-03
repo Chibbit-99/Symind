@@ -323,16 +323,35 @@ try {
   // Separate fresh profile: prior planner assertions deliberately keep service workers blocked.
   const offline = await browser.newContext({ serviceWorkers: 'allow', timezoneId: 'UTC' });
   try {
-    const workerAsset = await offline.request.get(origin + '/symind-sw.js');
+    const scriptURL = `${origin}/symind-sw.js`;
+    const scope = `${origin}/`;
+    const workerAsset = await offline.request.get(scriptURL);
     assert.equal(workerAsset.status(), 200);
     assert.match(workerAsset.headers()['content-type'], /javascript/);
+
+    // An active registration can still be activating. A first-load document does
+    // not gain a controller just by waiting; start a fresh navigation after activation.
+    const registrationPage = await offline.newPage();
+    await registrationPage.goto(origin);
+    await registrationPage.waitForFunction(async ({ scriptURL, scope }) => {
+      const registration = await navigator.serviceWorker.getRegistration();
+      return registration?.scope === scope && registration.active?.scriptURL === scriptURL &&
+        registration.active.state === 'activated';
+    }, { scriptURL, scope }, { timeout: 8_000 });
+    console.log('Browser offline fallback setup: exact root service worker activated.');
+    await registrationPage.close();
+
     const offlinePage = await offline.newPage();
     offlinePage.setDefaultTimeout(8_000);
-    await offlinePage.goto(origin);
-    await offlinePage.waitForFunction(() => navigator.serviceWorker.getRegistration().then(registration =>
-      registration?.active?.scriptURL === location.origin + '/symind-sw.js'));
-    await offlinePage.reload();
-    await offlinePage.waitForFunction(() => navigator.serviceWorker.controller?.scriptURL === location.origin + '/symind-sw.js');
+    const controlledDocument = await offlinePage.goto(origin);
+    assert.equal(controlledDocument?.status(), 200);
+    const controller = await offlinePage.evaluate(expected => {
+      const worker = navigator.serviceWorker.controller;
+      return { matches: worker?.scriptURL === expected, state: worker?.state ?? 'missing' };
+    }, scriptURL);
+    assert.deepEqual(controller, { matches: true, state: 'activated' },
+      'A fresh document in the same context must be controlled by the exact activated worker.');
+    console.log('Browser offline fallback setup: fresh root document controlled.');
     await offlinePage.getByLabel('Owner access token').fill(token);
     await offlinePage.getByRole('button', { name: 'Sign in' }).click();
     await offlinePage.getByText('Signed in as the owner.', { exact: true }).waitFor();
@@ -342,7 +361,7 @@ try {
     await offlineDraftForm.getByLabel('Due date').fill('2024-08-11');
     await offlineDraftForm.getByRole('button', { name: 'Add draft' }).click();
     await offlinePage.locator('#draft-groups').getByText(offlineDraft, { exact: false }).first().waitFor();
-    const signedInSession = await offline.request.get(origin + '/api/owner/session');
+    const signedInSession = await offline.request.get(`${origin}/api/owner/session`);
     assert.equal(signedInSession.status(), 200);
     assert.equal((await signedInSession.json()).authenticated, true);
     assert.equal(signedInSession.headers()['cache-control'], 'no-store');
