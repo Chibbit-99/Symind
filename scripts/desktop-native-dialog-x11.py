@@ -167,10 +167,26 @@ def drive(root, pid):
         if saved_parent != parent:
             raise RuntimeError("The save phase did not refer to the original trusted parent.")
         second = wait_for(lambda: chooser(parent, exclude=first), lambda: dialog_phase("save"))
-        input_to(second, [b"a"], b"Control_L")
+        # XViewable precedes some GTK widget initialization. Let it settle on
+        # this private display, then use the visible Name/Save mnemonics.
+        time.sleep(0.35)
+
+        def save_input(keys, modifier=None):
+            if chooser(parent, exclude=first) != second:
+                raise RuntimeError("The verified second GTK chooser changed before input.")
+            input_to(second, keys, modifier)
+
+        save_input([b"n"], b"Alt_L")  # GTK 3 "_Name:" focuses the filename entry.
+        save_input([b"a"], b"Control_L")
         filename = [b"period" if char == "." else char.encode("ascii") for char in "nativechooser.json"]
-        input_to(second, filename + [b"Return"])
-        print("Observed the second real parented GTK chooser and submitted a synthetic filename.", flush=True)
+        save_input(filename)
+        print("Typed the synthetic filename into the verified GTK dialog.", flush=True)
+        # Chromium gives Save a custom response so pressing Return is NOT a
+        # default acceptance. Activate the GTK 3 stock "_Save" button.
+        save_input([b"s"], b"Alt_L")
+        print("Activated the GTK Save mnemonic; waiting for the dialog to close.", flush=True)
+        wait_for(lambda: chooser(parent, exclude=first) != second, lambda: "waiting for the GTK Save action to close its dialog")
+        print("The verified GTK save chooser closed after explicit Save activation.", flush=True)
     finally:
         close(display)
 
