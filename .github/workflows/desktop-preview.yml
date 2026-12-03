@@ -20,6 +20,7 @@ on:
       - 'scripts/desktop-appimage-acceptance.mjs'
       - 'scripts/desktop-native-dialog-acceptance.mjs'
       - 'scripts/desktop-native-dialog-x11.py'
+      - 'scripts/desktop-native-dialog-windows.ps1'
       - 'test/desktop-appimage.test.ts'
       - 'scripts/desktop-test-package.mjs'
       - 'test/desktop-test-package.test.ts'
@@ -163,3 +164,12 @@ jobs:
           }
           if ($testError) { throw $testError }
           if ($exitCode -ne 0) { exit $exitCode }
+
+      - name: Exercise real Windows export chooser when native UI Automation is available
+        shell: pwsh
+        run: |
+          $env:TEMP = $env:RUNNER_TEMP
+          $env:TMP = $env:RUNNER_TEMP
+          $staged = Join-Path $env:RUNNER_TEMP 'symind-electron'
+          node scripts/desktop-native-dialog-acceptance.mjs $staged
+          exit $LASTEXITCODE

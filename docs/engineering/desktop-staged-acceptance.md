@@ -109,3 +109,30 @@ backup/recovery. The existing injected-path installer tests do not mark any
 of those as complete. The AppImage test separately verified both non-root
 read-only FUSE-mounted launches and extract-and-run for its two synthetic
 versions on hosted Ubuntu; this is not production packaging acceptance.
+
+
+### Windows staged export chooser
+
+The Windows Server 2025 hosted runner probes its non-service interactive
+desktop and built-in Windows PowerShell 5.1 UI Automation provider before the
+test starts. If those capabilities are unavailable the job explicitly records
+**Windows native chooser unproven**; functioning Windows installer and
+injected-path checks do not substitute for it. If the probe succeeds, failure
+to see or operate the real dialog fails CI.
+
+The driver matches the visible Win32 common Save dialog by its title, exact
+launched process ID and HWND owner before inspecting its UI Automation tree.
+It invokes the scoped Cancel control, then opens a new dialog and sets and
+verifies the disposable filename via `ValuePattern` before invoking the
+scoped Save control. There is no global keyboard or pointer input. The staged
+app verifies cancellation, the exact synthetic JSON note, and unchanged
+original SQLite bytes. This is not a Windows installer or physical desktop
+chooser acceptance test.
+
+A developer checking Windows interactively can use the checksum-verified
+preview command from the README on a signed-in desktop. Use only the built-in
+synthetic note and an empty private temporary folder. Open Export notes,
+choose Cancel and confirm no JSON was written, then reopen it, save a new
+filename explicitly and inspect the JSON for the made-up note. Delete the
+temporary export afterward. This is a manual preview fallback, not an
+installed-app certification.
