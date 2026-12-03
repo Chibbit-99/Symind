@@ -89,7 +89,30 @@ test('Worker package rebuilds exact public assets and excludes ambient config, s
   for (const key of ['account_id', 'routes', 'workflows', 'triggers']) assert(!Object.hasOwn(config, key));
 
   assert(files.has(config.main));
-  assert.match(contents(files, 'dist/public/index.html'), /<title>Symind/);
+  const index = contents(files, 'dist/public/index.html');
+  assert.match(index, /<title>Symind/);
+  assert.match(index, /rel="manifest" href="\/manifest\.webmanifest"/);
+  const manifestFile = 'manifest.webmanifest';
+  assert.deepEqual(files.get('dist/public/manifest.webmanifest'),
+    await readFile(join(repository, 'apps/web/public', manifestFile)));
+  const manifest = JSON.parse(contents(files, 'dist/public/manifest.webmanifest'));
+  assert.equal(manifest.id, '/');
+  assert.equal(manifest.start_url, '/');
+  assert.equal(manifest.scope, '/');
+  assert.equal(manifest.display, 'standalone');
+  assert.deepEqual(manifest.icons, [192, 512].map(size => ({
+    src: `/icons/symind-${size}.png`, sizes: `${size}x${size}`, type: 'image/png', purpose: 'any',
+  })));
+  for (const size of [192, 512]) {
+    const asset = `icons/symind-${size}.png`;
+    const bytes = files.get(`dist/public/${asset}`);
+    assert(bytes);
+    assert.deepEqual(bytes, await readFile(join(repository, 'apps/web/public', asset)));
+    assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+    assert.equal(bytes.subarray(12, 16).toString('ascii'), 'IHDR');
+    assert.equal(bytes.readUInt32BE(16), size);
+    assert.equal(bytes.readUInt32BE(20), size);
+  }
   assert.match(contents(files, 'dist/public/apps/web/src/main.js'), /isHealth/);
   assert(files.has('dist/public/packages/shared/src/calendar.js'));
   const migrationNames = await readdir(join(repository, 'migrations'));
