@@ -5,6 +5,14 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
+function Report-ProbePhase([string]$Phase) {
+  if ($Probe) {
+    [Console]::Out.WriteLine("SYMIND_WIN_PROBE:$Phase")
+    [Console]::Out.Flush()
+  }
+}
+Report-ProbePhase 'entered'
+
 # Scoped to the marked temporary profile and a native Win32 HWND provided by
 # the same test's Electron main process. No global keyboard or pointer input.
 if ($env:SYMIND_NATIVE_DIALOG_MODE -ne 'windows-export' -or
@@ -15,7 +23,10 @@ if ($env:SYMIND_NATIVE_DIALOG_MODE -ne 'windows-export' -or
   throw 'The disposable Windows dialog fixture is not authenticated.'
 }
 
-Add-Type -TypeDefinition @'
+Report-ProbePhase 'fixture-authenticated'
+Report-ProbePhase 'starting-win32-interop'
+try {
+  Add-Type -TypeDefinition @'
 using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -97,25 +108,42 @@ public static class SymindChooserWin32 {
     }
 }
 '@
+} catch {
+  Report-ProbePhase 'interop-error'
+  throw 'The Windows native dialog interop assembly failed to load or compile.'
+}
+Report-ProbePhase 'win32-interop-ready'
+try {
+  $hasInputDesktop = [SymindChooserWin32]::HasInputDesktop()
+} catch {
+  Report-ProbePhase 'desktop-error'
+  throw 'The Windows native dialog desktop check failed.'
+}
 
-if (-not [SymindChooserWin32]::HasInputDesktop()) {
+if (-not $hasInputDesktop) {
   if ($Probe) {
-    Write-Output 'Windows native chooser probe: no accessible interactive default desktop.'
+    Report-ProbePhase 'desktop-unavailable'
     exit 78
   }
   throw 'The Windows test input desktop became unavailable.'
 }
+Report-ProbePhase 'desktop-ready'
+Report-ProbePhase 'starting-uia-load'
 try {
   Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  $null = [System.Windows.Automation.AutomationElement]
 } catch {
-  if ($Probe) {
-    Write-Output 'Windows native chooser probe: platform UI Automation client assemblies unavailable.'
+  $cause = $_.Exception.GetBaseException()
+  if ($Probe -and ($cause -is [System.IO.FileNotFoundException] -or
+      $_.FullyQualifiedErrorId -match '^ASSEMBLY_NOT_FOUND(?:,|$)')) {
+    Report-ProbePhase 'uia-unavailable'
     exit 78
   }
-  throw 'Windows UI Automation assemblies became unavailable.'
+  Report-ProbePhase 'uia-load-error'
+  throw 'The Windows UI Automation probe failed while loading the client.'
 }
 if ($Probe) {
-  Write-Output 'Windows native chooser probe: interactive default desktop and UI Automation client available.'
+  Report-ProbePhase 'uia-ready'
   exit 0
 }
 if ($ElectronPid -le 1 -or -not [SymindChooserWin32]::SameSession($ElectronPid)) {

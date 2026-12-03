@@ -48,15 +48,56 @@ function tracked(executable, args, cwd, env, kind) {
   return { child, result };
 }
 
+const windowsBootstrapNames = new Set([
+  'allusersprofile', 'comspec', 'commonprogramfiles', 'commonprogramfiles(x86)', 'commonprogramw6432',
+  'number_of_processors', 'os', 'processor_architecture', 'programdata', 'programfiles',
+  'programfiles(x86)', 'programw6432', 'public', 'systemdrive', 'userdomain', 'username',
+]);
+const probePhases = new Set([
+  'entered', 'fixture-authenticated', 'starting-win32-interop', 'win32-interop-ready',
+  'desktop-ready', 'starting-uia-load', 'uia-ready', 'desktop-unavailable', 'uia-unavailable',
+  'interop-error', 'desktop-error', 'uia-load-error',
+]);
+function windowsProbe(driver, flags, root, env) {
+  const probe = spawnSync(driver, [...flags, '-Probe', '-FixtureRoot', root], {
+    cwd: root, env, shell: false, windowsHide: true, encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'], timeout: 40_000,
+  });
+  const reported = (probe.stdout ?? '').split(/\r?\n/).map(line => /^SYMIND_WIN_PROBE:([a-z-]+)$/.exec(line)?.[1]);
+  const phase = reported.filter(value => probePhases.has(value)).at(-1) ?? 'PowerShell entry not observed';
+  console.log(`Windows native chooser probe: ${phase}.`);
+  if (probe.status === 78 && ['desktop-unavailable', 'uia-unavailable'].includes(phase)) {
+    console.log('::warning::Windows native chooser remains unproven: hosted desktop or UI Automation capability unavailable.');
+    return false;
+  }
+  if (probe.error?.code === 'ETIMEDOUT') throw new Error(`Windows native dialog probe timed out (${phase}).`);
+  if (probe.error) throw new Error(`Could not launch the Windows native dialog probe (${phase}).`);
+  if (probe.status !== 0 || phase !== 'uia-ready') {
+    // Fixed categories only; never echo stderr, filenames, profiles or keys.
+    const stderr = probe.stderr ?? '';
+    const category = /ParserError|ParseException|UnexpectedToken/.test(stderr) ? 'PowerShell parser error'
+      : /PSSecurityException|running scripts is disabled/.test(stderr) ? 'PowerShell script policy'
+      : /error CS\d{4}|CompilerErrors/.test(stderr) ? 'Win32 interop compiler error'
+      : 'PowerShell capability probe error';
+    throw new Error(`Windows native dialog environment probe failed (${category}; ${phase}; exit ${probe.status}).`);
+  }
+  return true;
+}
+
 async function run() {
   const controller = fileURLToPath(new URL(windows ? './desktop-native-dialog-windows.ps1' : './desktop-native-dialog-x11.py', import.meta.url));
   const system = process.env.SystemRoot;
   if (windows && (!system || !isAbsolute(system))) throw new Error('The Windows system directory is unavailable.');
   const driver = windows
     ? join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : '/usr/bin/python3';
-  const flags = windows ? ['-NoProfile', '-NonInteractive', '-Mta', '-File', controller] : [controller];
+  const flags = windows ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-Mta', '-File', controller] : [controller];
   const desktop = windows ? {} : await privateXvfb();
   const electron = join(await realpath(staged), windows ? 'electron.exe' : 'electron');
+  // Whitelist platform bootstrap metadata only, not inherited profiles,
+  // credentials, user PATH or arbitrary test runner environment variables.
+  const windowsBootstrap = windows
+    ? Object.fromEntries(Object.entries(process.env).filter(([key]) => windowsBootstrapNames.has(key.toLowerCase())))
+    : {};
   await withAcceptanceProfile(async (root, profile) => {
     for (const name of ['config', 'local-data', 'cache', 'runtime', 'profile']) await mkdir(join(root, name), { mode: 0o700 });
     const env = {
@@ -65,7 +106,7 @@ async function run() {
       SYMIND_STAGED_ACCEPTANCE_TOKEN: profile.SYMIND_STAGED_ACCEPTANCE_TOKEN,
       SYMIND_NATIVE_DIALOG_MODE: windows ? 'windows-export' : 'gtk-export',
       ...(windows ? {
-        SystemRoot: system, WINDIR: system, TEMP: root, TMP: root,
+        ...windowsBootstrap, SystemRoot: system, WINDIR: system, TEMP: root, TMP: root,
         APPDATA: join(root, 'config'), LOCALAPPDATA: join(root, 'local-data'), USERPROFILE: join(root, 'profile'),
         Path: join(system, 'System32'), PATHEXT: '.COM;.EXE;.BAT;.CMD',
       } : {
@@ -76,16 +117,7 @@ async function run() {
         XDG_CURRENT_DESKTOP: 'GNOME', XDG_SESSION_TYPE: 'x11', GSETTINGS_BACKEND: 'memory',
       }),
     };
-    if (windows) {
-      const probe = spawnSync(driver, [...flags, '-Probe', '-FixtureRoot', root], {
-        cwd: root, env, shell: false, stdio: ['ignore', 'inherit', 'inherit'], timeout: 20_000,
-      });
-      if (probe.status === 78) {
-        console.log('::warning::Windows native chooser remains unproven: hosted desktop or UI Automation capability unavailable.');
-        return;
-      }
-      if (probe.error || probe.status !== 0) throw new Error('Windows native dialog environment probe failed.');
-    }
+    if (windows && !windowsProbe(driver, flags, root, env)) return;
     const main = tracked(electron, [], root, env, 'application');
     const args = windows ? ['-FixtureRoot', root, '-ElectronPid', String(main.child.pid)] : [root, String(main.child.pid)];
     const input = tracked(driver, [...flags, ...args], root, env, 'control driver');
