@@ -220,6 +220,19 @@
               <button type="submit">Add study block</button>
             </fieldset>
           </form>
+          <form id="study-block-edit-form" aria-label="Edit a study block" aria-describedby="study-block-status" hidden>
+            <fieldset disabled>
+              <legend>Edit study block</legend>
+              <div class="draft-fields">
+                <label>Block title <input name="title" maxlength="160" required></label>
+                <label>Block date <input type="date" name="day" min="1000-01-01" max="9999-12-31" required></label>
+                <label>Block start <input type="time" name="start" required></label>
+                <label>Block end <input type="time" name="end" required></label>
+              </div>
+              <button type="submit">Save block changes</button>
+              <button id="study-block-edit-cancel" type="button">Cancel block edit</button>
+            </fieldset>
+          </form>
           <p id="study-block-status" role="status"></p>
           <div id="study-block-list"></div>
         </section>

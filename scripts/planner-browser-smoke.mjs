@@ -1343,6 +1343,127 @@ try {
     await snoozeContext.close();
   }
 
+  const blockEditContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  try {
+    const externalRequests = [];
+    await blockEditContext.route('**/*', route => {
+      const { origin: requestOrigin } = new URL(route.request().url());
+      if (requestOrigin === origin) return route.continue();
+      externalRequests.push(requestOrigin);
+      return route.abort();
+    });
+    const blockPage = await blockEditContext.newPage();
+    blockPage.setDefaultTimeout(8_000);
+    await blockPage.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
+    await blockPage.goto(origin);
+    await blockPage.getByText('Worker connected', { exact: true }).waitFor();
+    await blockPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    await blockPage.getByLabel('Owner access token').fill(token);
+    const startup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await blockPage.waitForResponse(candidate =>
+        candidate.url() === origin + path && candidate.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await Promise.all([...startup, blockPage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+    const hours = blockPage.getByRole('form', { name: 'Preferred study hours' });
+    const form = blockPage.getByRole('form', { name: 'Add a study block' });
+    const edit = blockPage.locator('#study-block-edit-form');
+    const status = blockPage.locator('#study-block-status');
+    const title = edit.getByLabel('Block title');
+    const date = edit.getByLabel('Block date');
+    const start = edit.getByLabel('Block start');
+    const end = edit.getByLabel('Block end');
+    const save = edit.getByRole('button', { name: 'Save block changes' });
+    const cancel = edit.getByRole('button', { name: 'Cancel block edit' });
+    const list = blockPage.locator('#study-block-list');
+    const warnings = list.locator('.study-block-warning');
+    const agenda = blockPage.getByRole('region', { name: 'Next 7 days' });
+    const agendaDate = date => agenda.locator('section').filter({ has: blockPage.locator('time[datetime="' + date + '"]') });
+    const estimate = (date, minutes) =>
+      agendaDate(date).getByText('Unallocated preferred time: ' + minutes + ' wall-clock minutes.', { exact: true });
+    const requests = [];
+    const observe = request => requests.push(request.method());
+    blockPage.on('request', observe);
+
+    await hours.getByLabel('Start time').fill('14:00');
+    await hours.getByLabel('End time').fill('17:00');
+    await hours.getByRole('button', { name: 'Save study hours' }).click();
+    await hours.getByText('Preferred study hours saved in this browser.').waitFor();
+    const addRow = async (name, start, end, result) => {
+      await form.getByLabel('Block title').fill(name);
+      await form.getByLabel('Block date').fill('2027-03-11');
+      await form.getByLabel('Block start').fill(start);
+      await form.getByLabel('Block end').fill(end);
+      await form.getByRole('button', { name: 'Add study block' }).click();
+      await blockPage.getByText(result, { exact: true }).waitFor();
+    };
+    await addRow('Synthetic first block', '14:30', '15:30', 'Study block saved in this browser.');
+    await addRow('Synthetic moved block', '15:00', '16:00', 'Study block saved with an overlap.');
+    const old = list.getByRole('button', {
+      name: 'Edit study block: Synthetic moved block · 2027-03-11 · 15:00–16:00', exact: true,
+    });
+    const moved = list.getByRole('button', {
+      name: 'Edit study block: Synthetic revised block · 2027-03-12 · 16:00–16:30', exact: true,
+    });
+    await estimate('2027-03-11', 90).waitFor();
+    assert.equal(await warnings.count(), 2);
+    await form.getByLabel('Block title').fill('Unsaved Add block');
+    await form.getByLabel('Block start').fill('10:00');
+
+    await old.press('Enter');
+    await assertFocused(title);
+    assert.equal(await start.inputValue(), '15:00');
+    await title.fill('Canceled block title');
+    await cancel.press('Enter');
+    assert.equal(await edit.isVisible(), false);
+    await assertFocused(old);
+    assert.equal(await title.inputValue(), '');
+    assert.equal(await warnings.count(), 2);
+    await estimate('2027-03-11', 90).waitFor();
+
+    await old.press('Enter');
+    await start.fill('23:00');
+    await save.press('Enter');
+    await blockPage.getByText('Choose a start time before the end time on the same day.', { exact: true }).waitFor();
+    assert.equal(await warnings.count(), 2);
+    await old.waitFor();
+    await title.fill('Synthetic revised block');
+    await date.fill('2027-03-12');
+    await start.fill('16:00');
+    await end.fill('16:30');
+    await save.press('Enter');
+    await blockPage.getByText('Study block updated in this browser.', { exact: true }).waitFor();
+    assert.equal(await status.textContent(), 'Study block updated in this browser.');
+    assert.equal(await edit.isVisible(), false);
+    await assertFocused(moved);
+    assert.equal(await old.count(), 0);
+    assert.equal(await list.locator('li').count(), 2);
+    assert.equal(await warnings.count(), 0);
+    assert.equal(await form.getByLabel('Block title').inputValue(), 'Unsaved Add block');
+    assert.equal(await form.getByLabel('Block start').inputValue(), '10:00');
+    await estimate('2027-03-11', 120).waitFor();
+    await estimate('2027-03-12', 150).waitFor();
+    assert.deepEqual(requests, [], 'Manual study block editing may not make network requests.');
+    blockPage.off('request', observe);
+
+    await blockPage.reload();
+    await moved.waitFor();
+    await estimate('2027-03-12', 150).waitFor();
+    assert.equal(await list.locator('li').count(), 2);
+    await moved.press('Enter');
+    await title.fill('Unsubmitted private block edit');
+    await blockPage.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await blockPage.getByText('Signed out.', { exact: true }).waitFor();
+    assert.equal(await edit.isVisible(), false);
+    for (const input of [title, date, start, end]) assert.equal(await input.inputValue(), '');
+    await assertOwnerPresentationCleared(blockPage);
+    assert.deepEqual(externalRequests, []);
+    console.log('Browser study block edits: explicit save, cancel, overlap/estimate updates, reload and privacy passed.');
+  } finally {
+    await blockEditContext.close();
+  }
+
   const editContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
   try {
     const externalRequests = [];

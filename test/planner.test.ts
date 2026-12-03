@@ -210,5 +210,58 @@ test('invalid, duplicate, stale and over-cap study block writes do not change sa
   const saved = await store.readStudyBlocks();
   assert.equal(saved.length, MAX_STUDY_BLOCKS);
   assert.deepEqual(saved[0], first);
+  const updated = await store.updateStudyBlocks({
+    kind: 'edit', id: first.id, expected: first, input: { ...first, title: 'Edited at capacity' },
+  });
+  assert.equal(updated.length, MAX_STUDY_BLOCKS);
+  assert.deepEqual(updated[0], { ...first, title: 'Edited at capacity' });
   store.close();
+});
+
+test('rescheduling a study block retains its ID, updates overlap, and survives reopening', async () => {
+  const factory = new IDBFactory();
+  const store = await openDraftStore(factory);
+  const original = block('move-me', '16:00', '17:00');
+  const other = block('neighbor', '16:30', '17:30');
+  const moved = { ...original, title: 'Revised review', day: '2027-03-11', start: '18:00', end: '19:00' };
+  try {
+    await store.updateStudyBlocks({ kind: 'add', block: original });
+    await store.updateStudyBlocks({ kind: 'add', block: other });
+    const updated = await store.updateStudyBlocks({ kind: 'edit', id: original.id, expected: original, input: moved });
+    assert.deepEqual(orderedStudyBlocks(updated), [other, moved]);
+    assert.deepEqual(overlappingStudyBlocks(moved, updated), []);
+    const reopened = await openDraftStore(factory);
+    try {
+      assert.deepEqual(orderedStudyBlocks(await reopened.readStudyBlocks()), [other, moved]);
+    } finally { reopened.close(); }
+  } finally { store.close(); }
+});
+
+test('invalid, stale or deleted study-block edits never replace or recreate records', async () => {
+  const factory = new IDBFactory();
+  const a = await openDraftStore(factory);
+  const b = await openDraftStore(factory);
+  const initial = block('edit-once');
+  try {
+    await a.updateStudyBlocks({ kind: 'add', block: initial });
+    await assert.rejects(a.updateStudyBlocks({
+      kind: 'edit', id: initial.id, expected: initial, input: { ...initial, start: '22:00', end: '01:00' },
+    }), /same day/);
+    await assert.rejects(a.updateStudyBlocks({
+      kind: 'edit', id: initial.id, expected: initial, input: { ...initial, day: '2027-02-29' },
+    }), /valid date/);
+    assert.deepEqual(await a.readStudyBlocks(), [initial]);
+    const otherTab = await b.updateStudyBlocks({
+      kind: 'edit', id: initial.id, expected: initial, input: { ...initial, end: '17:30' },
+    });
+    await assert.rejects(a.updateStudyBlocks({
+      kind: 'edit', id: initial.id, expected: initial, input: { ...initial, title: 'Stale attempt' },
+    }), /changed in another tab/);
+    assert.deepEqual(await a.readStudyBlocks(), otherTab);
+    await b.updateStudyBlocks({ kind: 'remove', id: initial.id });
+    await assert.rejects(a.updateStudyBlocks({
+      kind: 'edit', id: initial.id, expected: initial, input: { ...initial, title: 'Must not reappear' },
+    }), /no longer available/);
+    assert.deepEqual(await a.readStudyBlocks(), []);
+  } finally { a.close(); b.close(); }
 });

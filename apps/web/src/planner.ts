@@ -98,14 +98,51 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   const day = form?.querySelector<HTMLInputElement>('[name=day]');
   const start = form?.querySelector<HTMLInputElement>('[name=start]');
   const end = form?.querySelector<HTMLInputElement>('[name=end]');
+  const editForm = section?.querySelector<HTMLFormElement>('#study-block-edit-form');
+  const editFields = editForm?.querySelector('fieldset');
+  const editTitle = editForm?.querySelector<HTMLInputElement>('[name=title]');
+  const editDay = editForm?.querySelector<HTMLInputElement>('[name=day]');
+  const editStart = editForm?.querySelector<HTMLInputElement>('[name=start]');
+  const editEnd = editForm?.querySelector<HTMLInputElement>('[name=end]');
+  const cancelEdit = editForm?.querySelector<HTMLButtonElement>('#study-block-edit-cancel');
   const status = section?.querySelector<HTMLElement>('#study-block-status');
   const content = section?.querySelector<HTMLElement>('#study-block-list');
-  if (!form || !fieldset || !title || !day || !start || !end || !status || !content) return null;
+  if (!form || !fieldset || !title || !day || !start || !end || !editForm || !editFields || !editTitle ||
+    !editDay || !editStart || !editEnd || !cancelEdit || !status || !content) return null;
 
   let db: PlannerStore | null = null;
   let busy = false;
   let session = 0;
   let initialDay = '';
+  let editing: StudyBlock | null = null;
+  const closeEdit = () => {
+    editing = null;
+    editForm.hidden = true;
+    editFields.disabled = true;
+    editForm.reset();
+  };
+  const focusEditButton = (id: string) => {
+    const match = [...content.querySelectorAll<HTMLButtonElement>('button[data-edit-block]')]
+      .find(button => button.dataset.editBlock === id);
+    (match ?? title).focus();
+  };
+  const openEdit = (block: StudyBlock) => {
+    if (panel.hidden || busy || !db) return;
+    if (editing) {
+      if (editing.id !== block.id) status.textContent = 'Save or cancel the open study block edit first.';
+      editTitle.focus();
+      return;
+    }
+    editing = block;
+    editTitle.value = block.title;
+    editDay.value = block.day;
+    editStart.value = block.start;
+    editEnd.value = block.end;
+    editForm.hidden = false;
+    editFields.disabled = false;
+    status.textContent = '';
+    editTitle.focus();
+  };
   const draw = (blocks: StudyBlock[]) => {
     const ordered = orderedStudyBlocks(blocks);
     if (!ordered.length) {
@@ -141,7 +178,13 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
           void apply({ kind: 'remove', id: block.id });
         }
       });
-      controls.append(remove);
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.textContent = 'Edit';
+      edit.setAttribute('aria-label', `Edit study block: ${detail.textContent}`);
+      edit.dataset.editBlock = block.id;
+      edit.addEventListener('click', () => openEdit(block));
+      controls.append(edit, remove);
       row.append(controls);
       list.append(row);
     }
@@ -153,6 +196,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     const attempt = session;
     busy = true;
     fieldset.disabled = true;
+    editFields.disabled = true;
     status.textContent = '';
     try {
       const blocks = await db.updateStudyBlocks(change);
@@ -167,15 +211,42 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
         status.textContent = overlaps.length
           ? 'Study block saved with an overlap.'
           : 'Study block saved in this browser.';
+      } else if (change.kind === 'edit') {
+        const updated = blocks.find(block => block.id === change.id);
+        closeEdit();
+        status.textContent = updated && overlappingStudyBlocks(updated, blocks).length
+          ? 'Study block updated with an overlap.'
+          : 'Study block updated in this browser.';
+        focusEditButton(change.id);
       } else {
+        if (editing?.id === change.id) closeEdit();
         status.textContent = 'Study block removed from this browser.';
       }
     } catch (error) {
       if (attempt === session) status.textContent = error instanceof Error ? error.message : 'Could not save the study block.';
     } finally {
-      if (attempt === session) { busy = false; fieldset.disabled = false; }
+      if (attempt === session) {
+        busy = false;
+        fieldset.disabled = false;
+        editFields.disabled = editForm.hidden;
+      }
     }
   };
+
+  editForm.addEventListener('submit', event => {
+    event.preventDefault();
+    if (!editing || editForm.hidden) return;
+    const { id, title, day, start, end } = editing;
+    void apply({ kind: 'edit', id, expected: { title, day, start, end },
+      input: { title: editTitle.value, day: editDay.value, start: editStart.value, end: editEnd.value } });
+  });
+  cancelEdit.addEventListener('click', () => {
+    if (panel.hidden || busy || !editing) return;
+    const { id } = editing;
+    closeEdit();
+    status.textContent = 'Study block edit canceled.';
+    focusEditButton(id);
+  });
 
   form.addEventListener('submit', event => {
     event.preventDefault();
@@ -205,6 +276,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       busy = false;
       initialDay = '';
       fieldset.disabled = true;
+      closeEdit();
       form.reset();
       content.replaceChildren();
       status.textContent = '';
