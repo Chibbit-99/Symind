@@ -6,7 +6,10 @@ from pathlib import Path
 import sys
 import time
 
-TITLE = b"Save an unencrypted Symind notes export"
+TITLES = {
+    "export": b"Save an unencrypted Symind notes export",
+    "backup": b"Choose a private local folder for an unencrypted Symind backup",
+}
 UL = C.c_ulong
 P = C.c_void_p
 I = C.c_int
@@ -42,7 +45,7 @@ def wait_for(test, phase):
     raise RuntimeError(f"Timed out {phase()}.")
 
 
-def drive(root, pid):
+def drive(root, pid, scenario):
     xlib = C.CDLL("libX11.so.6")
     xtst = C.CDLL("libXtst.so.6")
     display = bind(xlib, "XOpenDisplay", P, C.c_char_p)(None)
@@ -101,7 +104,7 @@ def drive(root, pid):
             return None
         try:
             for window in windows[:count.value]:
-                if window == exclude or title(window) != TITLE:
+                if window == exclude or title(window) != TITLES[scenario]:
                     continue
                 observed.add("title")
                 if process_id(window) != pid:
@@ -134,8 +137,15 @@ def drive(root, pid):
             press(control, True)
         try:
             for key in keys:
-                press(key, True)
-                press(key, False)
+                symbol, shift = key if isinstance(key, tuple) else (key, False)
+                if shift:
+                    press(b"Shift_L", True)
+                try:
+                    press(symbol, True)
+                    press(symbol, False)
+                finally:
+                    if shift:
+                        press(b"Shift_L", False)
         finally:
             if control:
                 press(control, False)
@@ -176,34 +186,60 @@ def drive(root, pid):
                 raise RuntimeError("The verified second GTK chooser changed before input.")
             input_to(second, keys, modifier)
 
-        save_input([b"n"], b"Alt_L")  # GTK 3 "_Name:" focuses the filename entry.
-        save_input([b"a"], b"Control_L")
-        filename = [b"period" if char == "." else char.encode("ascii") for char in "nativechooser.json"]
-        save_input(filename)
-        print("Typed the synthetic filename into the verified GTK dialog.", flush=True)
-        # Chromium gives Save a custom response so pressing Return is NOT a
-        # default acceptance. Activate the GTK 3 stock "_Save" button.
-        save_input([b"s"], b"Alt_L")
-        print("Activated the GTK Save mnemonic; waiting for the dialog to close.", flush=True)
-        wait_for(lambda: chooser(parent, exclude=first) != second, lambda: "waiting for the GTK Save action to close its dialog")
-        print("The verified GTK save chooser closed after explicit Save activation.", flush=True)
+        if scenario == "export":
+            save_input([b"n"], b"Alt_L")  # GTK 3 "_Name:" focuses the filename entry.
+            save_input([b"a"], b"Control_L")
+            filename = [b"period" if char == "." else char.encode("ascii") for char in "nativechooser.json"]
+            save_input(filename)
+            print("Typed the synthetic filename into the verified GTK dialog.", flush=True)
+            # Chromium gives Save a custom response so pressing Return is NOT a
+            # default acceptance. Activate the GTK 3 stock "_Save" button.
+            save_input([b"s"], b"Alt_L")
+            print("Activated the GTK Save mnemonic; waiting for the dialog to close.", flush=True)
+            wait_for(lambda: chooser(parent, exclude=first) != second, lambda: "waiting for the GTK Save action to close its dialog")
+            print("The verified GTK save chooser closed after explicit Save activation.", flush=True)
+        else:
+            target = root / "data" / "symind" / "nativebackup"
+            if not target.is_dir() or target.resolve() != target:
+                raise RuntimeError("The controlled synthetic backup folder is missing or redirected.")
+            save_input([b"l"], b"Control_L")  # GTK's location entry, not a global hotkey.
+            time.sleep(0.25)
+            save_input([b"a"], b"Control_L")
+            path = []
+            punctuation = {"/": (b"slash", False), "-": (b"minus", False), ".": (b"period", False),
+                           "_": (b"minus", True), " ": (b"space", False)}
+            for char in str(target):
+                if char in punctuation:
+                    path.append(punctuation[char])
+                elif char.isascii() and char.isalnum():
+                    path.append((char.lower().encode("ascii"), char.isupper()))
+                else:
+                    raise RuntimeError("The synthetic folder name is unsupported by this private X11 test keyboard.")
+            save_input(path)
+            # SELECT_FOLDER has Cancel as the default. Explicitly activate
+            # the GTK3 stock Open button, not Return.
+            save_input([b"o"], b"Alt_L")
+            print("Activated Open in the verified native GTK backup folder chooser.", flush=True)
+            wait_for(lambda: chooser(parent, exclude=first) != second, lambda: "waiting for the GTK backup folder chooser to close")
+
     finally:
         close(display)
 
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) != 3:
+        if len(sys.argv) != 4 or sys.argv[3] not in TITLES:
             raise RuntimeError("The private GTK test launcher was not used.")
+        scenario = sys.argv[3]
         root = Path(sys.argv[1])
         pid = int(sys.argv[2])
         if (not root.is_absolute() or not root.name.startswith("symind-staged-acceptance-")
                 or not (root / ".symind-synthetic-acceptance").is_file()
-                or os.environ.get("SYMIND_NATIVE_DIALOG_MODE") != "gtk-export"
+                or os.environ.get("SYMIND_NATIVE_DIALOG_MODE") != f"gtk-{scenario}"
                 or os.environ.get("SYMIND_STAGED_ACCEPTANCE_ROOT") != str(root)
                 or pid <= 1 or os.getuid() == 0):
             raise RuntimeError("The private GTK test fixture is not present.")
-        drive(root, pid)
+        drive(root, pid, scenario)
     except (OSError, RuntimeError, ValueError) as exc:
         print(f"GTK X11 chooser proof failed ({type(exc).__name__}): {exc if isinstance(exc, RuntimeError) else 'driver or fixture unavailable.'}", file=sys.stderr)
         sys.exit(1)

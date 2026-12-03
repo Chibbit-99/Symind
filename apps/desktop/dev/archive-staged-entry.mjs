@@ -166,6 +166,68 @@ ${output}`);
   }
 }
 
+async function exerciseGtkBackup(root, archivePath, version) {
+  assert(process.platform === 'linux' && process.getuid() > 0 && version === '0.0.1');
+  app.commandLine.appendSwitch('xdg-portal-required-version', '999');
+  app.commandLine.appendSwitch('gtk-version', '3');
+  const target = join(dirname(archivePath), 'nativebackup');
+  mkdirSync(target, { mode: 0o700 });
+  closeSync(openSync(archivePath, 'wx', 0o600));
+  const store = openStudyStore(archivePath);
+  let fixture;
+  try { fixture = store.create({ title, body }); }
+  finally { store.close(); }
+  const original = await readFile(archivePath);
+
+  phase = 'loading the real GTK backup test window';
+  const preview = await openArchiveWindow({ archivePath, disposableBackup: target });
+  try {
+    const native = preview.window.getNativeWindowHandle();
+    assert(native.length === 4 || native.length === 8);
+    const parentXid = native.readUInt32LE(0);
+    assert(parentXid > 0 && (native.length === 4 || native.readUInt32LE(4) === 0));
+    const { webContents } = preview.window;
+    const openBackup = () => webContents.executeJavaScript("document.querySelector('[data-command=backup]').click()");
+    async function waitForBackupStatus(expected) {
+      for (let i = 0; i < 150; i++) {
+        const status = await webContents.executeJavaScript("document.querySelector('#archive-status').textContent");
+        if (status === expected) return;
+        if (!status.startsWith('Backing up')) throw new Error('Unexpected GTK backup completion state.');
+        await wait(100);
+      }
+      throw new Error('Expected GTK backup status did not appear.');
+    }
+    phase = 'awaiting native GTK backup folder cancellation';
+    await writeFile(join(root, 'gtk-cancel-ready'), String(parentXid), { flag: 'wx', mode: 0o600 });
+    await openBackup();
+    await waitForBackupStatus('Cancelled. No changes were made.');
+    assert.deepEqual(await readdir(target), []);
+    assert.deepEqual((await readdir(dirname(archivePath))).sort(), ['nativebackup', 'symind-study.sqlite']);
+    assert.deepEqual(await readFile(archivePath), original);
+    console.log('Real GTK backup folder dialog cancelled without writing a backup.');
+
+    phase = 'awaiting native GTK chosen backup folder and validating its SQLite copy';
+    await writeFile(join(root, 'gtk-save-ready'), String(parentXid), { flag: 'wx', mode: 0o600 });
+    await openBackup();
+    await waitForBackupStatus('Archive backup saved.');
+    const children = await readdir(target);
+    assert.equal(children.length, 1);
+    assert.match(children[0], /^Symind-backup-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}Z-[0-9a-f-]{36}$/);
+    const backupFile = join(target, children[0], 'symind-study.sqlite');
+    assert(lstatSync(backupFile).isFile());
+    const copy = openStudyStore(backupFile, { readOnly: true });
+    try {
+      assert.deepEqual(copy.read(fixture.id), fixture);
+      assert.deepEqual(copy.search('metamorphic').map(note => note.id), [fixture.id]);
+    } finally { copy.close(); }
+    assert.deepEqual((await readdir(dirname(archivePath))).sort(), ['nativebackup', 'symind-study.sqlite']);
+    assert.deepEqual(await readFile(archivePath), original);
+    console.log('Real GTK backup folder dialog selected the synthetic folder, wrote a dated searchable SQLite copy, and left the original unchanged.');
+  } finally {
+    await preview.close();
+  }
+}
+
 async function exercise() {
   const root = acceptanceRoot();
   const version = app.getVersion();
@@ -182,6 +244,10 @@ async function exercise() {
   }
   if (process.env.SYMIND_NATIVE_DIALOG_MODE === 'gtk-export') {
     await exerciseGtkExport(root, archivePath, version);
+    return;
+  }
+  if (process.env.SYMIND_NATIVE_DIALOG_MODE === 'gtk-backup') {
+    await exerciseGtkBackup(root, archivePath, version);
     return;
   }
   const backupParent = join(root, 'backup');

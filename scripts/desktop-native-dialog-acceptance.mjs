@@ -6,9 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { withAcceptanceProfile } from './desktop-staged-acceptance.mjs';
 import { assertStagedAcceptance } from './desktop-test-package.mjs';
 
-const [, , staged, ...extra] = process.argv;
+const [, , staged, scenario = 'export', ...extra] = process.argv;
 if (process.platform !== 'linux' || process.getuid() === 0 || process.env.GITHUB_ACTIONS !== 'true' ||
-    process.env.RUNNER_ENVIRONMENT !== 'github-hosted' || !staged || !isAbsolute(staged) || extra.length) {
+    process.env.RUNNER_ENVIRONMENT !== 'github-hosted' || !staged || !isAbsolute(staged) || extra.length || !['export', 'backup'].includes(scenario)) {
   throw new Error('GTK dialog automation is only for a disposable, non-root hosted Linux CI display.');
 }
 const display = process.env.DISPLAY;
@@ -55,10 +55,10 @@ await withAcceptanceProfile(async (root, profile) => {
     XDG_CURRENT_DESKTOP: 'GNOME', XDG_SESSION_TYPE: 'x11', GSETTINGS_BACKEND: 'memory',
     SYMIND_STAGED_ACCEPTANCE_ROOT: profile.SYMIND_STAGED_ACCEPTANCE_ROOT,
     SYMIND_STAGED_ACCEPTANCE_TOKEN: profile.SYMIND_STAGED_ACCEPTANCE_TOKEN,
-    SYMIND_NATIVE_DIALOG_MODE: 'gtk-export',
+    SYMIND_NATIVE_DIALOG_MODE: `gtk-${scenario}`,
   };
   const main = tracked(electron, [], root, env);
-  const keyDriver = tracked('/usr/bin/python3', [driver, root, String(main.child.pid)], root, env);
+  const keyDriver = tracked('/usr/bin/python3', [driver, root, String(main.child.pid), scenario], root, env);
   try {
     await Promise.all([main.result, keyDriver.result]);
   } catch (error) {
