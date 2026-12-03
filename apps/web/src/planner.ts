@@ -94,6 +94,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   let db: PlannerStore | null = null;
   let busy = false;
   let session = 0;
+  let initialDay = '';
   const draw = (blocks: StudyBlock[]) => {
     const ordered = orderedStudyBlocks(blocks);
     if (!ordered.length) {
@@ -150,7 +151,8 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       if (change.kind === 'add') {
         const overlaps = overlappingStudyBlocks(change.block, blocks);
         form.reset();
-        day.value = change.block.day;
+        initialDay = change.block.day;
+        day.value = initialDay;
         status.textContent = overlaps.length
           ? 'Study block saved with an overlap.'
           : 'Study block saved in this browser.';
@@ -173,10 +175,23 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   });
 
   return {
+    prepare(slot: Pick<StudyBlock, 'day' | 'start' | 'end'>): 'prepared' | 'dirty' | 'unavailable' {
+      if (!db || busy || panel.hidden || fieldset.disabled) return 'unavailable';
+      // Preserve all manual/prepared values, including partially typed native inputs.
+      if (title.value !== '' || day.value !== initialDay || start.value !== '' || end.value !== '' ||
+        [day, start, end].some(input => input.validity.badInput)) return 'dirty';
+      day.value = slot.day;
+      start.value = slot.start;
+      end.value = slot.end;
+      status.textContent = 'Review the times and add a title. Use Add study block when ready.';
+      title.focus();
+      return 'prepared';
+    },
     reset() {
       session++;
       db = null;
       busy = false;
+      initialDay = '';
       fieldset.disabled = true;
       form.reset();
       content.replaceChildren();
@@ -189,7 +204,8 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
         if (attempt !== session) return;
         draw(blocks);
         receive(blocks);
-        day.value = localDay(new Date());
+        initialDay = localDay(new Date());
+        day.value = initialDay;
         db = store;
         fieldset.disabled = false;
       } catch {
@@ -282,7 +298,7 @@ export function wirePlanner() {
     filter.dispatchEvent(new Event('change'));
     filter.focus();
   });
-  const slot = wireStudySlot(panel);
+  const slot = wireStudySlot(panel, proposal => studyBlocks?.prepare(proposal) ?? 'unavailable');
   const studyHours = wireStudyHours(panel, value => slot?.setHours(value), () => slot?.unavailable());
   const agenda = wireWeeklyAgenda(panel);
   const nextAction = wireNextStudyAction(panel);
