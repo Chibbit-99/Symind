@@ -192,6 +192,15 @@ try {
     `Study block: 16:20–16:40 · ${overlapBlock}`,
     `Study block: 17:00–18:00 · ${adjacentBlock}`,
   ]);
+  const subjects = page.getByRole('region', { name: 'Subjects', exact: true });
+  const subjectList = subjects.locator('#subjects-summary');
+  const subjectRow = label => subjectList.getByRole('listitem').filter({
+    has: page.getByRole('heading', { name: label, exact: true }),
+  });
+  const counts = (due, later, snoozed, completed) =>
+    'Due today or overdue: ' + due + ' · Upcoming: ' + later + ' · Snoozed: ' + snoozed + ' · Completed: ' + completed;
+  assert.equal(await page.getByRole('link', { name: 'Subjects', exact: true }).getAttribute('href'), '#subjects');
+
   const weeklyTitle = 'Synthetic weekly deadline <plain>';
   const weeklyDraft = page.locator('#draft-form');
   await weeklyDraft.getByLabel('Title').fill(weeklyTitle);
@@ -201,14 +210,53 @@ try {
   await weeklyDraft.getByRole('button', { name: 'Add draft' }).click();
   const agendaDeadline = agendaFriday.getByText(`Manual deadline: ${weeklyTitle} · Literature`, { exact: true });
   await agendaDeadline.waitFor();
+  await subjectRow('Subject: Literature').getByText(counts(0, 1, 0, 0), { exact: true }).waitFor();
+  assert.equal(await subjectRow('Subject: Literature').locator('time').getAttribute('datetime'), '2027-03-12');
   assert.equal(await agendaFriday.locator('plain').count(), 0);
   await page.getByRole('button', { name: `Mark done: ${weeklyTitle}` }).click();
   await agendaDeadline.waitFor({ state: 'detached' });
+  await subjectRow('Subject: Literature').getByText(counts(0, 0, 0, 1), { exact: true }).waitFor();
+  assert.equal(await subjectRow('Subject: Literature').locator('time').count(), 0);
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: `Remove: ${weeklyTitle}` }).click();
   await page.getByText('Draft removed from this browser.').waitFor();
   page.off('request', trackBlocks);
   assert.deepEqual(blockRequests, [], 'Updating the local agenda must not make network requests.');
+
+  const manualSubject = 'No subject assigned <plain>';
+  const namedTitle = 'Synthetic named deadline';
+  const unassignedTitle = 'Synthetic unassigned deadline';
+  const addLocalDraft = async (name, subject) => {
+    await weeklyDraft.getByLabel('Title').fill(name);
+    await weeklyDraft.getByLabel('Subject (optional)').fill(subject);
+    await weeklyDraft.getByLabel('Due date').fill('2027-03-12');
+    await weeklyDraft.getByRole('button', { name: 'Add draft' }).click();
+    await page.locator('#draft-groups').getByText(name, { exact: false }).waitFor();
+  };
+  await addLocalDraft(namedTitle, manualSubject);
+  await addLocalDraft(unassignedTitle, '');
+  const namedSubject = subjectRow('Subject: ' + manualSubject);
+  const withoutSubject = subjectRow('No subject assigned');
+  await namedSubject.waitFor();
+  await withoutSubject.waitFor();
+  assert.equal(await subjectList.getByRole('listitem').count(), 2);
+  assert.equal(await subjectList.locator('plain').count(), 0);
+  page.on('request', trackBlocks);
+  await namedSubject.getByRole('button', { name: 'Show deadlines for subject: ' + manualSubject, exact: true }).click();
+  assert.equal(await page.getByLabel('Filter by subject').inputValue(), manualSubject);
+  assert.equal(await page.locator('#draft-groups').getByText(unassignedTitle, { exact: false }).count(), 0);
+  assert.equal(await withoutSubject.isVisible(), true);
+  await withoutSubject.getByRole('button', { name: 'Show all manual deadlines' }).click();
+  assert.equal(await page.getByLabel('Filter by subject').inputValue(), '');
+  await page.locator('#draft-groups').getByText(unassignedTitle, { exact: false }).waitFor();
+  page.off('request', trackBlocks);
+  assert.deepEqual(blockRequests, [], 'Subjects navigation must not make network requests.');
+  for (const draft of [namedTitle, unassignedTitle]) {
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button', { name: 'Remove: ' + draft, exact: true }).click();
+    await page.locator('#draft-groups').getByText(draft, { exact: false }).waitFor({ state: 'detached' });
+  }
+  await subjects.getByText('No manual deadlines saved in this browser.', { exact: true }).waitFor();
 
   const title = 'Synthetic maths practice';
   const submit = page.getByRole('button', { name: 'Add draft' });
@@ -216,7 +264,7 @@ try {
   await page.locator('#draft-form').getByLabel('Subject (optional)').fill('Maths');
   await page.locator('#draft-form').getByLabel('Due date').fill('2024-08-11');
   await submit.click();
-  await page.getByText('Due today or overdue').waitFor();
+  await page.locator('#draft-groups').getByRole('heading', { name: 'Due today or overdue', exact: true }).waitFor();
   assert.equal(await agenda.getByText(title, { exact: false }).count(), 0);
   const nextStudy = page.getByRole('region', { name: 'Next study action' });
   const nextStatus = nextStudy.getByRole('status');
@@ -234,16 +282,21 @@ try {
   await page.getByRole('button', { name: `Snooze until tomorrow: ${title}` }).click();
   await page.getByRole('heading', { name: 'Snoozed' }).waitFor();
   await page.getByText('Snoozed until 2027-03-12').waitFor();
+  const maths = subjectRow('Subject: Maths');
+  await maths.getByText(counts(0, 0, 1, 0), { exact: true }).waitFor();
+  assert.equal(await maths.locator('time').count(), 0);
   await nextStudy.getByText(`${firstBlock} · This is your next timed plan: 2027-03-12, 16:00–17:00.`,
     { exact: true }).waitFor();
   assert.equal(await nextStatus.locator('plain').count(), 0);
   await page.clock.setFixedTime(new Date('2027-03-12T00:01:00Z'));
   // Exercise the handler used when the already-open document becomes visible.
   await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
-  await page.getByText('Due today or overdue').waitFor();
+  await page.locator('#draft-groups').getByRole('heading', { name: 'Due today or overdue', exact: true }).waitFor();
   assert.equal(await page.getByRole('heading', { name: 'Snoozed' }).count(), 0);
   assert.equal(await agendaDates.first().getAttribute('datetime'), '2027-03-12');
   assert.equal(await agendaDates.last().getAttribute('datetime'), '2027-03-18');
+  await maths.getByText(counts(1, 0, 0, 0), { exact: true }).waitFor();
+  assert.equal(await maths.locator('time').getAttribute('datetime'), '2024-08-11');
   await nextStudy.getByText(overdueSuggestion, { exact: true }).waitFor();
   await page.getByRole('button', { name: `Mark done: ${title}` }).click();
   await page.getByRole('heading', { name: 'Completed' }).waitFor();
@@ -294,6 +347,10 @@ try {
   assert.equal(await page.locator('#draft-groups').textContent(), '');
   assert.equal(await agenda.isVisible(), false);
   assert.equal(await page.locator('#weekly-agenda-days').textContent(), '');
+  assert.equal(await subjects.isVisible(), false);
+  assert.equal(await page.locator('#subjects-summary').textContent(), '');
+  assert.equal(await page.locator('#subjects-status').textContent(), '');
+  console.log('Browser Subjects: local grouping, text, dropdown navigation, rollover and sign-out clearing passed.');
   assert.equal(await nextStudy.isVisible(), false);
   assert.equal(await page.locator('#next-study-status').textContent(), '');
   assert.equal(await page.locator('#next-study-checked').textContent(), '');
@@ -371,7 +428,7 @@ try {
   console.log('Browser calendar: preview without saving, local import, replacement, sign-out, and deletion passed.');
   await page.getByRole('heading', { name: 'Completed' }).waitFor();
   await page.getByRole('button', { name: `Reopen: ${title}` }).click();
-  await page.getByText('Due today or overdue').waitFor();
+  await page.locator('#draft-groups').getByRole('heading', { name: 'Due today or overdue', exact: true }).waitFor();
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: `Remove: ${title}` }).click();
   await page.getByText('Draft removed from this browser.').waitFor();
@@ -779,6 +836,32 @@ try {
     console.log('Browser quick review: literal answers, reveal/score guards, no requests and navigation/sign-out clearing passed.');
   } finally {
     await reviewContext.close();
+  }
+
+  const deniedStorage = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  try {
+    await deniedStorage.addInitScript(() => {
+      const originalOpen = IDBFactory.prototype.open;
+      IDBFactory.prototype.open = function (name, ...args) {
+        if (name === 'symind-browser-drafts') throw new DOMException('Synthetic storage denial', 'SecurityError');
+        return originalOpen.call(this, name, ...args);
+      };
+    });
+    const deniedPage = await deniedStorage.newPage();
+    deniedPage.setDefaultTimeout(8_000);
+    await deniedPage.goto(origin);
+    await deniedPage.getByLabel('Owner access token').fill(token);
+    await deniedPage.getByRole('button', { name: 'Sign in' }).click();
+    const unavailableSubjects = deniedPage.getByRole('region', { name: 'Subjects', exact: true });
+    await unavailableSubjects.getByText('Manual subjects could not be read from browser storage.', { exact: true }).waitFor();
+    assert.equal(await unavailableSubjects.locator('#subjects-summary').textContent(), '');
+    assert.equal(await unavailableSubjects.getByRole('button').count(), 0);
+    await deniedPage.getByRole('button', { name: 'Sign out' }).click();
+    await deniedPage.getByText('Signed out.', { exact: true }).waitFor();
+    assert.equal(await deniedPage.locator('#subjects-status').textContent(), '');
+    console.log('Browser Subjects: denied local storage is unavailable, empty, and cleared on sign-out.');
+  } finally {
+    await deniedStorage.close();
   }
 } finally {
   await browser.close();

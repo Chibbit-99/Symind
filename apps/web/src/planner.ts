@@ -2,6 +2,7 @@ import { localDay, openDraftStore, orderedStudyBlocks, overlappingStudyBlocks, t
 import type { DraftChange, DraftTask, StudyBlock, StudyBlockChange, StudyHours } from './planner-store.ts';
 import { nextStudyAction } from './next-study-action.ts';
 import { wireStudySlot } from './study-slot.ts';
+import { summarizeManualSubjects, wireSubjectsSummary } from './subjects-summary.ts';
 import { manualAgendaForWeek, wireWeeklyAgenda } from './weekly-agenda.ts';
 
 type PlannerStore = Awaited<ReturnType<typeof openDraftStore>>;
@@ -268,6 +269,12 @@ export function wirePlanner() {
   const content = document.getElementById('draft-groups');
   if (!panel || !form || !fieldset || !due || !filter || !status || !content) return (_visible: boolean) => {};
 
+  const subjectsSummary = wireSubjectsSummary(panel, subject => {
+    if (panel.hidden || filter.disabled) return;
+    filter.value = subject ?? '';
+    filter.dispatchEvent(new Event('change'));
+    filter.focus();
+  });
   const slot = wireStudySlot(panel);
   const studyHours = wireStudyHours(panel, value => slot?.setHours(value), () => slot?.unavailable());
   const agenda = wireWeeklyAgenda(panel);
@@ -306,6 +313,7 @@ export function wirePlanner() {
     const today = localDay(now);
     drawnDay = today;
     drawAgenda(now);
+    if (agendaTasksReady) subjectsSummary?.draw(summarizeManualSubjects(tasks, today));
     const active = filter.value;
     const subjects = [...new Set(tasks.map(task => task.subject).filter(Boolean))]
       .sort((a, b) => a.localeCompare(b));
@@ -411,6 +419,7 @@ export function wirePlanner() {
     agendaTasksReady = false;
     agendaBlocks = null;
     agenda?.clear();
+    subjectsSummary?.clear(visible ? 'Reading manual deadlines from this browser…' : '');
     nextAction?.clear(visible ? 'Reading your local plan…' : '');
     fieldset.disabled = true;
     filter.disabled = true;
@@ -447,6 +456,7 @@ export function wirePlanner() {
           status.textContent = 'Browser storage is unavailable. Drafts cannot be saved.';
           if (!store) slot?.unavailable();
           agenda?.unavailable();
+          subjectsSummary?.clear('Manual subjects could not be read from browser storage.');
           nextAction?.clear('Your local plan could not be read.');
         }
       }
