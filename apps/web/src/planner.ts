@@ -100,11 +100,12 @@ function wireStudyBlocks(panel: HTMLElement) {
       detail.textContent = `${block.title} · ${block.day} · ${block.start}–${block.end}`;
       row.append(detail);
       const overlaps = overlappingStudyBlocks(block, ordered);
-      if (overlaps.length) {
+      const [firstOverlap] = overlaps;
+      if (firstOverlap) {
         const warning = document.createElement('strong');
         warning.className = 'study-block-warning';
         warning.textContent = overlaps.length === 1
-          ? `Overlaps ${overlaps[0].title}`
+          ? `Overlaps ${firstOverlap.title}`
           : `Overlaps ${overlaps.length} study blocks`;
         row.append(' · ', warning);
       }
