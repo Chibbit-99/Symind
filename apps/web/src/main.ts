@@ -43,10 +43,21 @@ async function ownerAccess() {
   const submit = form?.querySelector('button');
   if (!status || !form || !input || !logout || !submit) return;
 
-  const show = (signedIn: boolean, message: string) => {
+  type View = 'signed-in' | 'signed-out' | 'signing-out' | 'locked';
+  let view: View = 'signed-out';
+  // An initial session probe must never override an explicit owner action.
+  let explicitAction = false;
+  const unconfirmed = 'This tab is locked. Sign-out could not be confirmed. ' +
+    'Reloading or using another tab may still show signed-in data. Retry sign-out or sign in again here.';
+
+  const show = (next: View, message: string) => {
+    view = next;
+    const signedIn = next === 'signed-in';
     status.textContent = message;
-    form.hidden = signedIn;
-    logout.hidden = !signedIn;
+    form.hidden = signedIn || next === 'signing-out';
+    logout.hidden = next === 'signed-out';
+    logout.disabled = next === 'signing-out' || submit.disabled;
+    logout.textContent = next === 'locked' ? 'Retry sign-out' : 'Sign out';
     showCalendar(signedIn);
     showPlanner(signedIn);
     showFocusTimer(signedIn);
@@ -60,39 +71,57 @@ async function ownerAccess() {
 
   form.addEventListener('submit', async event => {
     event.preventDefault();
+    if (form.hidden || submit.disabled) return;
+    explicitAction = true;
+    const wasLocked = view === 'locked';
     submit.disabled = true;
+    logout.disabled = true;
     const token = input.value.trim();
     input.value = '';
+    const signInFailed = (message: string) => {
+      if (wasLocked) show('locked', message + ' ' + unconfirmed);
+      else show('signed-out', message);
+    };
     try {
       const response = await fetch('/api/owner/login', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }),
       });
-      show(response.ok, response.ok ? 'Signed in as the owner.' :
-        response.status === 401 ? 'That access token is not valid.' : 'Sign-in is unavailable.');
-    } catch { show(false, 'Unable to contact the Worker.'); }
-    finally { submit.disabled = false; }
+      if (response.ok) show('signed-in', 'Signed in as the owner.');
+      else signInFailed(response.status === 401 ? 'That access token is not valid.' : 'Sign-in is unavailable.');
+    } catch { signInFailed('Unable to contact the Worker.'); }
+    finally {
+      submit.disabled = false;
+      logout.disabled = false;
+    }
   });
   logout.addEventListener('click', async () => {
-    logout.disabled = true;
-    showFocusTimer(false);
-    showQuickReview(false);
+    if (logout.disabled || logout.hidden) return;
+    explicitAction = true;
+    input.value = '';
+    // Clear and invalidate the owner presentation before sending the request.
+    // A failed response says nothing about revocation, so do not reopen it.
+    show('signing-out', 'This tab is locked. Signing out…');
     try {
       const response = await fetch('/api/owner/logout', { method: 'POST' });
       if (!response.ok) throw new Error('Sign-out failed');
-      show(false, 'Signed out.');
-    } catch { show(true, 'Unable to sign out. Try again when connected.'); }
-    finally { logout.disabled = false; }
+      show('signed-out', 'Signed out.');
+    } catch { show('locked', unconfirmed); }
   });
 
   try {
     const response = await fetch('/api/owner/session', { cache: 'no-store' });
+    if (explicitAction) return;
     if (!response.ok) {
       status.textContent = 'Owner sign-in is not configured or is unavailable.';
       return;
     }
     const state: { authenticated: boolean } = await response.json();
-    show(state.authenticated, state.authenticated ? 'Signed in as the owner.' : 'Sign in with your deployment’s access token.');
-  } catch { status.textContent = 'Unable to contact the Worker.'; }
+    if (explicitAction) return;
+    if (state.authenticated) show('signed-in', 'Signed in as the owner.');
+    else show('signed-out', 'Sign in with your deployment’s access token.');
+  } catch {
+    if (!explicitAction) status.textContent = 'Unable to contact the Worker.';
+  }
 }
 
 void ownerAccess();
