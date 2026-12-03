@@ -2,8 +2,9 @@
 // launcher may pass a personal archive path to it.
 import assert from 'node:assert/strict';
 import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs';
-import { readdir, writeFile } from 'node:fs/promises';
+import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 import { app } from 'electron';
 import { assertAppImageAcceptance } from './appimage-acceptance-policy.mjs';
 import { openArchiveWindow } from './archive-window.mjs';
@@ -46,6 +47,55 @@ function archiveUnder(root) {
   return path;
 }
 
+async function exerciseGtkExport(root, archivePath, version) {
+  assert(process.platform === 'linux' && process.getuid() > 0 && version === '0.0.1');
+  // This is a real native GTK dialog run, not portal, KDE or Windows coverage.
+  app.commandLine.appendSwitch('xdg-portal-required-version', '999');
+  app.commandLine.appendSwitch('gtk-version', '3');
+  closeSync(openSync(archivePath, 'wx', 0o600));
+  const store = openStudyStore(archivePath);
+  let fixture;
+  try { fixture = store.create({ title, body }); }
+  finally { store.close(); }
+  const original = await readFile(archivePath);
+  phase = 'loading the real GTK export test window';
+  // Deliberately do not supply the injected dialogs used by staged QA.
+  const preview = await openArchiveWindow({ archivePath });
+  try {
+    const { webContents } = preview.window;
+    const exportButton = "document.querySelector('[data-command=export]').click()";
+    const waitForStatus = async expected => {
+      for (let i = 0; i < 170; i++) {
+        if (await webContents.executeJavaScript("document.querySelector('#archive-status').textContent") === expected) return;
+        await wait(100);
+      }
+      throw new Error('Expected archive action status did not appear.');
+    };
+    phase = 'awaiting native GTK save dialog cancellation';
+    await writeFile(join(root, 'gtk-cancel-ready'), 'ready', { flag: 'wx' });
+    await webContents.executeJavaScript(exportButton);
+    await waitForStatus('Cancelled. No changes were made.');
+    assert.deepEqual((await readdir(dirname(archivePath))).sort(), ['symind-study.sqlite']);
+    assert.deepEqual(await readFile(archivePath), original);
+    console.log('Real GTK save dialog cancelled without writing an export.');
+
+    phase = 'awaiting native GTK save dialog acceptance';
+    await writeFile(join(root, 'gtk-save-ready'), 'ready', { flag: 'wx' });
+    await webContents.executeJavaScript(exportButton);
+    await waitForStatus('Notes export saved.');
+    const exportPath = join(dirname(archivePath), 'nativechooser.json');
+    assert(lstatSync(exportPath).isFile());
+    const saved = JSON.parse(await readFile(exportPath, 'utf8'));
+    assert.equal(saved.format, 'symind-notes');
+    assert.equal(saved.version, 1);
+    assert.deepEqual(saved.notes, [fixture]);
+    assert.deepEqual(await readFile(archivePath), original);
+    console.log('Real GTK save dialog wrote the named synthetic export without changing the archive.');
+  } finally {
+    await preview.close();
+  }
+}
+
 async function exercise() {
   const root = acceptanceRoot();
   const version = app.getVersion();
@@ -56,6 +106,10 @@ async function exercise() {
   mkdirSync(profile, { mode: 0o700 });
   app.setPath('userData', profile);
   const archivePath = archiveUnder(root);
+  if (process.env.SYMIND_NATIVE_DIALOG_MODE === 'gtk-export') {
+    await exerciseGtkExport(root, archivePath, version);
+    return;
+  }
   const backupParent = join(root, 'backup');
   const recoveredPath = join(root, 'restored.sqlite');
   const idRecord = join(root, 'synthetic-note-id');
