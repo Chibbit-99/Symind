@@ -342,15 +342,53 @@ try {
   await page.getByRole('button', { name: 'Save weekday schedule' }).click();
   await page.getByText('Schedule saved. Next planned check:').waitFor();
 
-  await page.getByRole('button', { name: 'Disconnect Canvas' }).click();
+  const disconnect = page.getByRole('button', { name: 'Disconnect Canvas' });
+  const disconnectHelp = page.locator('#canvas-disconnect-help');
+  await disconnectHelp.waitFor();
+  assert.equal(await disconnect.getAttribute('aria-describedby'), 'canvas-disconnect-help');
+  const disclosed = (await disconnectHelp.textContent()).replace(/\s+/g, ' ');
+  assert.match(disclosed, /removes the saved private feed link from Symind and clears synced deadlines from Today/);
+  assert.match(disclosed, /Any active Canvas schedule is paused/);
+  assert.match(disclosed, /Previous Inbox notices and recent Activity remain under the usual retention rules/);
+  assert.match(disclosed, /does not revoke the link in Canvas or remove local drafts or calendar imports/);
+
+  const retainedActivity = await (await context.request.get(origin + activityApi)).json();
+  assert(retainedActivity.entries.length > 0);
+  let cancelledPost = false;
+  const trackDisconnect = request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === canvasApi) cancelledPost = true;
+  };
+  page.on('request', trackDisconnect);
+  let cancelMessage = '';
+  page.once('dialog', async dialog => { cancelMessage = dialog.message(); await dialog.dismiss(); });
+  await disconnect.click();
+  assert.match(cancelMessage, /Disconnect Canvas from Symind\?/);
+  assert.match(cancelMessage, /Cancel keeps the connection/);
+  assert.equal((await goal()).goal.status, 'active');
+  assert.deepEqual(await (await context.request.get(origin + canvasApi)).json(),
+    { available: true, saved: true, ready: true });
+  page.off('request', trackDisconnect);
+  assert.equal(cancelledPost, false, 'Cancelling disconnect must not send a Canvas POST.');
+
+  page.once('dialog', dialog => dialog.accept());
+  await disconnect.click();
   await page.getByText('Save an approved Canvas feed first.').waitFor();
   assert.equal((await goal()).goal.status, 'paused');
   assert.equal((await goal()).goal.nextRunAt, null);
   console.log('Browser Goals: private schedule, pause, resume and disconnect guard passed.');
   await page.getByText('Canvas disconnected. Synced deadlines were cleared from Today. Previous Inbox notices are kept.').waitFor();
+  await page.getByText('The saved link was removed, any active Canvas schedule was paused, and recent Activity remains.').waitFor();
+  assert.equal(await disconnectHelp.isVisible(), false);
   await page.getByText('No Canvas feed connected. Add one in Connections.').waitFor();
   assert.equal(await inbox.getByRole('heading', { name: 'Deadline moved: <em>Synthetic maths</em>' }).count(), 1);
-  console.log('Browser Today: private live states and disconnect keeping Inbox history passed.');
+  const [refreshedActivity] = await Promise.all([
+    page.waitForResponse(response => response.url() === origin + activityApi && response.request().method() === 'GET'),
+    activity.getByRole('button', { name: 'Refresh activity' }).click(),
+  ]);
+  assert.equal(refreshedActivity.status(), 200);
+  assert.deepEqual(await refreshedActivity.json(), retainedActivity);
+  await activity.getByText('No deadline changes', { exact: true }).waitFor();
+  console.log('Browser Today: disconnect explanation, cancel without POST, and retained Inbox and refreshed Activity passed.');
   assert.deepEqual(await (await context.request.get(origin + canvasApi)).json(),
     { available: true, saved: false, ready: false });
   console.log('Browser Canvas: guarded local save, reload, status redaction and disconnect passed.');
