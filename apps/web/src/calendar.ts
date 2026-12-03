@@ -45,10 +45,14 @@ export function wireCalendarPreview() {
   const save = document.querySelector<HTMLButtonElement>('#calendar-save');
   const clear = document.querySelector<HTMLButtonElement>('#calendar-clear-preview');
   const remove = document.querySelector<HTMLButtonElement>('#calendar-remove');
+  const review = document.getElementById('calendar-remove-review');
+  const confirmRemoval = document.querySelector<HTMLButtonElement>('#calendar-remove-confirm');
+  const cancelRemoval = document.querySelector<HTMLButtonElement>('#calendar-remove-cancel');
   const savedMeta = document.getElementById('calendar-saved-meta');
   const savedItems = document.getElementById('calendar-saved-items');
   const storageStatus = document.getElementById('calendar-storage-status');
-  if (!section || !input || !status || !list || !save || !clear || !remove || !savedMeta || !savedItems || !storageStatus) {
+  if (!section || !input || !status || !list || !save || !clear || !remove || !review || !confirmRemoval ||
+    !cancelRemoval || !savedMeta || !savedItems || !storageStatus) {
     return (_visible: boolean) => {};
   }
 
@@ -59,6 +63,7 @@ export function wireCalendarPreview() {
   let ready = false;
   let preview: CalendarPreview | undefined;
   let saved: SavedCalendar | null = null;
+  let reviewedRemoval: SavedCalendar | null = null;
   const controls = () => {
     save.textContent = saved ? 'Replace saved calendar' : 'Save calendar on this browser';
     save.disabled = !ready || busy || !preview?.items.length;
@@ -66,11 +71,15 @@ export function wireCalendarPreview() {
     clear.disabled = busy;
     remove.hidden = saved === null;
     remove.disabled = busy;
+    review.hidden = reviewedRemoval === null;
+    confirmRemoval.disabled = busy;
+    cancelRemoval.disabled = busy;
     input.disabled = busy;
   };
   const showSaved = (value: SavedCalendar | null) => {
     const rows = value ? render(value.items) : null;
     saved = value;
+    reviewedRemoval = null;
     savedMeta.replaceChildren();
     savedItems.replaceChildren();
     if (!value || !rows) { savedMeta.textContent = 'No calendar saved in this browser.'; return; }
@@ -118,7 +127,8 @@ export function wireCalendarPreview() {
     controls();
   });
 
-  async function store(operation: (db: ReturnType<typeof calendarStorage>) => Promise<SavedCalendar | null>, message: string) {
+  async function store(operation: (db: ReturnType<typeof calendarStorage>) => Promise<SavedCalendar | null>,
+    message: string | (() => string)) {
     if (section?.hidden || !storageStatus || busy) return;
     const session = access;
     busy = true;
@@ -128,7 +138,7 @@ export function wireCalendarPreview() {
       const value = await operation(calendarStorage(window.indexedDB));
       if (session !== access) return;
       showSaved(value);
-      storageStatus.textContent = message;
+      storageStatus.textContent = typeof message === 'string' ? message : message();
       ready = true;
     } catch {
       if (session === access) storageStatus.textContent = 'Calendar storage is unavailable. You can still preview files.';
@@ -153,8 +163,29 @@ export function wireCalendarPreview() {
     }, 'Calendar saved on this browser.');
   });
   remove.addEventListener('click', () => {
-    if (!saved || remove.disabled) return;
-    void store(db => db.remove(), 'Saved calendar removed.');
+    if (section.hidden || !saved || remove.disabled) return;
+    reviewedRemoval = saved;
+    controls();
+    cancelRemoval.focus();
+  });
+  cancelRemoval.addEventListener('click', () => {
+    if (section.hidden || busy || !reviewedRemoval) return;
+    reviewedRemoval = null;
+    controls();
+    storageStatus.textContent = 'Removal canceled. Saved calendar unchanged.';
+    remove.focus();
+  });
+  confirmRemoval.addEventListener('click', () => {
+    const expected = reviewedRemoval;
+    if (section.hidden || busy || !expected) return;
+    reviewedRemoval = null;
+    let didRemove = false;
+    void store(async db => {
+      const outcome = await db.remove(expected);
+      didRemove = outcome.kind === 'removed';
+      return outcome.kind === 'changed' ? outcome.current : null;
+    }, () => didRemove ? 'Saved calendar removed.' :
+      'The saved calendar changed in another tab. This tab did not remove anything.');
   });
 
   return (visible: boolean) => {
@@ -164,6 +195,7 @@ export function wireCalendarPreview() {
     busy = ready = false;
     preview = undefined;
     saved = null;
+    reviewedRemoval = null;
     input.value = '';
     status.textContent = '';
     storageStatus.textContent = '';
