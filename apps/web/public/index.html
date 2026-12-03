@@ -40,7 +40,7 @@
         <a href="#canvas-connection">Connections</a>
         <a href="#calendar-preview">Calendar files</a>
       </nav>
-      <section id="inbox" class="owner" aria-labelledby="inbox-heading" hidden>
+      <section id="inbox" tabindex="-1" class="owner" aria-labelledby="inbox-heading" hidden>
         <div class="section-heading">
           <h2 id="inbox-heading">Inbox</h2>
           <button id="inbox-refresh" type="button">Refresh inbox</button>
@@ -50,7 +50,7 @@
         <ul id="inbox-items"></ul>
         <button id="inbox-more" type="button" hidden>Show older updates</button>
       </section>
-      <section id="planner" class="owner" aria-labelledby="planner-heading" hidden>
+      <section id="planner" tabindex="-1" class="owner" aria-labelledby="planner-heading" hidden>
         <h2 id="planner-heading">Today and upcoming</h2>
         <section id="next-study-action" aria-labelledby="next-study-heading">
           <div class="section-heading">
@@ -116,7 +116,7 @@
           <p id="today-canvas-freshness"></p>
           <ul id="today-canvas-deadlines"></ul>
         </section>
-        <section id="subjects" aria-labelledby="subjects-heading">
+        <section id="subjects" tabindex="-1" aria-labelledby="subjects-heading">
           <h3 id="subjects-heading">Subjects</h3>
           <p>Manual deadlines loaded from this browser, across all subjects. Connected deadlines,
             imported calendars and study blocks are not included.</p>
@@ -191,7 +191,7 @@
           <div id="study-block-list"></div>
         </section>
       </section>
-      <section id="canvas-connection" class="owner" aria-labelledby="canvas-heading" hidden>
+      <section id="canvas-connection" tabindex="-1" class="owner" aria-labelledby="canvas-heading" hidden>
         <h2 id="canvas-heading">Canvas calendar</h2>
         <p id="canvas-help">Save the private calendar feed link for this deployment’s approved Canvas school.
           Symind encrypts the link. Automatic checks require an enabled weekday goal.</p>
@@ -208,7 +208,7 @@
           or remove local drafts or calendar imports.</p>
         <button id="canvas-remove" type="button" aria-describedby="canvas-disconnect-help" hidden>Disconnect Canvas</button>
       </section>
-      <section id="school-goal" class="owner" aria-labelledby="goal-heading" hidden>
+      <section id="school-goal" tabindex="-1" class="owner" aria-labelledby="goal-heading" hidden>
         <h2 id="goal-heading">School-day deadline check</h2>
         <p>Set a weekday time to check your Canvas deadlines. This pilot uses Monday to Friday in
           your chosen time zone; it does not know school holidays or change your calendar.</p>
@@ -227,7 +227,7 @@
           Inbox and Activity entries. It does not undo a completed check or cancel a fetch already in progress.</p>
         <button id="goal-pause" type="button" aria-describedby="goal-pause-help" hidden>Pause schedule</button>
       </section>
-      <section id="calendar-preview" class="owner" aria-labelledby="calendar-heading" hidden>
+      <section id="calendar-preview" tabindex="-1" class="owner" aria-labelledby="calendar-heading" hidden>
         <h2 id="calendar-heading">Calendar files</h2>
         <p id="calendar-help">Preview an .ics export and optionally keep one copy in this browser profile.
           This does not upload the file, subscribe to a feed, or make a backup. Recurring entries are skipped.</p>
@@ -242,7 +242,7 @@
         <ul id="calendar-saved-items"></ul>
         <button id="calendar-remove" type="button" hidden>Remove saved calendar</button>
       </section>
-      <section id="activity" class="owner" aria-labelledby="activity-heading" hidden>
+      <section id="activity" tabindex="-1" class="owner" aria-labelledby="activity-heading" hidden>
         <div class="section-heading">
           <h2 id="activity-heading">Activity</h2>
           <button id="activity-refresh" type="button">Refresh activity</button>
