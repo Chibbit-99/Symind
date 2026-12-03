@@ -925,6 +925,116 @@ try {
     await timerContext.close();
   }
 
+  const editContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  try {
+    const externalRequests = [];
+    await editContext.route('**/*', route => {
+      const { origin: requestOrigin } = new URL(route.request().url());
+      if (requestOrigin === origin) return route.continue();
+      externalRequests.push(requestOrigin);
+      return route.abort();
+    });
+    const editPage = await editContext.newPage();
+    editPage.setDefaultTimeout(8_000);
+    await editPage.clock.setFixedTime(new Date('2027-03-10T10:00:00Z'));
+    await editPage.goto(origin);
+    await editPage.getByText('Worker connected', { exact: true }).waitFor();
+    await editPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    assert.equal(await editPage.locator('#draft-edit-form').isVisible(), false);
+    await editPage.getByLabel('Owner access token').fill(token);
+    const startup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await editPage.waitForResponse(candidate =>
+        candidate.url() === origin + path && candidate.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await Promise.all([...startup, editPage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+    const form = editPage.getByRole('form', { name: 'Add a manual deadline' });
+    const edit = editPage.locator('#draft-edit-form');
+    const title = edit.getByLabel('Title', { exact: true });
+    const subject = edit.getByLabel('Subject (optional)', { exact: true });
+    const due = edit.getByLabel('Due date', { exact: true });
+    const filter = editPage.getByLabel('Filter by subject');
+    const draftStatus = editPage.locator('#draft-status');
+    const oldTitle = 'Synthetic deadline original';
+    const newTitle = 'Synthetic deadline corrected';
+    const originalEdit = editPage.getByRole('button', { name: 'Edit: ' + oldTitle, exact: true });
+    const newEdit = editPage.getByRole('button', { name: 'Edit: ' + newTitle, exact: true });
+    const requests = [];
+    const observe = request => requests.push(request.method());
+    editPage.on('request', observe);
+
+    await form.getByLabel('Title', { exact: true }).fill(oldTitle);
+    await form.getByLabel('Subject (optional)', { exact: true }).fill('Synthetic original subject');
+    await form.getByLabel('Due date', { exact: true }).fill('2027-03-10');
+    await form.getByRole('button', { name: 'Add draft' }).click();
+    await originalEdit.waitFor();
+    const subjects = editPage.locator('#subjects-summary');
+    const originalSubject = subjects.getByRole('listitem').filter({
+      has: editPage.getByRole('heading', { name: 'Subject: Synthetic original subject', exact: true }),
+    });
+    await originalSubject.getByText('Due today or overdue: 1 · Upcoming: 0 · Snoozed: 0 · Completed: 0',
+      { exact: true }).waitFor();
+    assert.equal(await originalSubject.locator('time').getAttribute('datetime'), '2027-03-10');
+    await editPage.getByRole('button', { name: 'Mark done: ' + oldTitle, exact: true }).click();
+    await editPage.getByRole('button', { name: 'Reopen: ' + oldTitle, exact: true }).waitFor();
+    await form.getByLabel('Title', { exact: true }).fill('Unsaved Add field');
+    await filter.selectOption('Synthetic original subject');
+
+    await originalEdit.focus();
+    await editPage.keyboard.press('Enter');
+    assert.equal(await title.evaluate(element => document.activeElement === element), true);
+    assert.equal(await title.inputValue(), oldTitle);
+    await title.fill('Canceled change');
+    await edit.getByRole('button', { name: 'Cancel edit' }).press('Enter');
+    assert.equal(await edit.isVisible(), false);
+    assert.equal(await title.inputValue(), '');
+    assert.equal(await originalEdit.evaluate(element => document.activeElement === element), true);
+
+    await originalEdit.press('Enter');
+    assert.equal(await title.inputValue(), oldTitle);
+    await title.fill(newTitle);
+    await subject.fill('Synthetic corrected subject');
+    await due.fill('2027-03-12');
+    await edit.getByRole('button', { name: 'Save changes' }).press('Enter');
+    await editPage.getByText('Deadline updated in this browser.', { exact: true }).waitFor();
+    assert.equal(await draftStatus.textContent(), 'Deadline updated in this browser.');
+    assert.equal(await filter.inputValue(), 'Synthetic original subject');
+    assert.equal(await filter.evaluate(element => document.activeElement === element), true);
+    assert.equal(await edit.isVisible(), false);
+    assert.equal(await form.getByLabel('Title', { exact: true }).inputValue(), 'Unsaved Add field');
+    await filter.selectOption('');
+    const draftGroups = editPage.locator('#draft-groups');
+    const updatedLine = newTitle + ' · Due 2027-03-12 · Synthetic corrected subject';
+    await draftGroups.getByText(updatedLine, { exact: true }).waitFor();
+    await editPage.getByRole('button', { name: 'Reopen: ' + newTitle, exact: true }).waitFor();
+    const correctedSubject = subjects.getByRole('listitem').filter({
+      has: editPage.getByRole('heading', { name: 'Subject: Synthetic corrected subject', exact: true }),
+    });
+    await correctedSubject.getByText('Due today or overdue: 0 · Upcoming: 0 · Snoozed: 0 · Completed: 1',
+      { exact: true }).waitFor();
+    assert.equal(await correctedSubject.getByText('No active deadlines.', { exact: true }).isVisible(), true);
+    assert.equal(await correctedSubject.locator('time').count(), 0);
+    assert.equal(await originalSubject.count(), 0);
+    assert.deepEqual(requests, [], 'Manual deadline add, completion, edit and cancel must not send requests.');
+    editPage.off('request', observe);
+
+    await editPage.reload();
+    await draftGroups.getByText(updatedLine, { exact: true }).waitFor();
+    await editPage.getByRole('button', { name: 'Reopen: ' + newTitle, exact: true }).waitFor();
+    await newEdit.press('Enter');
+    await title.fill('Unsaved private edit field');
+    await editPage.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await editPage.getByText('Signed out.', { exact: true }).waitFor();
+    assert.equal(await edit.isVisible(), false);
+    for (const input of [title, subject, due]) assert.equal(await input.inputValue(), '');
+    await assertOwnerPresentationCleared(editPage);
+    assert.deepEqual(externalRequests, []);
+    console.log('Browser manual deadlines: edit, cancel, keyboard focus, reload persistence and sign-out privacy passed.');
+  } finally {
+    await editContext.close();
+  }
+
   const reviewContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
   try {
     const externalRequests = [];

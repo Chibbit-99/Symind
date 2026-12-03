@@ -56,6 +56,62 @@ test('invalid drafts or writes over the cap do not replace existing data', async
   store.close();
 });
 
+test('edits keep stable IDs and the latest completion and snooze state', async () => {
+  const factory = new IDBFactory();
+  const a = await openDraftStore(factory);
+  const b = await openDraftStore(factory);
+  try {
+    const first = make('first').input;
+    const second = make('second').input;
+    await a.update({ kind: 'add', input: first });
+    await a.update({ kind: 'add', input: second });
+    await b.update({ kind: 'complete', id: first.id });
+    await b.update({ kind: 'snooze', id: second.id, today: '2027-03-10', until: '2027-03-11' });
+    await a.update({ kind: 'edit', id: first.id, expected: first,
+      input: { title: ' Revised first ', subject: ' General ', dueDate: '2027-03-12' } });
+    await a.update({ kind: 'edit', id: second.id, expected: second,
+      input: { title: 'Revised second', subject: '', dueDate: '2027-03-13' } });
+  } finally {
+    a.close();
+    b.close();
+  }
+  const fresh = await openDraftStore(factory);
+  try {
+    assert.deepEqual(await fresh.read(), [
+      { id: 'first', title: 'Revised first', subject: 'General', dueDate: '2027-03-12',
+        completed: true, snoozedUntil: null },
+      { id: 'second', title: 'Revised second', subject: '', dueDate: '2027-03-13',
+        completed: false, snoozedUntil: '2027-03-11' },
+    ]);
+  } finally { fresh.close(); }
+});
+
+test('invalid, stale and removed deadline edits do not overwrite saved records', async () => {
+  const factory = new IDBFactory();
+  const a = await openDraftStore(factory);
+  const b = await openDraftStore(factory);
+  try {
+    const first = make('first').input;
+    await a.update({ kind: 'add', input: first });
+    const before = await a.read();
+    await assert.rejects(a.update({ kind: 'edit', id: first.id, expected: first,
+      input: { ...first, dueDate: '2027-02-29' } }), /valid due date/);
+    assert.deepEqual(await a.read(), before);
+    const saved = await b.update({ kind: 'edit', id: first.id, expected: first,
+      input: { ...first, title: 'Saved by other tab' } });
+    await assert.rejects(a.update({ kind: 'edit', id: first.id, expected: first,
+      input: { ...first, subject: 'Conflicting edit' } }), /changed in another tab/);
+    assert.deepEqual(await a.read(), saved);
+    await b.update({ kind: 'remove', id: first.id });
+    await assert.rejects(a.update({ kind: 'edit', id: first.id, expected: first,
+      input: { ...first, title: 'Do not recreate' } }), /no longer available/);
+    assert.deepEqual(await a.read(), []);
+  } finally {
+    a.close();
+    b.close();
+  }
+});
+
 test('preferred hours are a strict same-day local interval', () => {
   assert.deepEqual(validateStudyHours({ start: '00:00', end: '23:59' }), { start: '00:00', end: '23:59' });
   for (const [start, end] of [

@@ -138,6 +138,18 @@
         </form>
         <label for="draft-subject-filter">Filter by subject</label>
         <select id="draft-subject-filter" disabled><option value="">All subjects</option></select>
+        <form id="draft-edit-form" aria-label="Edit a manual deadline" aria-describedby="draft-status" hidden>
+          <fieldset disabled>
+            <legend>Edit deadline</legend>
+            <div class="draft-fields">
+              <label>Title <input required name="title" maxlength="160"></label>
+              <label>Subject (optional) <input name="subject" maxlength="60"></label>
+              <label>Due date <input required type="date" name="due" min="1000-01-01" max="9999-12-31"></label>
+            </div>
+            <button type="submit">Save changes</button>
+            <button id="draft-edit-cancel" type="button">Cancel edit</button>
+          </fieldset>
+        </form>
         <p id="draft-status" role="status"></p>
         <div id="draft-groups"></div>
         <form id="study-hours-form" aria-label="Preferred study hours" aria-describedby="study-hours-help">
