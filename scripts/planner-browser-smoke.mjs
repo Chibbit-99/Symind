@@ -319,6 +319,57 @@ try {
   assert.deepEqual(blocked, [], 'The planner must not send draft data or call an external origin.');
   assert.deepEqual(errors, [], 'The compiled browser app must not throw.');
   console.log('Browser planner: sign-in, local persistence, filter, snooze, completion, reopening, and removal passed.');
+
+  // Separate fresh profile: prior planner assertions deliberately keep service workers blocked.
+  const offline = await browser.newContext({ serviceWorkers: 'allow', timezoneId: 'UTC' });
+  try {
+    const workerAsset = await offline.request.get(origin + '/symind-sw.js');
+    assert.equal(workerAsset.status(), 200);
+    assert.match(workerAsset.headers()['content-type'], /javascript/);
+    const offlinePage = await offline.newPage();
+    offlinePage.setDefaultTimeout(8_000);
+    await offlinePage.goto(origin);
+    await offlinePage.waitForFunction(() => navigator.serviceWorker.getRegistration().then(registration =>
+      registration?.active?.scriptURL === location.origin + '/symind-sw.js'));
+    await offlinePage.reload();
+    await offlinePage.waitForFunction(() => navigator.serviceWorker.controller?.scriptURL === location.origin + '/symind-sw.js');
+    await offlinePage.getByLabel('Owner access token').fill(token);
+    await offlinePage.getByRole('button', { name: 'Sign in' }).click();
+    await offlinePage.getByText('Signed in as the owner.', { exact: true }).waitFor();
+    const offlineDraft = 'Synthetic draft kept through offline fallback';
+    const offlineDraftForm = offlinePage.locator('#draft-form');
+    await offlineDraftForm.getByLabel('Title').fill(offlineDraft);
+    await offlineDraftForm.getByLabel('Due date').fill('2024-08-11');
+    await offlineDraftForm.getByRole('button', { name: 'Add draft' }).click();
+    await offlinePage.locator('#draft-groups').getByText(offlineDraft, { exact: false }).first().waitFor();
+    const signedInSession = await offline.request.get(origin + '/api/owner/session');
+    assert.equal(signedInSession.status(), 200);
+    assert.equal((await signedInSession.json()).authenticated, true);
+    assert.equal(signedInSession.headers()['cache-control'], 'no-store');
+    assert.deepEqual(await offlinePage.evaluate(() => caches.keys()), []);
+
+    await offline.setOffline(true);
+    assert.equal(await offlinePage.evaluate(async () => {
+      try { await fetch('/api/owner/session', { cache: 'no-store' }); return false; }
+      catch { return true; }
+    }), true, 'The installed service worker must not answer the owner API offline.');
+    const fallback = await offlinePage.reload();
+    assert.equal(fallback?.status(), 503);
+    assert.equal(fallback?.headers()['cache-control'], 'no-store');
+    await offlinePage.getByRole('heading', { name: 'Symind is offline' }).waitFor();
+    assert.equal(await offlinePage.locator('script, form, input, #planner').count(), 0);
+    assert.equal((await offlinePage.locator('body').innerText()).includes(offlineDraft), false);
+    assert.deepEqual(await offlinePage.evaluate(() => caches.keys()), []);
+
+    await offline.setOffline(false);
+    const recovered = await offlinePage.reload();
+    assert.equal(recovered?.status(), 200);
+    await offlinePage.getByText('Signed in as the owner.', { exact: true }).waitFor();
+    await offlinePage.locator('#draft-groups').getByText(offlineDraft, { exact: false }).first().waitFor();
+    console.log('Browser offline fallback: public document only, owner API stays network-only, reconnect restores local draft.');
+  } finally {
+    await offline.close();
+  }
 } finally {
   await browser.close();
 }

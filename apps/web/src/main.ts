@@ -88,3 +88,8 @@ async function ownerAccess() {
 }
 
 void ownerAccess();
+
+if (window.isSecureContext && 'serviceWorker' in navigator) {
+  // Sign-in and the local planner stay usable if this optional registration fails.
+  void navigator.serviceWorker.register('/symind-sw.js', { updateViaCache: 'none' }).catch(() => {});
+}

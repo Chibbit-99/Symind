@@ -18,7 +18,7 @@ const workerModules = [
   'scheduled-dispatch.ts', 'scheduler-gate.ts', 'school-day-goal.ts',
 ];
 const sharedModules = ['calendar.ts', 'contracts.ts', 'weekday-schedule.ts'];
-const publicFiles = ['index.html', 'style.css', '_headers'];
+const publicFiles = ['index.html', 'style.css', '_headers', 'symind-sw.js'];
 const webModules = [
   'calendar-import-store.ts', 'calendar.ts', 'canvas-activity.ts', 'canvas-today.ts',
   'canvas.ts', 'goals.ts', 'inbox.ts', 'main.ts', 'planner-store.ts', 'planner.ts',
