@@ -10,7 +10,8 @@ export function wireGoals() {
   const timeZone = form?.querySelector<HTMLInputElement>('#goal-zone');
   const status = document.getElementById('goal-status');
   const pause = document.querySelector<HTMLButtonElement>('#goal-pause');
-  if (!panel || !form || !fields || !localTime || !timeZone || !status || !pause) return (_show: boolean) => {};
+  const submit = form?.querySelector<HTMLButtonElement>('button[type=submit]');
+  if (!panel || !form || !fields || !localTime || !timeZone || !status || !pause || !submit) return (_show: boolean) => {};
   let version = 0;
   let pending = false;
   let last: State | null = null;
@@ -18,18 +19,23 @@ export function wireGoals() {
     fields.disabled = pending || !last?.sourceReady;
     pause.disabled = pending;
     pause.hidden = last?.goal?.status !== 'active';
+    submit.textContent = last?.goal?.status === 'paused' ? 'Resume weekday schedule' :
+      last?.goal?.status === 'active' ? 'Update weekday schedule' : 'Arm weekday schedule';
   };
   const draw = (state: State) => {
     last = state;
     localTime.value = state.goal?.localTime ?? '08:00';
     timeZone.value = state.goal?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
     const goal = state.goal;
-    status.textContent = !state.sourceReady ? 'Save an approved Canvas feed first.' :
-      goal?.status === 'paused' ? 'Schedule paused.' :
-      goal?.nextRunAt ? `Schedule saved. Next planned check: ${new Intl.DateTimeFormat(undefined,
-        { dateStyle: 'medium', timeStyle: 'short', timeZone: goal.timeZone }).format(new Date(goal.nextRunAt))} (${goal.timeZone}).` :
-      'No weekday schedule is saved.';
-    if (!state.dispatchEnabled) status.textContent += ' Automatic runs are not enabled yet.';
+    const disabled = 'Automatic Canvas checks are disabled for this deployment.';
+    if (!state.sourceReady) status.textContent = 'Save an approved Canvas feed first.';
+    else if (goal?.status === 'paused') status.textContent = 'Schedule paused. No new automatic checks will start for this goal.';
+    else if (!goal) status.textContent = 'No weekday schedule is saved.';
+    else if (!state.dispatchEnabled) status.textContent = 'Weekday schedule saved.';
+    else if (goal.nextRunAt === null) status.textContent = 'Weekday schedule saved. No next check is scheduled.';
+    else status.textContent = `Schedule armed. Next planned check: ${new Intl.DateTimeFormat(undefined,
+      { dateStyle: 'medium', timeStyle: 'short', timeZone: goal.timeZone }).format(new Date(goal.nextRunAt))} (${goal.timeZone}).`;
+    if (!state.dispatchEnabled) status.textContent += ' ' + disabled;
     reflect();
   };
   const request = async (change?: { action: 'pause' } | { action: 'save'; localTime: string; timeZone: string }) => {

@@ -532,32 +532,96 @@ try {
   await page.getByRole('button', { name: 'Save private feed' }).click();
   await page.getByText('Private feed saved. Manage automatic checks in Goals.').waitFor();
   assert.equal(await feedInput.inputValue(), '');
-  await page.getByText('Waiting for the first Canvas sync.').waitFor();
+  const canvasToday = page.getByRole('region', { name: 'Canvas deadlines', exact: true });
+  const goalsPanel = page.getByRole('region', { name: 'School-day deadline check', exact: true });
+  const disabledSchedule = 'Weekday schedule saved. Automatic Canvas checks are disabled for this deployment.';
+  const unscheduledFirstSync = 'No Canvas check is scheduled. Nothing has synced yet.';
+  await canvasToday.getByText(unscheduledFirstSync, { exact: true }).waitFor();
+  assert.equal(await canvasToday.locator('#today-canvas-freshness').textContent(), '');
   const metadata = await context.request.get(origin + canvasApi);
   assert.equal(metadata.headers()['cache-control'], 'no-store');
   assert.deepEqual(await metadata.json(), { available: true, saved: true, ready: true });
+  const goal = async () => (await context.request.get(origin + goalApi)).json();
+  // The real local database seeds a paused Canvas goal to exercise Activity.
+  // Check the no-goal Arm presentation separately without changing seeded state.
+  await page.route(origin + goalApi, route => route.fulfill({ json: {
+    sourceReady: true, dispatchEnabled: false, goal: null,
+  } }), { times: 1 });
   await page.reload();
   await page.getByText('Private feed saved. Manage automatic checks in Goals.').waitFor();
+  await goalsPanel.getByText('No weekday schedule is saved. Automatic Canvas checks are disabled for this deployment.',
+    { exact: true }).waitFor();
+  assert.equal(await goalsPanel.getByRole('button', { name: 'Arm weekday schedule', exact: true }).isEnabled(), true);
+  assert.equal(await goalsPanel.getByRole('button', { name: 'Pause schedule', exact: true }).count(), 0);
+  const seeded = await goal();
+  assert.equal(seeded.sourceReady, true);
+  assert.equal(seeded.dispatchEnabled, false);
+  assert.equal(seeded.goal.status, 'paused');
+  assert.equal(seeded.goal.nextRunAt, null);
+
+  // Use the existing feed-change event to restore the real goal presentation.
+  await page.evaluate(() => { document.dispatchEvent(new Event('symind-canvas-settings')); });
+  await goalsPanel.getByText('Schedule paused.', { exact: false }).waitFor();
   const create = { action: 'save', localTime: '07:45', timeZone: 'America/New_York' };
   assert.equal((await context.request.post(origin + goalApi, {
     headers: { Origin: 'https://other.example.test' }, data: create,
   })).status(), 403);
   await page.getByLabel('Check time').fill(create.localTime);
   await page.getByLabel('Time zone (for example, Australia/Sydney)').fill(create.timeZone);
-  await page.getByRole('button', { name: 'Save weekday schedule' }).click();
-  await page.getByText('Schedule saved. Next planned check:').waitFor();
-  const goal = async () => (await context.request.get(origin + goalApi)).json();
+  const scheduleWrites = [];
+  const recordScheduleWrite = request => {
+    if (request.url() === origin + goalApi && request.method() === 'POST') {
+      scheduleWrites.push(request.postDataJSON().action);
+    }
+  };
+  page.on('request', recordScheduleWrite);
+  await goalsPanel.getByRole('button', { name: 'Resume weekday schedule', exact: true }).click();
+  await goalsPanel.getByText(disabledSchedule, { exact: true }).waitFor();
+  assert.equal(await goalsPanel.getByText('Next planned check:', { exact: false }).count(), 0);
+  await canvasToday.getByText('No Canvas snapshot has synced yet.', { exact: true }).waitFor();
+  await canvasToday.getByText('See Goals for schedule and automatic-check status.', { exact: true }).waitFor();
   const active = await goal();
   assert.equal(active.dispatchEnabled, false);
   assert.equal(active.goal.status, 'active');
   assert.equal(active.goal.localTime, '07:45');
-  await page.getByRole('button', { name: 'Pause schedule' }).click();
-  await page.getByText('Schedule paused.').waitFor();
+  assert.equal(active.goal.revision, seeded.goal.revision + 1);
+  assert.equal(typeof active.goal.nextRunAt, 'number');
+  const pause = goalsPanel.getByRole('button', { name: 'Pause schedule' });
+  assert.equal(await pause.getAttribute('aria-describedby'), 'goal-pause-help');
+  const pauseHelp = (await goalsPanel.locator('#goal-pause-help').textContent()).replace(/\s+/g, ' ');
+  assert.match(pauseHelp, /keeps the feed and previous Inbox and Activity entries/);
+  assert.match(pauseHelp, /does not undo a completed check or cancel a fetch already in progress/);
+  await pause.click();
+  await goalsPanel.getByText('Schedule paused.', { exact: false }).waitFor();
+  await canvasToday.getByText(unscheduledFirstSync, { exact: true }).waitFor();
+  assert.equal(await canvasToday.locator('#today-canvas-freshness').textContent(), '');
   const paused = await goal();
+  assert.equal(paused.goal.status, 'paused');
   assert.equal(paused.goal.nextRunAt, null);
   assert.equal(paused.goal.revision, active.goal.revision + 1);
-  await page.getByRole('button', { name: 'Save weekday schedule' }).click();
-  await page.getByText('Schedule saved. Next planned check:').waitFor();
+
+  // A saved snapshot is independent from the schedule. Use one synthetic
+  // response to exercise its display; the goal's real local state is unchanged.
+  await page.route(origin + todayApi, route => route.fulfill({ json: {
+    state: 'paused', timeZone: 'UTC', nextCheckAt: null, lastSuccess: Date.parse('2027-03-12T12:00:00Z'),
+    deadlines: [{ title: 'Synthetic paused snapshot', due: { kind: 'date', value: '2027-03-13' }, sourceUrl: null }],
+  } }), { times: 1 });
+  await canvasToday.getByRole('button', { name: 'Refresh from Symind' }).click();
+  await canvasToday.getByText('No Canvas check is scheduled. Showing the last successful snapshot.', { exact: true }).waitFor();
+  assert.equal(await canvasToday.getByText('Synthetic paused snapshot', { exact: true }).count(), 1);
+  assert.match(await canvasToday.locator('#today-canvas-freshness').textContent(), /^Last synced /);
+
+  await goalsPanel.getByRole('button', { name: 'Resume weekday schedule', exact: true }).click();
+  await goalsPanel.getByText(disabledSchedule, { exact: true }).waitFor();
+  await canvasToday.getByText('No Canvas snapshot has synced yet.', { exact: true }).waitFor();
+  assert.equal(await canvasToday.getByText('Synthetic paused snapshot', { exact: true }).count(), 0);
+  assert.equal(await goalsPanel.getByRole('button', { name: 'Update weekday schedule', exact: true }).isEnabled(), true);
+  const resumed = await goal();
+  assert.equal(resumed.goal.status, 'active');
+  assert.equal(resumed.goal.revision, paused.goal.revision + 1);
+  page.off('request', recordScheduleWrite);
+  assert.deepEqual(scheduleWrites, ['save', 'pause', 'save']);
+  console.log('Browser Canvas schedule: unscheduled, disabled dispatch, pause, saved snapshot and resume are described accurately.');
 
   const disconnect = page.getByRole('button', { name: 'Disconnect Canvas' });
   const disconnectHelp = page.locator('#canvas-disconnect-help');
