@@ -9,12 +9,15 @@ on:
       - 'apps/desktop/src/archive-actions.mjs'
       - 'apps/desktop/src/archive-files.mjs'
       - 'apps/desktop/src/archive-pickers.mjs'
-      - 'apps/desktop/src/study-store.mjs'
+      - 'apps/desktop/src/archive-path.mjs'
       - 'test/archive-window-policy.test.ts'
       - 'apps/desktop/src/archive-storage*.mjs'
       - 'apps/desktop/src/local-notes*.mjs'
       - 'apps/desktop/src/study-store.mjs'
       - 'scripts/desktop-archive-electron-smoke.mjs'
+      - 'scripts/desktop-staged-acceptance.mjs'
+      - 'scripts/stage-desktop-acceptance.mjs'
+      - 'test/desktop-staging.test.ts'
       - '.github/workflows/desktop-preview.yml'
   workflow_dispatch:
 
@@ -46,6 +49,16 @@ jobs:
           export TMPDIR="$test_root"
           export SYMIND_SMOKE_CLEANUP_BY_LAUNCHER=1
           xvfb-run -a "$RUNNER_TEMP/symind-electron/electron" scripts/desktop-archive-electron-smoke.mjs
+      - name: Launch two versioned staged executables and recover a synthetic archive
+        run: |
+          test_root=$(mktemp -d "$RUNNER_TEMP/symind-stage.XXXXXX")
+          trap 'rm -rf -- "$test_root"' EXIT
+          export TMPDIR="$test_root"
+          v2="$test_root/symind-v2"
+          unzip -q "$RUNNER_TEMP/symind-electron.zip" -d "$v2"
+          sudo chown root:root "$v2/chrome-sandbox"
+          sudo chmod 4755 "$v2/chrome-sandbox"
+          xvfb-run -a node scripts/desktop-staged-acceptance.mjs "$RUNNER_TEMP/symind-electron" "$v2"
   windows:
     runs-on: windows-2025
     timeout-minutes: 12
@@ -75,4 +88,22 @@ jobs:
             if ($process.ExitCode -ne 0) { exit $process.ExitCode }
           } finally {
             Remove-Item -LiteralPath $testRoot -Recurse -Force
+          }
+
+      - name: Launch two versioned staged executables and recover a synthetic archive
+        shell: pwsh
+        run: |
+          $first = Join-Path $env:RUNNER_TEMP 'symind-electron'
+          $zip = Join-Path $env:RUNNER_TEMP 'symind-electron.zip'
+          $root = Join-Path $env:RUNNER_TEMP ('symind-stage-' + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $env:TEMP = $root
+          $env:TMP = $root
+          try {
+            $second = Join-Path $root 'symind-v2'
+            Expand-Archive -Path $zip -DestinationPath $second
+            node scripts/desktop-staged-acceptance.mjs $first $second
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -LiteralPath $root -Recurse -Force
           }
