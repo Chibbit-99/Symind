@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Symind Selection Preview",
+  "version": "0.1.0",
+  "description": "Preview only the text and links you select in the current tab. Nothing is saved or sent.",
+  "minimum_chrome_version": "95",
+  "permissions": ["activeTab", "scripting"],
+  "incognito": "not_allowed",
+  "action": {
+    "default_title": "Symind selection preview",
+    "default_popup": "popup.html"
+  },
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  }
+}
