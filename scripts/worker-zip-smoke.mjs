@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -31,6 +31,138 @@ async function waitForLocalWorker(child, getLog) {
     await wait(150);
   }
   throw new Error('The extracted local Worker did not report a loopback port.');
+}
+
+async function checkpointDigest(directory) {
+  const files = (await readdir(directory, { recursive: true })).sort();
+  assert(files.length > 0, 'Expected a local D1 persistence directory.');
+  const hash = createHash('sha256');
+  let total = 0;
+  for (const name of files) {
+    const path = join(directory, name);
+    const info = await lstat(path);
+    assert((info.isFile() || info.isDirectory()) && await realpath(path) === path,
+      'The local checkpoint must contain only canonical directories and regular files.');
+    hash.update(JSON.stringify([name, info.isDirectory(), info.isFile() ? info.size : 0]));
+    if (info.isFile()) {
+      total += info.size;
+      assert(total <= 16 * 1024 * 1024, 'Unexpectedly large synthetic local D1 state.');
+      hash.update(await readFile(path));
+    }
+  }
+  return hash.digest('hex');
+}
+
+async function rehearseLocalD1Upgrade(root, unpack, archiveFiles, options) {
+  const packageConfig = join(unpack, 'wrangler.json');
+  const prefix = 'migrations-before-0009';
+  const prefixDirectory = join(unpack, prefix);
+  const prefixConfig = join(unpack, 'wrangler.pre-upgrade.json');
+  const candidate = join(root, 'upgrade-candidate-d1');
+  const checkpoint = join(root, 'pre-upgrade-checkpoint');
+  const restored = join(root, 'restored-checkpoint-d1');
+  await mkdir(prefixDirectory, { mode: 0o700 });
+  await mkdir(candidate, { mode: 0o700 });
+  const migrationFiles = archiveFiles.filter(name => name.startsWith('migrations/')).sort();
+  assert.equal(migrationFiles.indexOf('migrations/0009_canvas_seen_deadlines.sql'), 8);
+  const baselineFiles = migrationFiles.slice(0, 8);
+  for (const name of baselineFiles) {
+    const file = name.slice('migrations/'.length);
+    await copyFile(join(unpack, name), join(prefixDirectory, file));
+  }
+  await writeFile(prefixConfig, JSON.stringify({
+    ...localWorkerConfig,
+    d1_databases: localWorkerConfig.d1_databases.map(binding => ({
+      ...binding, migrations_dir: prefix,
+    })),
+  }), { flag: 'wx', mode: 0o600 });
+
+  // All Wrangler calls are synchronous, pinned, local, and use explicit
+  // throwaway configuration and persistence paths. No worker is serving
+  // these databases while we make or restore a checkpoint.
+  const d1 = (operation, config, state, args = []) => execFileSync(process.execPath, [
+    wrangler, 'd1', ...operation, 'DB', '--local', '--config', config, '--persist-to', state, ...args,
+  ], options);
+  const apply = (config, state) => d1(['migrations', 'apply'], config, state);
+  const query = (state, sql) => {
+    const batches = JSON.parse(d1(['execute'], packageConfig, state, ['--json', '--command', sql]));
+    assert(Array.isArray(batches) && batches.length === 1 && Array.isArray(batches[0]?.results));
+    return batches[0].results;
+  };
+  const migrateLedger = state => query(state, 'SELECT id, name, applied_at FROM d1_migrations ORDER BY id');
+  const seenColumn = state => query(state,
+    "SELECT name FROM pragma_table_info('canvas_working_cache') WHERE name = 'seen_deadlines_json'");
+  const existingRows = state => query(state, `
+    SELECT c.id AS connection_id, c.enabled, c.encrypted_config, c.config_revision,
+      g.id AS goal_id, g.status AS goal_status, g.revision AS goal_revision, g.next_run_at,
+      r.id AS run_id, r.status AS run_status, r.summary,
+      i.id AS inbox_id, i.change_id, i.title AS inbox_title, i.read_at,
+      cache.attempted_at, cache.succeeded_at, cache.records_json
+    FROM connections c
+    JOIN goals g ON g.source_id = c.id
+    JOIN run_history r ON r.goal_id = g.id
+    JOIN inbox_items i ON i.run_id = r.id
+    JOIN canvas_working_cache cache ON cache.connection_id = c.id
+  `);
+  const expectedRows = [{
+    connection_id: 'synthetic-upgrade-source', enabled: 0, encrypted_config: null, config_revision: 1,
+    goal_id: 'synthetic-upgrade-goal', goal_status: 'paused', goal_revision: 1, next_run_at: null,
+    run_id: 'synthetic-upgrade-run', run_status: 'completed', summary: 'moved',
+    inbox_id: 'synthetic-upgrade-inbox', change_id: 'synthetic-change', inbox_title: 'Synthetic read receipt', read_at: 10_004,
+    attempted_at: 10_000, succeeded_at: 10_000, records_json: '[{"title":"Synthetic local snapshot"}]',
+  }];
+  const seed = join(root, 'synthetic-upgrade.sql');
+  await writeFile(seed, `
+    INSERT INTO connections (id, kind, label, enabled)
+      VALUES ('synthetic-upgrade-source', 'ical', 'Synthetic disabled source', 0);
+    INSERT INTO goals (id, source_id, title, schedule_json, time_zone, status)
+      VALUES ('synthetic-upgrade-goal', 'synthetic-upgrade-source', 'Synthetic paused goal', '{}', 'UTC', 'paused');
+    INSERT INTO run_history (id, goal_id, goal_revision, scheduled_at, status, created_at, summary)
+      VALUES ('synthetic-upgrade-run', 'synthetic-upgrade-goal', 1, 10000, 'completed', 10000, 'moved');
+    INSERT INTO inbox_items (id, run_id, change_id, title, created_at, read_at)
+      VALUES ('synthetic-upgrade-inbox', 'synthetic-upgrade-run', 'synthetic-change', 'Synthetic read receipt', 10003, 10004);
+    INSERT INTO canvas_working_cache (connection_id, config_revision, attempted_at, succeeded_at, records_json)
+      VALUES ('synthetic-upgrade-source', 1, 10000, 10000, '[{"title":"Synthetic local snapshot"}]');
+  `, { flag: 'wx', mode: 0o600 });
+
+  apply(prefixConfig, candidate);
+  d1(['execute'], prefixConfig, candidate, ['--file', seed]);
+  const oldLedger = migrateLedger(candidate);
+  assert.deepEqual(oldLedger.map(row => `migrations/${row.name}`), baselineFiles);
+  assert.deepEqual(seenColumn(candidate), []);
+  assert.deepEqual(existingRows(candidate), expectedRows);
+
+  const beforeDigest = await checkpointDigest(candidate);
+  await assert.rejects(lstat(checkpoint), { code: 'ENOENT' });
+  await cp(candidate, checkpoint, { recursive: true, force: false, errorOnExist: true });
+  assert.equal(await checkpointDigest(checkpoint), beforeDigest);
+
+  apply(packageConfig, candidate);
+  const upgradedLedger = migrateLedger(candidate);
+  assert.deepEqual(upgradedLedger.map(row => `migrations/${row.name}`), migrationFiles);
+  assert.deepEqual(upgradedLedger.slice(0, oldLedger.length), oldLedger);
+  assert.deepEqual(seenColumn(candidate), [{ name: 'seen_deadlines_json' }]);
+  assert.deepEqual(query(candidate, 'SELECT seen_deadlines_json FROM canvas_working_cache'),
+    [{ seen_deadlines_json: null }]);
+  assert.deepEqual(existingRows(candidate), expectedRows);
+
+  apply(packageConfig, candidate);
+  assert.deepEqual(migrateLedger(candidate), upgradedLedger);
+  assert.deepEqual(existingRows(candidate), expectedRows);
+  assert.deepEqual(query(candidate, 'SELECT seen_deadlines_json FROM canvas_working_cache'),
+    [{ seen_deadlines_json: null }]);
+
+  assert.equal(await checkpointDigest(checkpoint), beforeDigest);
+  await assert.rejects(lstat(restored), { code: 'ENOENT' });
+  await cp(checkpoint, restored, { recursive: true, force: false, errorOnExist: true });
+  assert.equal(await checkpointDigest(restored), beforeDigest);
+  assert.deepEqual(migrateLedger(restored), oldLedger);
+  assert.deepEqual(seenColumn(restored), []);
+  assert.deepEqual(existingRows(restored), expectedRows);
+  assert.equal(await checkpointDigest(checkpoint), beforeDigest);
+  assert.deepEqual(migrateLedger(candidate), upgradedLedger);
+  assert.deepEqual(existingRows(candidate), expectedRows);
+  console.log('Local Worker ZIP D1 rehearsal passed: 0008 checkpoint, additive migration, preserved rows, replay, and independent recovery.');
 }
 
 async function runSmoke(root) {
@@ -132,6 +264,7 @@ async function runSmoke(root) {
   }
   if (failure) throw failure;
   console.log(`Extracted Worker ZIP passed: ${receipt.files.length} files, ${receipt.size} bytes; exact live assets, Worker routes, local D1 migrations and owner-session round trip.`);
+  await rehearseLocalD1Upgrade(root, unpack, receipt.files, options);
 }
 
 const root = await realpath(await mkdtemp(join(tmpdir(), 'symind-worker-zip-smoke-')));
