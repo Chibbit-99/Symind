@@ -27,10 +27,10 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [x] Edit manual deadlines in place without changing their IDs, completion, or snooze state. Verify cancel, keyboard focus, local persistence and sign-out in Chrome.
 - [x] Save and clear one preferred study-hours window locally in the browser. Keep preferences separate from drafts and never sync them by default.
 - [ ] Add full Subjects, Goals, and Activity views. Take any manual data cloud transfer through explicit owner opt-in.
-- [x] Preview a one-time `.ics` file locally in the browser without uploading or saving it. Verify bounded parsing, skipped entries, all-day dates, and source links with synthetic calendar tests.
+- [x] Preview a one-time `.ics` file locally in the browser without uploading or saving it. Verify bounded parsing, skipped entries, all-day dates, and source links with synthetic calendar tests. Clear an open or pending preview without changing the saved copy ([#87](https://github.com/Chibbit-99/Symind/pull/87)).
 - [x] Add owner-only save and disconnect for one encrypted Canvas feed, restricted to an explicitly configured hosted Canvas origin. No outbound requests yet.
 - [x] Implement a bounded internal Canvas reader and test synthetic snapshots for a changed deadline at unchanged UID and SEQUENCE. Keep it disconnected from runtime routes until the scheduled pipeline is ready.
-- [x] Add one browser-local `.ics` import with an import timestamp, explicit save or replacement, and removal. Verify reload and sign-out without uploading the file.
+- [x] Add one browser-local `.ics` import with an import timestamp, explicit save or replacement, and removal. Verify reload and sign-out without uploading the file. Confirm removal only for the copy reviewed in that tab ([#89](https://github.com/Chibbit-99/Symind/pull/89)); explicitly prefill a blank manual draft from a saved date-only deadline without saving it automatically ([#93](https://github.com/Chibbit-99/Symind/pull/93)).
 - [ ] Read permitted iCalendar feeds beyond the single Canvas pilot. Verify local synthetic sync before using a real scheduled feed.
 - [x] Keep a bounded internal Canvas snapshot in local D1 tests. Preserve the last successful data on refresh failure, but clear it on feed replacement or disconnect.
 - [x] Confirm Canvas disconnect explicitly and explain retained Inbox/Activity. Verify Cancel sends no request and confirmed disconnect clears the working snapshot without deleting prior notices.
@@ -52,6 +52,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [x] Notify once when a known Canvas due date passes between successful checks, with the source link and no inference about submission. Prefer a move over a passed-date notice for one assignment.
 - [x] Flag newly observed near-term Canvas deadlines without treating known assignments entering the window as new. Keep only a bounded set of recent assignment IDs.
 - [x] Flag overlapping manual study blocks on the same date in the browser-local planner. Adjacent times, deadlines, and imported calendar items are not treated as overlapping manual blocks.
+- [x] Edit manual study blocks in place while preserving IDs and unsaved Add inputs. Reject invalid or stale edits; update overlap warnings and estimates only after a successful save ([#94](https://github.com/Chibbit-99/Symind/pull/94)).
 - [x] Bound Workflow retries and stale dispatch attempts. Verify one catch-up refresh rather than a weekday backlog, duplicate suppression, pause during a fetch, all-day deadlines and daylight-saving transitions.
 - [ ] **Verify the first milestone.** With the computer off, change a test deadline in the feed. Confirm the next cloud sync updates Today and publishes one item with the source link.
 
@@ -86,18 +87,21 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [ ] In the packaged desktop editor and search, verify native Japanese IME commit does not submit or move focus; test a deliberate search after composition.
 - [x] Verify literal Japanese local note search for two-character kana and three-character kanji inside sentences; benchmark the scan separately from the word index.
 - [x] Add an in-tab focus timer; verify pause, resume, completion, no timer network requests, and reset on sign-out. It does not persist sessions or send notifications.
-- [x] Let the owner run a temporary manual Quick Review session with reveal and self-scoring. No saved flashcard library, persistence, or AI.
-- [x] Show a read-only seven-day manual agenda using local deadlines and study blocks. Verify local date rollover and clearing on sign-out.
+- [x] Let the owner run a temporary manual Quick Review session with reveal and self-scoring. No saved flashcard library, persistence, or AI. Offer one opt-in retry of missed cards in memory; clear retained cards on reset, page exit, or sign-out ([#95](https://github.com/Chibbit-99/Symind/pull/95)).
+- [x] Show a read-only seven-day manual agenda using local deadlines and study blocks. Verify local date rollover and clearing on sign-out. Show unallocated preferred wall-clock minutes from local blocks, not connected-calendar availability ([#92](https://github.com/Chibbit-99/Symind/pull/92)).
+- [x] Show last-loaded browser-local counts against the existing manual-deadline and study-block caps. No cloud usage measurement ([#91](https://github.com/Chibbit-99/Symind/pull/91)).
 - [x] Suggest a local study slot from preferred hours and manual blocks, including daylight-saving transitions. Do not create a block or send data.
 - [x] Suggest one next study action from already-loaded manual deadlines and study blocks. Verify overlap handling, no network requests, and clearing on sign-out.
 - [x] Summarize already-loaded manual deadlines by subject. Verify existing filtering, rollover, unavailable storage and sign-out clearing; connected Subjects remain open.
 - [ ] Implement hint-first tutoring and short practice sets. Save generated material and build review from saved flashcards.
 - [x] Add public web app installation metadata and icons. Verify the extracted Worker ZIP and Chrome-reported eligibility; this is not a native installation test.
-- [x] Provide a public, no-cache offline home fallback after the first successful visit. Verify the owner API stays network-only and local drafts return on reconnect.
+- [x] Provide a public, no-cache offline home fallback after the first successful visit. Verify the owner API stays network-only and local drafts return on reconnect. Verify edits in an already-open signed-in tab while offline remain local and reappear after reconnect; offline reload stays public ([#88](https://github.com/Chibbit-99/Symind/pull/88)).
 - [ ] Verify native installation and standalone launch on supported browsers and platforms.
 - [x] Build the isolated local IndexedDB capture draft adapter. Real Chrome verified replay, reload, workspace/origin/profile separation, and deletion; the adapter remains dormant in the app.
 - [ ] Connect local capture to a verified owner workspace, then add separately approved, idempotent transfer and a pending-sync state. Do not mirror the private archive. See the [local storage privacy contract](docs/engineering/local-capture-drafts.md).
 - [ ] **Verify AI fallback.** Revoke a test key or exhaust a test budget. Check that source sync, reminders, offline drafts, and saved study material remain usable.
+
+Engineering note: the [offline release-bundle verifier](docs/engineering/release-bundle-verification.md) matched supplied SHA-256 receipts against five synthetic files ([#90](https://github.com/Chibbit-99/Symind/pull/90)). This verifies digest matching only, not artifact acceptance, provenance, or publication.
 
 ## 3. Connect school accounts and approve external actions
 
