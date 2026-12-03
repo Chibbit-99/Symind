@@ -162,4 +162,18 @@ not do transliteration or kana conversion. For a synthetic timing sample, run
 The desktop host can reuse the archive file operations without a shell
 command. Its action interface accepts an operation name, obtains paths from
 trusted file pickers, and returns only status and recovered note counts to
-the interface. No GUI, native picker, or packaging is enabled yet.
+the interface. The archive renderer is not yet connected to a native host.
+
+The offline archive panel at `apps/desktop/renderer/archive.html` starts with
+its buttons disabled. A trusted desktop host can enable backup, export and
+two recovery actions by exposing only `symindArchive.run(command)` to this
+bundled page. This renderer sends no file paths or network requests. It is
+not included in the hosted web app. A native window, platform file dialogs
+and the restricted host bridge still need to be wired and verified.
+
+Use `node --test test/archive-renderer.test.ts` for renderer state tests.
+`node scripts/desktop-archive-browser-smoke.mjs` uses Chrome, intercepts
+only the bundled panel assets in memory, and drives synthetic file selections
+against temporary SQLite archives. To use an installed Chromium executable,
+set `SYMIND_TEST_CHROMIUM` to its path. The test-only bridge is never part of
+the bundled renderer and does not start a server.
