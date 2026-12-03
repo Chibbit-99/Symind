@@ -35,6 +35,7 @@ try {
   await page.goto(origin);
   await page.getByText('Sign in with your deployment’s access token.').waitFor();
   assert.equal(await page.locator('#planner').isVisible(), false);
+  assert.equal(await page.locator('#next-study-action').isVisible(), false);
   assert.equal(await page.locator('#canvas-connection').isVisible(), false);
   assert.equal((await context.request.get(origin + inboxApi)).status(), 401);
   assert.equal((await context.request.get(origin + todayApi)).status(), 401);
@@ -210,6 +211,13 @@ try {
   await submit.click();
   await page.getByText('Due today or overdue').waitFor();
   assert.equal(await agenda.getByText(title, { exact: false }).count(), 0);
+  const nextStudy = page.getByRole('region', { name: 'Next study action' });
+  const nextStatus = nextStudy.getByRole('status');
+  const nextChecked = nextStudy.locator('time');
+  const refreshNextStudy = nextStudy.getByRole('button', { name: 'Refresh suggestion' });
+  const overdueSuggestion = `${title} · This is your oldest overdue manual deadline: 2024-08-11.`;
+  await nextStudy.getByText(overdueSuggestion, { exact: true }).waitFor();
+  assert.equal(await nextStudy.getByRole('link', { name: 'Go to manual deadlines' }).getAttribute('href'), '#draft-groups');
 
   await page.reload();
   await page.getByText(title, { exact: false }).first().waitFor();
@@ -219,6 +227,9 @@ try {
   await page.getByRole('button', { name: `Snooze until tomorrow: ${title}` }).click();
   await page.getByRole('heading', { name: 'Snoozed' }).waitFor();
   await page.getByText('Snoozed until 2027-03-12').waitFor();
+  await nextStudy.getByText(`${firstBlock} · This is your next timed plan: 2027-03-12, 16:00–17:00.`,
+    { exact: true }).waitFor();
+  assert.equal(await nextStatus.locator('plain').count(), 0);
   await page.clock.setFixedTime(new Date('2027-03-12T00:01:00Z'));
   // Exercise the handler used when the already-open document becomes visible.
   await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
@@ -226,8 +237,26 @@ try {
   assert.equal(await page.getByRole('heading', { name: 'Snoozed' }).count(), 0);
   assert.equal(await agendaDates.first().getAttribute('datetime'), '2027-03-12');
   assert.equal(await agendaDates.last().getAttribute('datetime'), '2027-03-18');
+  await nextStudy.getByText(overdueSuggestion, { exact: true }).waitFor();
   await page.getByRole('button', { name: `Mark done: ${title}` }).click();
   await page.getByRole('heading', { name: 'Completed' }).waitFor();
+
+  // Refresh a loaded snapshot, then update the same-day check on tab return without fetching.
+  assert.equal(await nextChecked.getAttribute('datetime'), '2027-03-12T00:01');
+  page.on('request', trackBlocks);
+  await page.clock.setFixedTime(new Date('2027-03-12T16:25:00Z'));
+  await refreshNextStudy.click();
+  await nextStudy.getByText('Review your study blocks. More than one saved block is in progress now.',
+    { exact: true }).waitFor();
+  assert.equal(await nextChecked.getAttribute('datetime'), '2027-03-12T16:25');
+  assert.equal(await nextStudy.getByRole('link', { name: 'Go to study blocks' }).getAttribute('href'), '#study-blocks');
+  await page.clock.setFixedTime(new Date('2027-03-12T17:00:00Z'));
+  await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
+  await nextStudy.getByText(`${adjacentBlock} · Your saved study block is in progress: 2027-03-12, 17:00–18:00.`,
+    { exact: true }).waitFor();
+  assert.equal(await nextChecked.getAttribute('datetime'), '2027-03-12T17:00');
+  page.off('request', trackBlocks);
+  assert.deepEqual(blockRequests, [], 'Rechecking the local suggestion must not make network requests.');
 
   await page.getByRole('button', { name: 'Sign out' }).click();
   await page.getByText('Signed out.').waitFor();
@@ -235,6 +264,13 @@ try {
   assert.equal(await page.locator('#draft-groups').textContent(), '');
   assert.equal(await agenda.isVisible(), false);
   assert.equal(await page.locator('#weekly-agenda-days').textContent(), '');
+  assert.equal(await nextStudy.isVisible(), false);
+  assert.equal(await page.locator('#next-study-status').textContent(), '');
+  assert.equal(await nextChecked.textContent(), '');
+  assert.equal(await nextChecked.getAttribute('datetime'), null);
+  assert.equal(await page.locator('#next-study-details').getAttribute('href'), null);
+  assert.equal(await page.locator('#next-study-refresh').isDisabled(), true);
+  console.log('Browser next study action: transparent priorities, no requests, and sign-out clearing passed.');
   assert.equal(await hours.isVisible(), false);
   assert.equal(await page.locator('#study-hours-form [name=start]').inputValue(), '');
   assert.equal(await page.locator('#study-hours-form [name=end]').inputValue(), '');

@@ -1,5 +1,6 @@
 import { localDay, openDraftStore, orderedStudyBlocks, overlappingStudyBlocks, tasksForView } from './planner-store.ts';
 import type { DraftChange, DraftTask, StudyBlock, StudyBlockChange, StudyHours } from './planner-store.ts';
+import { nextStudyAction } from './next-study-action.ts';
 import { manualAgendaForWeek, wireWeeklyAgenda } from './weekly-agenda.ts';
 
 type PlannerStore = Awaited<ReturnType<typeof openDraftStore>>;
@@ -194,6 +195,63 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   };
 }
 
+function wireNextStudyAction(panel: HTMLElement) {
+  const section = panel.querySelector<HTMLElement>('#next-study-action');
+  const refresh = section?.querySelector<HTMLButtonElement>('#next-study-refresh');
+  const status = section?.querySelector<HTMLElement>('#next-study-status');
+  const checked = section?.querySelector<HTMLTimeElement>('#next-study-checked');
+  const details = section?.querySelector<HTMLAnchorElement>('#next-study-details');
+  if (!refresh || !status || !checked || !details) return null;
+  const localClock = new Intl.DateTimeFormat(undefined, {
+    year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+  });
+  const clear = (message = '') => {
+    refresh.disabled = true;
+    status.textContent = message;
+    checked.removeAttribute('datetime');
+    checked.textContent = '';
+    details.removeAttribute('href');
+    details.textContent = '';
+    details.hidden = true;
+  };
+
+  return {
+    refresh,
+    clear,
+    draw(action: ReturnType<typeof nextStudyAction>, now: Date) {
+      const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      refresh.disabled = false;
+      checked.dateTime = `${localDay(now)}T${time}`;
+      checked.textContent = `Checked ${localClock.format(now)} (local time)`;
+      if (action.kind === 'empty') {
+        status.textContent = 'No current block, due manual deadline or upcoming manual plan in the next seven days.';
+        details.removeAttribute('href');
+        details.textContent = '';
+        details.hidden = true;
+        return;
+      }
+      if (action.kind === 'overlap') {
+        status.textContent = 'Review your study blocks. More than one saved block is in progress now.';
+      } else if (action.kind === 'block') {
+        const { block, timing } = action;
+        const reason = timing === 'active' ? 'Your saved study block is in progress' : 'This is your next timed plan';
+        status.textContent = `${block.title} · ${reason}: ${block.day}, ${block.start}–${block.end}.`;
+      } else {
+        const { task, timing } = action;
+        const reasons = {
+          overdue: 'This is your oldest overdue manual deadline',
+          today: 'Your manual deadline is due today',
+          upcoming: 'This is your next manual deadline',
+        };
+        status.textContent = `${task.title} · ${reasons[timing]}: ${task.dueDate}.`;
+      }
+      details.href = action.kind === 'deadline' ? '#draft-groups' : '#study-blocks';
+      details.textContent = action.kind === 'deadline' ? 'Go to manual deadlines' : 'Go to study blocks';
+      details.hidden = false;
+    },
+  };
+}
+
 export function wirePlanner() {
   const panel = document.getElementById('planner');
   const form = document.querySelector<HTMLFormElement>('#draft-form');
@@ -206,18 +264,29 @@ export function wirePlanner() {
 
   const studyHours = wireStudyHours(panel);
   const agenda = wireWeeklyAgenda(panel);
+  const nextAction = wireNextStudyAction(panel);
   let tasks: DraftTask[] = [];
   let agendaTasksReady = false;
   let agendaBlocks: StudyBlock[] | null = null;
+  const drawNextAction = (now = new Date()) => {
+    if (!panel.hidden && nextAction && agendaTasksReady && agendaBlocks !== null) {
+      nextAction.draw(nextStudyAction(tasks, agendaBlocks, now), now);
+    }
+  };
+  nextAction?.refresh.addEventListener('click', () => drawNextAction());
   const drawAgenda = (now = new Date()) => {
-    if (!panel.hidden && agenda && agendaTasksReady && agendaBlocks !== null) {
-      agenda.draw(manualAgendaForWeek(tasks, agendaBlocks, now));
+    if (!panel.hidden && agendaTasksReady && agendaBlocks !== null) {
+      agenda?.draw(manualAgendaForWeek(tasks, agendaBlocks, now));
+      drawNextAction(now);
     }
   };
   const studyBlocks = wireStudyBlocks(panel, blocks => {
     agendaBlocks = blocks;
     drawAgenda();
-  }, () => agenda?.unavailable());
+  }, () => {
+    agenda?.unavailable();
+    nextAction?.clear('Your local plan could not be read.');
+  });
   let session = 0;
   let busy = false;
   let drawnDay = '';
@@ -310,8 +379,10 @@ export function wirePlanner() {
   };
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && !panel.hidden && store && !busy &&
-      drawnDay !== localDay(new Date())) draw();
+    if (document.visibilityState !== 'visible' || panel.hidden || !store || busy) return;
+    const now = new Date();
+    if (drawnDay !== localDay(now)) draw();
+    else drawNextAction(now);
   });
   filter.addEventListener('change', draw);
   form.addEventListener('submit', event => {
@@ -330,6 +401,7 @@ export function wirePlanner() {
     agendaTasksReady = false;
     agendaBlocks = null;
     agenda?.clear();
+    nextAction?.clear(visible ? 'Reading your local plan…' : '');
     fieldset.disabled = true;
     filter.disabled = true;
     busy = false;
@@ -364,6 +436,7 @@ export function wirePlanner() {
         if (attempt === session) {
           status.textContent = 'Browser storage is unavailable. Drafts cannot be saved.';
           agenda?.unavailable();
+          nextAction?.clear('Your local plan could not be read.');
         }
       }
     })();
