@@ -17,18 +17,23 @@ export function wireCanvasToday() {
   const draw = (snapshot: CanvasToday) => {
     const format = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: snapshot.timeZone });
     const last = snapshot.lastSuccess === null ? '' : `Last synced ${format.format(snapshot.lastSuccess)}.`;
-    const next = snapshot.nextCheckAt === null ? '' : `Next planned check ${format.format(snapshot.nextCheckAt)}.`;
-    metadata.textContent = [last, snapshot.state === 'overdue' ? '' : next].filter(Boolean).join(' ');
+    // This snapshot does not report deployment dispatch availability. Goals
+    // knows whether the saved schedule can actually run automatically.
+    const schedule = snapshot.nextCheckAt === null ? '' : 'See Goals for schedule and automatic-check status.';
+    metadata.textContent = [last, schedule].filter(Boolean).join(' ');
+    const unscheduled = snapshot.lastSuccess === null ?
+      'No Canvas check is scheduled. Nothing has synced yet.' :
+      'No Canvas check is scheduled. Showing the last successful snapshot.';
     const states: Record<CanvasToday['state'], string> = {
       disconnected: 'No Canvas feed connected. Add one in Connections.',
-      waiting: 'Waiting for the first Canvas sync.',
+      waiting: snapshot.nextCheckAt === null ? unscheduled : 'No Canvas snapshot has synced yet.',
       current: snapshot.deadlines.length ? 'Deadlines from the last successful Canvas sync.' : 'No nearby Canvas deadlines in the latest sync.',
       failed: snapshot.lastSuccess === null ? 'The first Canvas check failed.' : 'The latest Canvas check failed. Showing the last successful snapshot.',
       capacity: snapshot.lastSuccess === null ? 'This Canvas feed exceeds the current sync limits. No snapshot was saved.' :
         'This Canvas feed exceeds the current sync limits. Showing the last successful snapshot.',
-      overdue: snapshot.lastSuccess === null ? 'The first planned Canvas check is overdue.' :
-        'A planned Canvas check is overdue. Showing the last successful snapshot.',
-      paused: 'No Canvas check is scheduled. Showing the last successful snapshot.',
+      overdue: snapshot.lastSuccess === null ? 'The saved Canvas schedule time has passed. Nothing has synced yet.' :
+        'The saved Canvas schedule time has passed. Showing the last successful snapshot.',
+      paused: unscheduled,
     };
     status.textContent = states[snapshot.state];
     list.replaceChildren(...snapshot.deadlines.map(entry => {

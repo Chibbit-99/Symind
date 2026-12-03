@@ -220,10 +220,12 @@
             <input id="goal-time" type="time" value="08:00" required>
             <label for="goal-zone">Time zone (for example, Australia/Sydney)</label>
             <input id="goal-zone" type="text" maxlength="64" required>
-            <button type="submit">Save weekday schedule</button>
+            <button type="submit">Arm weekday schedule</button>
           </fieldset>
         </form>
-        <button id="goal-pause" type="button" hidden>Pause schedule</button>
+        <p id="goal-pause-help">Pausing stops future scheduled checks for this goal. It keeps the feed and previous
+          Inbox and Activity entries. It does not undo a completed check or cancel a fetch already in progress.</p>
+        <button id="goal-pause" type="button" aria-describedby="goal-pause-help" hidden>Pause schedule</button>
       </section>
       <section id="calendar-preview" class="owner" aria-labelledby="calendar-heading" hidden>
         <h2 id="calendar-heading">Calendar files</h2>
