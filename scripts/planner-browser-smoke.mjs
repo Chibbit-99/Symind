@@ -11,6 +11,11 @@ const lockedTabMessage = 'This tab is locked. Sign-out could not be confirmed. '
   'Reloading or using another tab may still show signed-in data. Retry sign-out or sign in again here.';
 const pendingSignOutMessage = 'This tab is locked. Signing out…';
 
+async function assertFocused(locator) {
+  assert.equal(await locator.evaluate(element => document.activeElement === element), true,
+    `Expected keyboard focus on ${locator}`);
+}
+
 async function assertOwnerPresentationCleared(page) {
   for (const panel of ['desk-nav', 'planner', 'subjects', 'focus-timer', 'quick-review', 'canvas-connection',
     'canvas-today', 'school-goal', 'calendar-preview', 'inbox', 'activity']) {
@@ -85,8 +90,13 @@ try {
   assert.equal((await context.request.post(origin + canvasApi, {
     headers: { Origin: origin }, data: { action: 'remove' },
   })).status(), 401);
-  await page.getByLabel('Owner access token').fill(token);
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  const ownerToken = page.getByLabel('Owner access token');
+  const ownerHeading = page.getByRole('heading', { name: 'Owner access', exact: true });
+  const todayNav = page.getByRole('navigation', { name: 'Study desk' }).getByRole('link', { name: 'Today', exact: true });
+  await ownerToken.fill(token);
+  await ownerToken.press('Enter');
+  await page.getByText('Signed in as the owner.', { exact: true }).waitFor();
+  await assertFocused(todayNav);
 
   await page.getByRole('link', { name: 'Activity', exact: true }).click();
   await activity.getByText('No deadline changes', { exact: true }).waitFor();
@@ -109,6 +119,10 @@ try {
   await inbox.getByRole('button', { name: 'Mark read', exact: true }).click();
   await inbox.getByText('Update marked read.').waitFor();
   await page.reload();
+  await page.getByText('Signed in as the owner.', { exact: true }).waitFor();
+  // Chrome may restore its own focus to the existing URL fragment on reload.
+  assert.equal(await page.evaluate(() => document.activeElement?.matches('#owner-heading, #desk-nav a[href="#planner"]')),
+    false, 'Passive session restoration must not run the explicit focus handoff.');
   await inbox.getByRole('button', { name: 'Mark unread' }).click();
   await inbox.getByText('Update marked unread.').waitFor();
   await page.setViewportSize({ width: 360, height: 780 });
@@ -535,9 +549,10 @@ try {
     await page.evaluate(() => { document.dispatchEvent(new Event('symind-canvas-settings')); });
     await oldGoalRequest;
     const departure = page.waitForRequest(origin + '/api/owner/logout');
-    await page.getByRole('button', { name: 'Sign out' }).click();
+    await page.getByRole('button', { name: 'Sign out' }).press('Enter');
     await departure;
     await page.getByText(pendingSignOutMessage, { exact: true }).waitFor();
+    await assertFocused(ownerHeading);
     assert.equal(await page.getByRole('button', { name: 'Sign out' }).isDisabled(), true);
     assert.equal(await page.locator('#owner-login').isVisible(), false);
     await assertOwnerPresentationCleared(page);
@@ -555,6 +570,9 @@ try {
     await page.unrouteAll({ behavior: 'wait' });
   }
   await page.getByText('Signed out.').waitFor();
+  await assertFocused(ownerHeading);
+  await page.keyboard.press('Tab');
+  await assertFocused(ownerToken);
   await assertOwnerPresentationCleared(page);
   assert.equal(await page.locator('#planner').isVisible(), false);
   assert.equal(await page.locator('#draft-groups').textContent(), '');
@@ -970,8 +988,9 @@ try {
     }, { times: 1 });
     const logoutRequest = timerPage.waitForRequest(`${origin}/api/owner/logout`);
     try {
-      await timerPage.getByRole('button', { name: 'Sign out' }).click();
+      await timerPage.getByRole('button', { name: 'Sign out' }).press('Enter');
       await logoutRequest;
+      await assertFocused(timerPage.getByRole('heading', { name: 'Owner access', exact: true }));
       assert.equal(await timerPage.locator('#focus-timer').isVisible(), false);
       assert.equal(await timerPage.locator('#focus-status').textContent(), '');
     } finally {
@@ -979,7 +998,9 @@ try {
     }
     await timerPage.getByText(lockedTabMessage, { exact: true }).waitFor();
     await assertOwnerPresentationCleared(timerPage);
-    assert.equal(await timerPage.getByRole('button', { name: 'Retry sign-out' }).isEnabled(), true);
+    const timerRetry = timerPage.getByRole('button', { name: 'Retry sign-out' });
+    assert.equal(await timerRetry.isEnabled(), true);
+    await assertFocused(timerRetry);
     await timerPage.getByLabel('Owner access token').fill(token);
     await timerPage.getByRole('button', { name: 'Sign in', exact: true }).click();
     await focus.waitFor();
@@ -1362,11 +1383,24 @@ try {
     const observeLocked = request => {
       if (new URL(request.url()).pathname.startsWith('/api/owner/')) lockedCalls.push(request.method());
     };
+    // A synthetic public control gives the keyboard a destination outside owner
+    // access while the response is held; the result must not steal focus back.
+    await reviewPage.locator('section[aria-labelledby="owner-heading"]').evaluate(owner => {
+      const control = document.createElement('button');
+      control.id = 'synthetic-public-focus';
+      control.type = 'button';
+      control.textContent = 'Synthetic public focus target';
+      owner.after(control);
+    });
+    const publicFocus = reviewPage.locator('#synthetic-public-focus');
     try {
-      await reviewPage.getByRole('button', { name: 'Sign out' }).click();
+      await reviewPage.getByRole('button', { name: 'Sign out' }).press('Enter');
       await logoutRequest;
       reviewPage.on('request', observeLocked);
       await reviewPage.getByText(pendingSignOutMessage, { exact: true }).waitFor();
+      await assertFocused(reviewPage.getByRole('heading', { name: 'Owner access', exact: true }));
+      await reviewPage.keyboard.press('Tab');
+      await assertFocused(publicFocus);
       await assertOwnerPresentationCleared(reviewPage);
       assert.equal(await reviewPage.locator('#quick-review').isVisible(), false);
       assert.equal(await prompt.textContent(), '');
@@ -1383,8 +1417,10 @@ try {
     assert.equal(await reviewPage.getByRole('button', { name: 'Sign in', exact: true }).isEnabled(), true);
     const retry = reviewPage.getByRole('button', { name: 'Retry sign-out' });
     await retry.waitFor();
+    await assertFocused(publicFocus);
     reviewPage.off('request', observeLocked);
     assert.deepEqual(lockedCalls, [], 'Failed sign-out must not refresh private data or retry automatically.');
+    console.log('Browser owner access: keyboard focus, passive restore, confirm, retry and moved-focus protection passed.');
     await retry.click();
     await reviewPage.getByText('Signed out.', { exact: true }).waitFor();
     await assertOwnerPresentationCleared(reviewPage);
