@@ -26,6 +26,20 @@ async function assertOwnerPresentationCleared(page) {
     assert.equal(await page.locator('#' + input).inputValue(), '', 'Owner input must be cleared: ' + input);
   }
 }
+async function assertNarrowOwnerReflow(page, boxes) {
+  const viewport = await page.evaluate(() => ({ width: innerWidth, content: document.documentElement.scrollWidth }));
+  assert.equal(viewport.width, 320);
+  assert.ok(viewport.content <= viewport.width, 'Owner text must not add a horizontal viewport scrollbar.');
+  for (const box of boxes) {
+    const dimensions = await box.evaluate(element => ({
+      width: element.clientWidth, content: element.scrollWidth, overflow: getComputedStyle(element).overflowX,
+    }));
+    assert.ok(dimensions.width > 0 && dimensions.content <= dimensions.width,
+      'Owner card and text must reflow without horizontal overflow.');
+    assert.equal(dimensions.overflow, 'visible', 'Reflow must not hide or clip the text.');
+  }
+}
+
 const browser = await chromium.launch({ channel: 'chrome', headless: true, timeout: 20_000 });
 try {
   const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
@@ -276,6 +290,27 @@ try {
     await page.locator('#draft-groups').getByText(draft, { exact: false }).waitFor({ state: 'detached' });
   }
   await subjects.getByText('No manual deadlines saved in this browser.', { exact: true }).waitFor();
+
+  const longestTitle = 'W'.repeat(160);
+  const longestSubject = 'M'.repeat(60);
+  const desktopViewport = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: 780 });
+  try {
+    await addLocalDraft(longestTitle, longestSubject);
+    const heading = subjects.getByRole('heading', { name: 'Subject: ' + longestSubject, exact: true });
+    const manualLine = 'Manual deadline: ' + longestTitle + ' · ' + longestSubject;
+    const row = agenda.getByText(manualLine, { exact: true });
+    await row.waitFor();
+    assert.equal(await heading.textContent(), 'Subject: ' + longestSubject);
+    assert.equal(await row.textContent(), manualLine);
+    await assertNarrowOwnerReflow(page, [page.locator('#planner'), subjects, heading, agenda, row]);
+  } finally {
+    await page.setViewportSize(desktopViewport);
+  }
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Remove: ' + longestTitle, exact: true }).click();
+  await subjects.getByText('No manual deadlines saved in this browser.', { exact: true }).waitFor();
+  console.log('Browser manual views: full maximum-length title and subject reflow at 320px.');
 
   const title = 'Synthetic maths practice';
   const submit = page.getByRole('button', { name: 'Add draft' });
@@ -896,6 +931,27 @@ try {
     const requests = [];
     const observe = request => requests.push(request.method() + ' ' + new URL(request.url()).pathname);
     reviewPage.on('request', observe);
+
+    const reviewViewport = reviewPage.viewportSize();
+    const longPrompt = 'W'.repeat(240);
+    const longAnswer = '<i>' + 'M'.repeat(233) + '</i>';
+    await reviewPage.setViewportSize({ width: 320, height: 780 });
+    try {
+      await input.fill(longPrompt + ' | ' + longAnswer);
+      await startReview.click();
+      assert.equal(await prompt.textContent(), longPrompt);
+      assert.equal(await answer.textContent(), '');
+      await reveal.click();
+      assert.equal(await answer.textContent(), longAnswer);
+      assert.equal(await answer.locator('i').count(), 0);
+      await assertNarrowOwnerReflow(reviewPage, [reviewPage.locator('#planner'), panel, body, prompt, answer]);
+      await panel.getByRole('button', { name: 'Clear review', exact: true }).click();
+      assert.equal(await input.inputValue(), '');
+      assert.equal(await answer.textContent(), '');
+    } finally {
+      await reviewPage.setViewportSize(reviewViewport);
+    }
+    console.log('Browser Quick review: full 240-character prompt and literal answer reflow at 320px.');
 
     const pairs = 'Synthetic first | <b>Literal first answer</b>\nSynthetic second\tLiteral second answer';
     await input.fill('Synthetic invalid input');
