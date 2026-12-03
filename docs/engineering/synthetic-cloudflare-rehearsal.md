@@ -22,10 +22,11 @@ service, AI key or fixture host is needed.
   `CONNECTOR_ENCRYPTION_KEY`, through Cloudflare's secret configuration. Never put
   either value in a repo, log or chat. Don't set `ALLOW_LOCAL_HTTP` on the hosted
   Worker.
-- For the UI, use Cloudflare's default HTTPS Worker hostname on this disposable
-  Worker only, if available in your account. The static sign-in shell is
-  reachable, but Today, Inbox, goals, and connections require the owner session.
-  Leave preview URLs off. Enable [Workers invocation logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
+- For the UI, follow the [owner-only HTTPS access guidance](owner-worker-runbook.md#first-install-separate-package-resources-and-access)
+  for this disposable Worker. A default `workers.dev` address is public unless
+  your access policy covers it; stop if you cannot verify that gate. Keep
+  Symind's own owner sign-in in place as a separate check and leave preview
+  URLs off. Enable [Workers invocation logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
   for this brief rehearsal. Do not snapshot request bodies, full URLs or headers.
 - Schedule the rehearsal for a UTC weekday. Pick a near-future UTC transition
   in the format `YYYY-MM-DDTHH:mm:00Z`, for example 12:30 UTC on the test day,

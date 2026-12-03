@@ -37,8 +37,11 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'
 
 Put that value in `OWNER_ACCESS_TOKEN`, keep it in your password manager, and
 restart the local Worker. Do not send it in chat, commit it, or re-use a password.
-Open the local web app and sign in. Sessions expire after 12 hours and can be
-ended immediately with **Sign out**. Rotating the owner token invalidates
+Open the local web app and sign in. Sessions expire after 12 hours.
+**Sign out** locks this tab and clears its private display immediately, but
+only a successful response confirms server sign-out. If sign-out cannot be
+confirmed, the tab stays locked. Retry sign-out; reloading or using another
+tab may still show signed-in data. Rotating the owner token invalidates
 previous sessions. Plain HTTP sign-in is limited to explicitly enabled
 loopback development; use HTTPS for a future remote setup. No student
 connections or schedules are active at this stage.
