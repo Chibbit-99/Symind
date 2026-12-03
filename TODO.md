@@ -79,11 +79,14 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [ ] Add editable memory for subjects, availability, and tutoring preferences. Index approved notes and task titles with full-text search in local SQLite and pass only relevant excerpts to the model.
 - [ ] In the packaged desktop editor and search, verify native Japanese IME commit does not submit or move focus; test a deliberate search after composition.
 - [x] Verify literal Japanese local note search for two-character kana and three-character kanji inside sentences; benchmark the scan separately from the word index.
-- [ ] Implement hint-first tutoring and short practice sets. Save generated material for reuse and build review from saved flashcards, a focus timer, and a weekly study planner.
+- [x] Add an in-tab focus timer; verify pause, resume, completion, no timer network requests, and reset on sign-out. It does not persist sessions or send notifications.
+- [x] Show a read-only seven-day manual agenda using local deadlines and study blocks. Verify local date rollover and clearing on sign-out.
+- [ ] Implement hint-first tutoring and short practice sets. Save generated material and build review from saved flashcards.
 - [x] Add public web app installation metadata and icons. Verify the extracted Worker ZIP and Chrome-reported eligibility; this is not a native installation test.
 - [x] Provide a public, no-cache offline home fallback after the first successful visit. Verify the owner API stays network-only and local drafts return on reconnect.
 - [ ] Verify native installation and standalone launch on supported browsers and platforms.
-- [ ] Add IndexedDB drafts with stable IDs so explicitly approved offline capture can sync once. Show a clear pending-sync state without mirroring the private archive.
+- [x] Build the isolated local IndexedDB capture draft adapter. Real Chrome verified replay, reload, workspace/origin/profile separation, and deletion; the adapter remains dormant in the app.
+- [ ] Connect local capture to a verified owner workspace, then add separately approved, idempotent transfer and a pending-sync state. Do not mirror the private archive. See the [local storage privacy contract](docs/engineering/local-capture-drafts.md).
 - [ ] **Verify AI fallback.** Revoke a test key or exhaust a test budget. Check that source sync, reminders, offline drafts, and saved study material remain usable.
 
 ## 3. Connect school accounts and approve external actions
