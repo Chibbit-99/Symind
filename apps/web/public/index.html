@@ -75,6 +75,20 @@
         <select id="draft-subject-filter" disabled><option value="">All subjects</option></select>
         <p id="draft-status" role="status"></p>
         <div id="draft-groups"></div>
+        <form id="study-hours-form" aria-label="Preferred study hours" aria-describedby="study-hours-help">
+          <fieldset disabled>
+            <legend>Preferred study hours</legend>
+            <p id="study-hours-help">Save one same-day window in local time. It stays in this browser profile
+              and does not create reminders or schedule study sessions.</p>
+            <div class="draft-fields">
+              <label>Start time <input type="time" name="start" required></label>
+              <label>End time <input type="time" name="end" required></label>
+            </div>
+            <button type="submit">Save study hours</button>
+            <button id="study-hours-clear" type="button" disabled>Clear study hours</button>
+          </fieldset>
+          <p id="study-hours-status" role="status"></p>
+        </form>
       </section>
       <section id="canvas-connection" class="owner" aria-labelledby="canvas-heading" hidden>
         <h2 id="canvas-heading">Canvas calendar</h2>

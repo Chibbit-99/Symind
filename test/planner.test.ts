@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { IDBFactory } from 'fake-indexeddb';
-import { isLocalDay, localDay, MAX_DRAFTS, openDraftStore, tasksForView } from '../apps/web/src/planner-store.ts';
+import { isLocalDay, localDay, MAX_DRAFTS, openDraftStore, tasksForView, validateStudyHours } from '../apps/web/src/planner-store.ts';
 
 const make = (id: string, dueDate = '2027-03-10', subject = 'Maths') =>
   ({ kind: 'add', input: { id, title: `Practice ${id}`, dueDate, subject } }) as const;
@@ -51,4 +51,37 @@ test('invalid drafts or writes over the cap do not replace existing data', async
   await assert.rejects(store.update(make('extra')), /full/);
   assert.equal((await store.read()).length, MAX_DRAFTS);
   store.close();
+});
+
+test('preferred hours are a strict same-day local interval', () => {
+  assert.deepEqual(validateStudyHours({ start: '00:00', end: '23:59' }), { start: '00:00', end: '23:59' });
+  for (const [start, end] of [
+    ['', '18:00'], ['9:00', '18:00'], ['09:00:00', '18:00'], ['12:60', '18:00'],
+    ['18:00', '24:00'], ['18:00', '18:00'], ['22:30', '08:30'],
+  ]) {
+    assert.throws(() => validateStudyHours({ start, end }), /same day/);
+  }
+});
+
+test('preferred hours survive reopening, preserve tasks and are only cleared explicitly', async () => {
+  const factory = new IDBFactory();
+  const one = await openDraftStore(factory);
+  const two = await openDraftStore(factory);
+  assert.equal(await one.readStudyHours(), null);
+  const hours = { start: '16:15', end: '18:30' };
+  await Promise.all([one.writeStudyHours(hours), two.update(make('unrelated'))]);
+  await assert.rejects(two.writeStudyHours({ start: '18:30', end: '16:15' }), /same day/);
+  assert.deepEqual(await two.readStudyHours(), hours);
+  one.close();
+  two.close();
+
+  const reopened = await openDraftStore(factory);
+  assert.deepEqual(await reopened.readStudyHours(), hours);
+  assert.deepEqual((await reopened.read()).map(task => task.id), ['unrelated']);
+  await reopened.writeStudyHours(null);
+  reopened.close();
+  const cleared = await openDraftStore(factory);
+  assert.equal(await cleared.readStudyHours(), null);
+  assert.deepEqual((await cleared.read()).map(task => task.id), ['unrelated']);
+  cleared.close();
 });

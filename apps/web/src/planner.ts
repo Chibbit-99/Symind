@@ -1,5 +1,74 @@
 import { localDay, openDraftStore, tasksForView } from './planner-store.ts';
-import type { DraftChange, DraftTask } from './planner-store.ts';
+import type { DraftChange, DraftTask, StudyHours } from './planner-store.ts';
+
+type PlannerStore = Awaited<ReturnType<typeof openDraftStore>>;
+
+function wireStudyHours(panel: HTMLElement) {
+  const form = panel.querySelector<HTMLFormElement>('#study-hours-form');
+  const fieldset = form?.querySelector('fieldset');
+  const start = form?.querySelector<HTMLInputElement>('[name=start]');
+  const end = form?.querySelector<HTMLInputElement>('[name=end]');
+  const clear = form?.querySelector<HTMLButtonElement>('#study-hours-clear');
+  const status = form?.querySelector<HTMLElement>('#study-hours-status');
+  if (!form || !fieldset || !start || !end || !clear || !status) return null;
+  let db: PlannerStore | null = null;
+  let saved: StudyHours | null = null;
+  let session = 0;
+
+  const draw = (value: StudyHours | null) => {
+    saved = value;
+    start.value = value?.start ?? '';
+    end.value = value?.end ?? '';
+    clear.disabled = value === null;
+  };
+
+  const apply = async (value: StudyHours | null) => {
+    if (!db || fieldset.disabled || panel.hidden) return;
+    const attempt = session;
+    fieldset.disabled = true;
+    status.textContent = '';
+    try {
+      await db.writeStudyHours(value);
+      if (attempt !== session) return;
+      draw(value);
+      status.textContent = value === null
+        ? 'Preferred study hours cleared from this browser.'
+        : 'Preferred study hours saved in this browser.';
+    } catch (error) {
+      if (attempt === session) status.textContent = error instanceof Error ? error.message : 'Could not save preferred study hours.';
+    } finally {
+      if (attempt === session) fieldset.disabled = false;
+    }
+  };
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    void apply({ start: start.value, end: end.value });
+  });
+  clear.addEventListener('click', () => { if (saved !== null) void apply(null); });
+
+  return {
+    reset() {
+      session++;
+      db = null;
+      fieldset.disabled = true;
+      draw(null);
+      status.textContent = '';
+    },
+    async show(store: PlannerStore) {
+      const attempt = ++session;
+      try {
+        const value = await store.readStudyHours();
+        if (attempt !== session) return;
+        draw(value);
+        db = store;
+        fieldset.disabled = false;
+      } catch {
+        if (attempt === session) status.textContent = 'Browser storage is unavailable. Preferred study hours cannot be saved.';
+      }
+    },
+  };
+}
 
 export function wirePlanner() {
   const panel = document.getElementById('planner');
@@ -11,11 +80,12 @@ export function wirePlanner() {
   const content = document.getElementById('draft-groups');
   if (!panel || !form || !fieldset || !due || !filter || !status || !content) return (_visible: boolean) => {};
 
+  const studyHours = wireStudyHours(panel);
   let tasks: DraftTask[] = [];
   let session = 0;
   let busy = false;
   let drawnDay = '';
-  let store: Awaited<ReturnType<typeof openDraftStore>> | null = null;
+  let store: PlannerStore | null = null;
 
   const draw = () => {
     const today = localDay(new Date());
@@ -117,6 +187,7 @@ export function wirePlanner() {
     if (visible === !panel.hidden) return;
     const attempt = ++session;
     panel.hidden = !visible;
+    studyHours?.reset();
     fieldset.disabled = true;
     filter.disabled = true;
     busy = false;
@@ -137,6 +208,7 @@ export function wirePlanner() {
         const db = await openDraftStore(window.indexedDB);
         if (attempt !== session) { db.close(); return; }
         store = db;
+        void studyHours?.show(db);
         const result = await db.read();
         if (attempt !== session) return;
         tasks = result;
