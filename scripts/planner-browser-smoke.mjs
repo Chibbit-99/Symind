@@ -199,6 +199,15 @@ try {
   const clearCalendar = calendar.getByRole('button', { name: 'Clear preview' });
   const calendarPreview = calendar.locator('#calendar-items');
   const replaceCalendar = calendar.getByRole('button', { name: 'Replace saved calendar' });
+  const assertSavedCalendarCopy = async () => {
+    const source = savedCalendar.getByRole('link', { name: 'Open calendar item source', exact: true });
+    await source.waitFor();
+    const item = savedCalendar.getByRole('listitem');
+    assert.equal(await item.count(), 1);
+    assert.equal(await item.textContent(), 'Synthetic calendar import · 2027-03-11 (all day) · Open calendar item source');
+    assert.equal(await source.getAttribute('href'), 'https://example.test/calendar/synthetic');
+    assert.equal(await calendar.locator('#calendar-saved-meta time').getAttribute('datetime'), '2027-03-10T23:59:00.000Z');
+  };
   const assertClearedPreview = async () => {
     await calendar.getByText('Preview cleared. Nothing was saved or removed.', { exact: true }).waitFor();
     assert.equal(await calendarFile.inputValue(), '');
@@ -206,7 +215,7 @@ try {
     assert.equal(await replaceCalendar.isDisabled(), true);
     assert.equal(await clearCalendar.isVisible(), false);
     await assertFocused(calendarFile);
-    await savedCalendar.getByText('Synthetic calendar import · 2027-03-11 (all day)', { exact: true }).waitFor();
+    await assertSavedCalendarCopy();
   };
   page.on('request', observeCalendar);
   try {
@@ -245,7 +254,7 @@ try {
     page.off('request', observeCalendar);
   }
   await page.reload();
-  await savedCalendar.getByText('Synthetic calendar import · 2027-03-11 (all day)', { exact: true }).waitFor();
+  await assertSavedCalendarCopy();
   assert.equal(await calendarPreview.textContent(), '');
   assert.equal(await calendarFile.inputValue(), '');
   console.log('Browser calendar previews: clear confirmed, withheld read ignored, saved copy retained and no upload.');
