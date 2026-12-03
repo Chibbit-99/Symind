@@ -1,0 +1,75 @@
+import { tasksForView } from './planner-store.ts';
+import type { DraftTask } from './planner-store.ts';
+
+type SubjectSummary = {
+  subject: string | null;
+  due: number;
+  later: number;
+  snoozed: number;
+  completed: number;
+  earliest: string | null;
+};
+
+export function summarizeManualSubjects(tasks: DraftTask[], today: string): SubjectSummary[] {
+  const map = new Map<string, SubjectSummary>();
+  const groups = tasksForView(tasks, today);
+  for (const bucket of ['due', 'later', 'snoozed', 'completed'] as const) {
+    for (const task of groups[bucket]) {
+      let row = map.get(task.subject);
+      if (!row) {
+        row = { subject: task.subject || null, due: 0, later: 0, snoozed: 0, completed: 0, earliest: null };
+        map.set(task.subject, row);
+      }
+      row[bucket]++;
+      // Existing groups are ordered by due date; snoozed and completed dates
+      // never become the earliest active manual deadline.
+      if ((bucket === 'due' || bucket === 'later') && row.earliest === null) row.earliest = task.dueDate;
+    }
+  }
+  return [...map.values()].sort((a, b) => {
+    if (a.subject === null) return b.subject === null ? 0 : 1;
+    if (b.subject === null) return -1;
+    return a.subject.localeCompare(b.subject) || (a.subject === b.subject ? 0 : a.subject < b.subject ? -1 : 1);
+  });
+}
+
+export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject: string | null) => void) {
+  const section = panel.querySelector<HTMLElement>('#subjects');
+  const status = section?.querySelector<HTMLElement>('#subjects-status');
+  const content = section?.querySelector<HTMLElement>('#subjects-summary');
+  if (!status || !content) return null;
+
+  return {
+    clear(message = '') {
+      status.textContent = message;
+      content.replaceChildren();
+    },
+    draw(rows: SubjectSummary[]) {
+      status.textContent = rows.length ? '' : 'No manual deadlines saved in this browser.';
+      const nodes = document.createDocumentFragment();
+      for (const row of rows) {
+        const item = document.createElement('li');
+        const heading = document.createElement('h4');
+        heading.textContent = row.subject === null ? 'No subject assigned' : 'Subject: ' + row.subject;
+        const counts = document.createElement('p');
+        counts.textContent = 'Due today or overdue: ' + row.due + ' · Upcoming: ' + row.later +
+          ' · Snoozed: ' + row.snoozed + ' · Completed: ' + row.completed;
+        const earliest = document.createElement('p');
+        if (row.earliest) {
+          const date = document.createElement('time');
+          date.dateTime = row.earliest;
+          date.textContent = row.earliest;
+          earliest.append('Earliest active deadline: ', date);
+        } else earliest.textContent = 'No active deadlines.';
+        const action = document.createElement('button');
+        action.type = 'button';
+        action.textContent = row.subject === null ? 'Show all manual deadlines' : 'Show subject deadlines';
+        if (row.subject !== null) action.setAttribute('aria-label', 'Show deadlines for subject: ' + row.subject);
+        action.addEventListener('click', () => openLocalList(row.subject));
+        item.append(heading, counts, earliest, action);
+        nodes.append(item);
+      }
+      content.replaceChildren(nodes);
+    },
+  };
+}
