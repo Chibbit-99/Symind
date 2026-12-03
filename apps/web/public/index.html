@@ -99,6 +99,11 @@
             <label for="quick-review-input">Review pairs</label>
             <textarea id="quick-review-input" required maxlength="5000" rows="4"
               autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+            <label for="quick-review-hints">Optional hints</label>
+            <p id="quick-review-hints-help">Use one line per pair in the same order. Leave a blank line to skip a pair,
+              or omit hints at the end. Each hint can be up to 240 characters.</p>
+            <textarea id="quick-review-hints" maxlength="2418" rows="2" aria-describedby="quick-review-hints-help"
+              autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
             <label><input id="quick-review-keep-missed" type="checkbox" autocomplete="off">
               Keep missed cards in this tab for one optional retry round</label>
             <button type="submit">Start review</button>
@@ -106,6 +111,8 @@
           <p id="quick-review-status" role="status" tabindex="-1"></p>
           <div id="quick-review-card" hidden>
             <p id="quick-review-prompt" tabindex="-1"></p>
+            <button id="quick-review-reveal-hint" type="button" hidden disabled>Reveal hint</button>
+            <p id="quick-review-hint" tabindex="-1" hidden></p>
             <button id="quick-review-reveal" type="button">Reveal answer</button>
             <p id="quick-review-answer" tabindex="-1" hidden></p>
             <div id="quick-review-scoring" class="draft-controls" hidden>

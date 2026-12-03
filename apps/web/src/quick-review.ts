@@ -1,6 +1,7 @@
-type Card = Readonly<{ prompt: string; answer: string }>;
+type Card = Readonly<{ prompt: string; answer: string; hint?: string }>;
 type ReviewCounts = Readonly<{ total: number; got: number; needsPractice: number }>;
-type Review = (ReviewCounts & { kind: 'card'; remaining: readonly Card[]; revealed: boolean; retryQueue?: readonly Card[] }) |
+type Review = (ReviewCounts & { kind: 'card'; remaining: readonly Card[]; revealed: boolean;
+  hintRevealed?: boolean; retryQueue?: readonly Card[] }) |
   (ReviewCounts & { kind: 'done'; retryQueue?: readonly Card[] });
 type ParseResult = { ok: true; cards: Card[] } |
   { ok: false; code: 'empty' | 'too-long' | 'too-many' } |
@@ -9,6 +10,10 @@ type ParseResult = { ok: true; cards: Card[] } |
 const MAX_TEXT = 5000;
 const MAX_CARDS = 10;
 const MAX_FIELD = 240;
+const MAX_HINT_TEXT = MAX_CARDS * MAX_FIELD + (MAX_CARDS - 1) * 2;
+type HintResult = { ok: true; cards: readonly Card[] } |
+  { ok: false; code: 'too-long' | 'too-many' } |
+  { ok: false; code: 'bad-line'; line: number };
 
 export function parseQuickReview(text: string): ParseResult {
   if (text.length > MAX_TEXT) return { ok: false, code: 'too-long' };
@@ -31,10 +36,35 @@ export function parseQuickReview(text: string): ParseResult {
   return cards.length === 0 ? { ok: false, code: 'empty' } : { ok: true, cards };
 }
 
+// Separate positional input: the existing prompt/answer grammar is unchanged.
+export function addQuickReviewHints(cards: readonly Card[], text: string): HintResult {
+  if (text.length > MAX_HINT_TEXT) return { ok: false, code: 'too-long' };
+  const lines = text.split(/\r?\n/u);
+  while (lines.at(-1)?.trim() === '') lines.pop();
+  if (lines.length > cards.length || lines.length > MAX_CARDS) return { ok: false, code: 'too-many' };
+  if (lines.length === 0) return { ok: true, cards };
+  for (const [index, raw] of lines.entries()) {
+    const hint = raw.trim();
+    if (hint.length > MAX_FIELD || /\p{Cc}/u.test(hint)) return { ok: false, code: 'bad-line', line: index + 1 };
+  }
+  return {
+    ok: true,
+    cards: cards.map((card, index) => {
+      const hint = lines[index]?.trim();
+      return hint ? { ...card, hint } : card;
+    }),
+  };
+}
+
 export function beginQuickReview(cards: readonly Card[], keepMissed = false): Review | null {
   if (!cards.length || cards.length > MAX_CARDS) return null;
   return { kind: 'card', remaining: cards, total: cards.length, got: 0, needsPractice: 0, revealed: false,
     ...(keepMissed ? { retryQueue: [] } : {}) };
+}
+
+export function revealQuickReviewHint(review: Review | null): Review | null {
+  return review?.kind === 'card' && !review.revealed && !review.hintRevealed && review.remaining[0]?.hint
+    ? { ...review, hintRevealed: true } : review;
 }
 
 export function revealQuickReview(review: Review | null): Review | null {
@@ -71,6 +101,8 @@ export function quickReviewView(review: Review | null) {
   return {
     kind: 'card' as const, number: review.got + review.needsPractice + 1, total: review.total,
     prompt: card.prompt, ...(review.revealed ? { answer: card.answer } : {}),
+    ...(!review.revealed && card.hint
+      ? { hasHint: true, ...(review.hintRevealed ? { hint: card.hint } : {}) } : {}),
   };
 }
 
@@ -78,10 +110,13 @@ export function wireQuickReview() {
   const panel = document.getElementById('quick-review');
   const form = panel?.querySelector<HTMLFormElement>('#quick-review-form');
   const input = form?.querySelector<HTMLTextAreaElement>('#quick-review-input');
+  const hints = form?.querySelector<HTMLTextAreaElement>('#quick-review-hints');
   const keepMissed = form?.querySelector<HTMLInputElement>('#quick-review-keep-missed');
   const status = panel?.querySelector<HTMLElement>('#quick-review-status');
   const card = panel?.querySelector<HTMLElement>('#quick-review-card');
   const prompt = card?.querySelector<HTMLElement>('#quick-review-prompt');
+  const hint = card?.querySelector<HTMLElement>('#quick-review-hint');
+  const revealHint = card?.querySelector<HTMLButtonElement>('#quick-review-reveal-hint');
   const answer = card?.querySelector<HTMLElement>('#quick-review-answer');
   const reveal = card?.querySelector<HTMLButtonElement>('#quick-review-reveal');
   const scoring = card?.querySelector<HTMLElement>('#quick-review-scoring');
@@ -89,8 +124,8 @@ export function wireQuickReview() {
   const needsPractice = scoring?.querySelector<HTMLButtonElement>('#quick-review-needs');
   const clear = panel?.querySelector<HTMLButtonElement>('#quick-review-clear');
   const retry = panel?.querySelector<HTMLButtonElement>('#quick-review-retry');
-  if (!panel || !form || !input || !keepMissed || !status || !card || !prompt || !answer || !reveal ||
-      !scoring || !got || !needsPractice || !clear || !retry) return (_visible: boolean) => {};
+  if (!panel || !form || !input || !hints || !keepMissed || !status || !card || !prompt || !hint || !revealHint ||
+      !answer || !reveal || !scoring || !got || !needsPractice || !clear || !retry) return (_visible: boolean) => {};
 
   let review: Review | null = null;
   const draw = () => {
@@ -98,7 +133,12 @@ export function wireQuickReview() {
     form.hidden = view !== null;
     card.hidden = view?.kind !== 'card';
     const visibleAnswer = view?.kind === 'card' ? view.answer : undefined;
+    const visibleHint = view?.kind === 'card' ? view.hint : undefined;
     prompt.textContent = view?.kind === 'card' ? view.prompt : '';
+    hint.textContent = visibleHint ?? '';
+    hint.hidden = visibleHint === undefined;
+    revealHint.hidden = view?.kind !== 'card' || !view.hasHint || visibleHint !== undefined;
+    revealHint.disabled = revealHint.hidden;
     answer.textContent = visibleAnswer ?? '';
     answer.hidden = visibleAnswer === undefined;
     reveal.hidden = visibleAnswer !== undefined;
@@ -117,6 +157,7 @@ export function wireQuickReview() {
   const reset = () => {
     review = null;
     input.value = '';
+    hints.value = '';
     keepMissed.checked = false;
     draw();
   };
@@ -133,13 +174,33 @@ export function wireQuickReview() {
       else status.textContent = 'Use no more than 5,000 characters.';
       return;
     }
-    review = beginQuickReview(parsed.cards, keepMissed.checked);
+    const withHints = addQuickReviewHints(parsed.cards, hints.value);
+    if (!withHints.ok) {
+      if (withHints.code === 'bad-line') {
+        status.textContent = 'Check hint line ' + withHints.line + ': use up to 240 characters without control characters.';
+      } else if (withHints.code === 'too-many') status.textContent = 'Use at most one hint line for each pair.';
+      else status.textContent = 'Use at most 2,418 characters for hints.';
+      hints.focus();
+      return;
+    }
+    review = beginQuickReview(withHints.cards, keepMissed.checked);
     input.value = '';
+    hints.value = '';
     keepMissed.checked = false;
     draw();
     prompt.focus();
   });
-  input.addEventListener('input', () => { if (!panel.hidden && review === null) status.textContent = ''; });
+  const clearInputError = () => { if (!panel.hidden && review === null) status.textContent = ''; };
+  input.addEventListener('input', clearInputError);
+  hints.addEventListener('input', clearInputError);
+  revealHint.addEventListener('click', () => {
+    if (panel.hidden || revealHint.disabled) return;
+    const next = revealQuickReviewHint(review);
+    if (next === review) return;
+    review = next;
+    draw();
+    hint.focus();
+  });
   reveal.addEventListener('click', () => {
     if (panel.hidden) return;
     const next = revealQuickReview(review);
