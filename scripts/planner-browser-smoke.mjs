@@ -24,7 +24,7 @@ async function assertOwnerPresentationCleared(page) {
   for (const item of ['draft-groups', 'subjects-summary', 'subjects-status', 'weekly-agenda-days', 'weekly-preferred-status',
     'next-study-status', 'study-block-list', 'study-slot-status', 'draft-capacity', 'study-block-capacity',
     'calendar-saved-items', 'calendar-saved-meta', 'saved-calendar-agenda-status', 'saved-calendar-agenda-imported',
-    'saved-calendar-agenda-items',
+    'saved-calendar-agenda-items', 'draft-cleanup-scope', 'draft-cleanup-items',
     'calendar-items', 'canvas-status', 'goal-status', 'today-canvas-deadlines', 'today-canvas-freshness',
     'inbox-items', 'activity-items', 'focus-status', 'quick-review-prompt', 'quick-review-answer', 'quick-review-status']) {
     assert.equal(await page.locator('#' + item).textContent(), '', 'Owner content must be cleared: ' + item);
@@ -1573,6 +1573,141 @@ try {
     console.log('Browser manual deadlines: edit, cancel, keyboard focus, reload persistence and sign-out privacy passed.');
   } finally {
     await editContext.close();
+  }
+
+  const cleanupContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  try {
+    const offOrigin = [];
+    await cleanupContext.route('**/*', route => {
+      const requestOrigin = new URL(route.request().url()).origin;
+      if (requestOrigin === origin) return route.continue();
+      offOrigin.push(requestOrigin);
+      return route.abort();
+    });
+    const cleanupPage = await cleanupContext.newPage();
+    cleanupPage.setDefaultTimeout(8_000);
+    await cleanupPage.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
+    await cleanupPage.goto(origin);
+    await cleanupPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    await cleanupPage.getByLabel('Owner access token').fill(token);
+    const startup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await cleanupPage.waitForResponse(candidate =>
+        candidate.url() === origin + path && candidate.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await Promise.all([...startup, cleanupPage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+
+    const form = cleanupPage.getByRole('form', { name: 'Add a manual deadline' });
+    const title = form.getByLabel('Title', { exact: true });
+    const subject = form.getByLabel('Subject (optional)', { exact: true });
+    const add = form.getByRole('button', { name: 'Add draft', exact: true });
+    const filter = cleanupPage.getByLabel('Filter by subject', { exact: true });
+    const trigger = cleanupPage.getByRole('button', { name: 'Review completed deadlines for removal', exact: true });
+    const review = cleanupPage.getByRole('region', { name: 'Review removal of completed deadlines', exact: true });
+    const cancel = review.getByRole('button', { name: 'Cancel removal', exact: true });
+    const confirm = review.getByRole('button', { name: 'Permanently remove listed deadlines', exact: true });
+    const items = review.getByRole('listitem');
+    const localRequests = [];
+    const observe = request => localRequests.push(request.method());
+    await add.waitFor();
+    cleanupPage.on('request', observe);
+    const seed = async (label, group, done) => {
+      await title.fill(label);
+      if (group) await subject.fill(group);
+      await add.click();
+      const mark = cleanupPage.getByRole('button', { name: 'Mark done: ' + label, exact: true });
+      await mark.waitFor();
+      if (done) {
+        await mark.press('Enter');
+        await cleanupPage.getByRole('button', { name: 'Reopen: ' + label, exact: true }).waitFor();
+      }
+    };
+    const first = 'Synthetic cleanup <first>';
+    const second = 'Synthetic cleanup second';
+    const another = 'Synthetic completed elsewhere';
+    const unassigned = 'Synthetic completed without subject';
+    const active = 'Synthetic still active';
+    const otherActive = 'Synthetic to complete in another tab';
+    await seed(first, 'Cleanup A', true);
+    await seed(second, 'Cleanup A', true);
+    await seed(another, 'Cleanup B', true);
+    await seed(unassigned, '', true);
+    await seed(active, 'Cleanup A', false);
+    await seed(otherActive, 'Cleanup A', false);
+    await filter.selectOption('Cleanup A');
+    await title.fill('Synthetic unsaved input');
+    await trigger.press('Enter');
+    await assertFocused(cancel);
+    assert.equal(await items.count(), 2);
+    assert.deepEqual(await items.allTextContents(), [first, second].map(name => name + ' · Due 2027-03-10 · Cleanup A'));
+    assert.equal(await items.locator('first').count(), 0);
+    await review.getByText('2 completed manual deadline(s). Subject: Cleanup A.', { exact: true }).waitFor();
+    await cancel.press('Enter');
+    await assertFocused(trigger);
+    assert.equal(await title.inputValue(), 'Synthetic unsaved input');
+    await cleanupPage.getByRole('button', { name: 'Reopen: ' + first, exact: true }).waitFor();
+
+    await trigger.press('Enter');
+    const other = await cleanupContext.newPage();
+    try {
+      await other.goto(origin);
+      await other.getByRole('button', { name: 'Reopen: ' + second, exact: true }).press('Enter');
+      await other.getByRole('button', { name: 'Mark done: ' + second, exact: true }).waitFor();
+      await confirm.press('Enter');
+      await cleanupPage.getByText('The reviewed completed deadlines changed. Nothing was removed. Reload and review again.',
+        { exact: true }).waitFor();
+      assert.equal(await title.inputValue(), 'Synthetic unsaved input');
+      await other.getByRole('button', { name: 'Reopen: ' + first, exact: true }).waitFor();
+    } finally {
+      await other.close();
+    }
+    assert.deepEqual(localRequests, [], 'Review, cancellation and stale rejection are browser-local.');
+    cleanupPage.off('request', observe);
+
+    await cleanupPage.reload();
+    await cleanupPage.getByRole('button', { name: 'Mark done: ' + second, exact: true }).waitFor();
+    localRequests.length = 0;
+    cleanupPage.on('request', observe);
+    await filter.selectOption('Cleanup A');
+    await title.fill('Synthetic unsaved input after refresh');
+    await trigger.press('Enter');
+    assert.deepEqual(await items.allTextContents(), [first + ' · Due 2027-03-10 · Cleanup A']);
+    const concurrent = await cleanupContext.newPage();
+    try {
+      await concurrent.goto(origin);
+      await concurrent.getByRole('button', { name: 'Mark done: ' + otherActive, exact: true }).press('Enter');
+      await concurrent.getByRole('button', { name: 'Reopen: ' + otherActive, exact: true }).waitFor();
+    } finally {
+      await concurrent.close();
+    }
+    await confirm.press('Enter');
+    await cleanupPage.getByText('Removed 1 completed deadline(s) from this browser.', { exact: true }).waitFor();
+    await assertFocused(filter);
+    assert.equal(await title.inputValue(), 'Synthetic unsaved input after refresh');
+    assert.equal(await cleanupPage.locator('#draft-groups').getByText(first, { exact: false }).count(), 0);
+    await cleanupPage.getByRole('button', { name: 'Reopen: ' + otherActive, exact: true }).waitFor();
+    await cleanupPage.getByRole('button', { name: 'Mark done: ' + active, exact: true }).waitFor();
+    assert.deepEqual(localRequests, [], 'Confirmed cleanup must not contact the Worker or another site.');
+    cleanupPage.off('request', observe);
+
+    await cleanupPage.reload();
+    await cleanupPage.getByRole('button', { name: 'Reopen: ' + another, exact: true }).waitFor();
+    await cleanupPage.getByRole('button', { name: 'Mark done: ' + second, exact: true }).waitFor();
+    assert.equal(await cleanupPage.locator('#draft-groups').getByText(first, { exact: false }).count(), 0);
+    await cleanupPage.getByText('Manual deadlines in this browser: 5 of 200 saved, including completed and snoozed. Last loaded count.',
+      { exact: true }).waitFor();
+    await trigger.press('Enter');
+    await review.getByText('3 completed manual deadline(s). All subjects, including deadlines without a subject.',
+      { exact: true }).waitFor();
+    await items.getByText(unassigned + ' · Due 2027-03-10 · No subject', { exact: true }).waitFor();
+    await cleanupPage.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await cleanupPage.getByText('Signed out.', { exact: true }).waitFor();
+    await assertOwnerPresentationCleared(cleanupPage);
+    assert.deepEqual(offOrigin, []);
+    console.log('Browser completed deadline cleanup: explicit local review, cancellation, stale-tab atomicity, scoped removal and lock passed.');
+  } finally {
+    await cleanupContext.close();
   }
 
   const reviewContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });

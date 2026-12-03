@@ -190,6 +190,18 @@
         </form>
         <p id="draft-status" role="status"></p>
         <button id="draft-retry-storage" type="button" aria-describedby="draft-status" hidden>Retry local planner storage</button>
+        <button id="draft-cleanup-review" type="button" aria-controls="draft-cleanup" disabled>Review completed deadlines for removal</button>
+        <section id="draft-cleanup" aria-labelledby="draft-cleanup-heading" hidden>
+          <h3 id="draft-cleanup-heading">Review removal of completed deadlines</h3>
+          <p id="draft-cleanup-scope"></p>
+          <p id="draft-cleanup-help">This permanently deletes only the completed manual deadlines listed below from this browser.
+            Active and unreviewed deadlines, study blocks, preferred hours, saved calendar files and connected sources are not removed.</p>
+          <ul id="draft-cleanup-items"></ul>
+          <div class="draft-controls">
+            <button id="draft-cleanup-cancel" type="button">Cancel removal</button>
+            <button id="draft-cleanup-confirm" type="button" aria-describedby="draft-cleanup-help">Permanently remove listed deadlines</button>
+          </div>
+        </section>
         <div id="draft-groups"></div>
         <form id="study-hours-form" aria-label="Preferred study hours" aria-describedby="study-hours-help">
           <fieldset disabled>
