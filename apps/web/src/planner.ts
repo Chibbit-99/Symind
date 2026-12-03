@@ -1,4 +1,4 @@
-import { localDay, openDraftStore, orderedStudyBlocks, overlappingStudyBlocks, tasksForView } from './planner-store.ts';
+import { isLocalDay, localDay, openDraftStore, orderedStudyBlocks, overlappingStudyBlocks, tasksForView } from './planner-store.ts';
 import type { DraftChange, DraftTask, StudyBlock, StudyBlockChange, StudyHours } from './planner-store.ts';
 import { nextStudyAction } from './next-study-action.ts';
 import { wireStudySlot } from './study-slot.ts';
@@ -286,11 +286,17 @@ export function wirePlanner() {
   const editSubject = editForm?.querySelector<HTMLInputElement>('[name=subject]');
   const editDue = editForm?.querySelector<HTMLInputElement>('[name=due]');
   const cancelEdit = editForm?.querySelector<HTMLButtonElement>('#draft-edit-cancel');
+  const snoozeForm = document.querySelector<HTMLFormElement>('#draft-snooze-form');
+  const snoozeFields = snoozeForm?.querySelector('fieldset');
+  const snoozeTitle = snoozeForm?.querySelector<HTMLElement>('#draft-snooze-title');
+  const snoozeDate = snoozeForm?.querySelector<HTMLInputElement>('[name=until]');
+  const cancelSnooze = snoozeForm?.querySelector<HTMLButtonElement>('#draft-snooze-cancel');
   const filter = document.querySelector<HTMLSelectElement>('#draft-subject-filter');
   const status = document.getElementById('draft-status');
   const content = document.getElementById('draft-groups');
   if (!panel || !form || !fieldset || !due || !editForm || !editFields || !editTitle || !editSubject ||
-    !editDue || !cancelEdit || !filter || !status || !content) return (_visible: boolean) => {};
+    !editDue || !cancelEdit || !snoozeForm || !snoozeFields || !snoozeTitle || !snoozeDate || !cancelSnooze ||
+    !filter || !status || !content) return (_visible: boolean) => {};
 
   const subjectsSummary = wireSubjectsSummary(panel, subject => {
     if (panel.hidden || filter.disabled) return;
@@ -331,6 +337,42 @@ export function wirePlanner() {
   let drawnDay = '';
   let store: PlannerStore | null = null;
   let editing: DraftTask | null = null;
+  let snoozing: string | null = null;
+  const clearSnooze = () => {
+    snoozing = null;
+    snoozeForm.hidden = true;
+    snoozeFields.disabled = true;
+    snoozeForm.reset();
+    snoozeDate.removeAttribute('min');
+    snoozeTitle.textContent = '';
+  };
+  const focusSnoozeButton = (id: string) => {
+    const button = [...content.querySelectorAll<HTMLButtonElement>('button[data-snooze-draft]')]
+      .find(candidate => candidate.dataset.snoozeDraft === id);
+    (button ?? filter).focus();
+  };
+  const openSnooze = (task: DraftTask) => {
+    if (busy || !store || panel.hidden || task.completed) return;
+    if (editing) {
+      status.textContent = 'Save or cancel the open edit before choosing a snooze date.';
+      editTitle.focus();
+      return;
+    }
+    if (snoozing !== null) {
+      if (snoozing !== task.id) status.textContent = 'Save or cancel the open snooze date first.';
+      snoozeDate.focus();
+      return;
+    }
+    const tomorrow = localDay(new Date(), 1);
+    snoozing = task.id;
+    snoozeTitle.textContent = task.title;
+    snoozeDate.min = tomorrow;
+    snoozeDate.value = task.snoozedUntil && task.snoozedUntil >= tomorrow ? task.snoozedUntil : tomorrow;
+    snoozeForm.hidden = false;
+    snoozeFields.disabled = false;
+    status.textContent = '';
+    snoozeDate.focus();
+  };
   const clearEdit = () => {
     editing = null;
     editForm.hidden = true;
@@ -344,6 +386,11 @@ export function wirePlanner() {
   };
   const openEdit = (task: DraftTask) => {
     if (busy || !store || panel.hidden) return;
+    if (snoozing !== null) {
+      status.textContent = 'Save or cancel the open snooze date before editing a deadline.';
+      snoozeDate.focus();
+      return;
+    }
     if (editing) {
       if (editing.id !== task.id) status.textContent = 'Save or cancel the open edit before editing another deadline.';
       editTitle.focus();
@@ -414,6 +461,13 @@ export function wirePlanner() {
             const now = new Date();
             return { kind: 'snooze', id: task.id, today: localDay(now), until: localDay(now, 1) };
           });
+          const custom = document.createElement('button');
+          custom.type = 'button';
+          custom.textContent = 'Snooze to date';
+          custom.setAttribute('aria-label', `Snooze to date: ${task.title}`);
+          custom.dataset.snoozeDraft = task.id;
+          custom.addEventListener('click', () => openSnooze(task));
+          controls.append(custom);
         }
         control('Remove', { kind: 'remove', id: task.id });
         li.append(text, controls);
@@ -430,12 +484,13 @@ export function wirePlanner() {
     content.replaceChildren(nodes);
   };
 
-  const apply = async (change: DraftChange, focusLabel = '') => {
+  const apply = async (change: DraftChange, focusLabel = '', customSnooze = false) => {
     if (busy || !store || panel.hidden) return;
     const attempt = session;
     busy = true;
     fieldset.disabled = true;
     editFields.disabled = true;
+    snoozeFields.disabled = true;
     status.textContent = '';
     try {
       const result = await store.update(change);
@@ -443,10 +498,13 @@ export function wirePlanner() {
       tasks = result;
       if (change.kind === 'add') { form.reset(); due.value = localDay(new Date()); }
       if (change.kind === 'edit' || (change.kind === 'remove' && editing?.id === change.id)) clearEdit();
+      if (change.kind !== 'add' && change.id === snoozing) clearSnooze();
       draw(change.kind === 'edit');
       status.textContent = change.kind === 'remove' ? 'Draft removed from this browser.' :
-        change.kind === 'edit' ? 'Deadline updated in this browser.' : 'Draft saved in this browser.';
+        change.kind === 'edit' ? 'Deadline updated in this browser.' :
+        customSnooze && change.kind === 'snooze' ? `Snoozed until ${change.until} in this browser.` : 'Draft saved in this browser.';
       if (change.kind === 'edit') focusEditButton(change.id);
+      else if (customSnooze && change.kind === 'snooze') focusSnoozeButton(change.id);
       else if (focusLabel) {
         const existing = [...content.querySelectorAll('button')]
           .find(button => button.getAttribute('aria-label') === focusLabel);
@@ -459,9 +517,32 @@ export function wirePlanner() {
         busy = false;
         fieldset.disabled = false;
         editFields.disabled = editForm.hidden;
+        snoozeFields.disabled = snoozeForm.hidden;
       }
     }
   };
+
+  snoozeForm.addEventListener('submit', event => {
+    event.preventDefault();
+    if (snoozing === null || busy || panel.hidden || snoozeForm.hidden) return;
+    const now = new Date();
+    const today = localDay(now);
+    const until = snoozeDate.value;
+    snoozeDate.min = localDay(now, 1);
+    if (!isLocalDay(until) || until <= today) {
+      status.textContent = 'Choose a snooze date after today. Nothing was changed.';
+      snoozeDate.focus();
+      return;
+    }
+    void apply({ kind: 'snooze', id: snoozing, until, today }, '', true);
+  });
+  cancelSnooze.addEventListener('click', () => {
+    if (snoozing === null || busy || panel.hidden) return;
+    const id = snoozing;
+    clearSnooze();
+    status.textContent = 'Snooze date canceled.';
+    focusSnoozeButton(id);
+  });
 
   editForm.addEventListener('submit', event => {
     event.preventDefault();
@@ -512,6 +593,7 @@ export function wirePlanner() {
       store = null;
       tasks = [];
       clearEdit();
+      clearSnooze();
       form.reset();
       filter.replaceChildren(new Option('All subjects', ''));
       status.textContent = '';
