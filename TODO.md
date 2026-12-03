@@ -46,7 +46,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [x] Show up to 20 recent scheduled Canvas checks in a private Activity panel, including quiet checks, without exposing raw diagnostics or connection details.
 - [x] Notify once when a known Canvas due date passes between successful checks, with the source link and no inference about submission. Prefer a move over a passed-date notice for one assignment.
 - [x] Flag newly observed near-term Canvas deadlines without treating known assignments entering the window as new. Keep only a bounded set of recent assignment IDs.
-- [ ] Flag overlapping study blocks.
+- [x] Flag overlapping manual study blocks on the same date in the browser-local planner. Adjacent times, deadlines, and imported calendar items are not treated as overlapping manual blocks.
 - [x] Bound Workflow retries and stale dispatch attempts. Verify one catch-up refresh rather than a weekday backlog, duplicate suppression, pause during a fetch, all-day deadlines and daylight-saving transitions.
 - [ ] **Verify the first milestone.** With the computer off, change a test deadline in the feed. Confirm the next cloud sync updates Today and publishes one item with the source link.
 

@@ -14,6 +14,10 @@ export type DraftChange =
 export const MAX_DRAFTS = 200;
 export type StudyHours = { start: string; end: string };
 const studyHoursKey = 'study-hours';
+const studyBlocksKey = 'study-blocks';
+export const MAX_STUDY_BLOCKS = 100;
+export type StudyBlock = StudyHours & { id: string; title: string; day: string };
+export type StudyBlockChange = { kind: 'add'; block: StudyBlock } | { kind: 'remove'; id: string };
 const wallTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
 export function validateStudyHours({ start, end }: StudyHours): StudyHours {
@@ -21,6 +25,35 @@ export function validateStudyHours({ start, end }: StudyHours): StudyHours {
     throw new Error('Choose a start time before the end time on the same day.');
   }
   return { start, end };
+}
+
+export function orderedStudyBlocks(blocks: readonly StudyBlock[]): StudyBlock[] {
+  return [...blocks].sort((a, b) => a.day.localeCompare(b.day) || a.start.localeCompare(b.start) ||
+    a.end.localeCompare(b.end) || a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
+}
+
+export function overlappingStudyBlocks(block: StudyBlock, blocks: readonly StudyBlock[]): StudyBlock[] {
+  // A block ending exactly when another starts is not an overlap.
+  return blocks.filter(other => other.id !== block.id && other.day === block.day &&
+    block.start < other.end && other.start < block.end);
+}
+
+function applyStudyBlockChange(blocks: StudyBlock[], change: StudyBlockChange): StudyBlock[] {
+  if (change.kind === 'remove') {
+    if (!blocks.some(block => block.id === change.id)) {
+      throw new Error('That study block is no longer available. Refresh the list.');
+    }
+    return blocks.filter(block => block.id !== change.id);
+  }
+  const { id, day, title: rawTitle } = change.block;
+  const title = rawTitle.trim();
+  if (!/^[a-zA-Z0-9-]{1,64}$/.test(id) || !isLocalDay(day) || !title || title.length > 160) {
+    throw new Error('Enter a title and a valid date for the study block.');
+  }
+  const { start, end } = validateStudyHours(change.block);
+  if (blocks.some(block => block.id === id)) return blocks;
+  if (blocks.length >= MAX_STUDY_BLOCKS) throw new Error('This browser’s study block list is full. Remove a block first.');
+  return [...blocks, { id, day, title, start, end }];
 }
 
 function storedStudyHours(value: unknown): StudyHours | null {
@@ -87,6 +120,8 @@ function apply(drafts: DraftTask[], change: DraftChange): DraftTask[] {
 
 export function openDraftStore(factory: IDBFactory): Promise<{
   read: () => Promise<DraftTask[]>;
+  readStudyBlocks: () => Promise<StudyBlock[]>;
+  updateStudyBlocks: (change: StudyBlockChange) => Promise<StudyBlock[]>;
   readStudyHours: () => Promise<StudyHours | null>;
   writeStudyHours: (value: StudyHours | null) => Promise<void>;
   update: (change: DraftChange) => Promise<DraftTask[]>;
@@ -122,6 +157,26 @@ export function openDraftStore(factory: IDBFactory): Promise<{
           };
         });
       }
+      function accessStudyBlocks(change?: StudyBlockChange): Promise<StudyBlock[]> {
+        return new Promise((finish, fail) => {
+          const tx = db.transaction('planner', change ? 'readwrite' : 'readonly');
+          const table = tx.objectStore('planner');
+          const request = table.get(studyBlocksKey);
+          let output: StudyBlock[] = [];
+          tx.oncomplete = () => finish(output);
+          tx.onabort = () => fail(new Error('Could not use study blocks in this browser.'));
+          request.onsuccess = () => {
+            const current: StudyBlock[] = request.result ?? [];
+            try {
+              output = change ? applyStudyBlockChange(current, change) : current;
+              if (change && output !== current) table.put(output, studyBlocksKey);
+            } catch (error) {
+              fail(error);
+              tx.abort();
+            }
+          };
+        });
+      }
       function readStudyHours(): Promise<StudyHours | null> {
         return new Promise((finish, fail) => {
           const tx = db.transaction('planner', 'readonly');
@@ -142,7 +197,9 @@ export function openDraftStore(factory: IDBFactory): Promise<{
         });
       }
       resolve({
-        read: () => access(), update: change => access(change), readStudyHours, writeStudyHours, close: () => db.close(),
+        read: () => access(), update: change => access(change),
+        readStudyBlocks: () => accessStudyBlocks(), updateStudyBlocks: change => accessStudyBlocks(change),
+        readStudyHours, writeStudyHours, close: () => db.close(),
       });
     };
   });

@@ -119,7 +119,7 @@ try {
   const saveHours = hours.getByRole('button', { name: 'Save study hours' });
   const clearHours = hours.getByRole('button', { name: 'Clear study hours' });
   const hourRequests = [];
-  const trackHours = (request) => hourRequests.push(request.method() + ' ' + new URL(request.url()).pathname);
+  const trackHours = (request) => hourRequests.push(`${request.method()} ${new URL(request.url()).pathname}`);
   await start.fill('16:15');
   await end.fill('18:30');
   page.on('request', trackHours);
@@ -135,6 +135,40 @@ try {
   await page.locator('#study-hours-clear:not([disabled])').waitFor();
   assert.equal(await start.inputValue(), '16:15');
   assert.equal(await end.inputValue(), '18:30');
+
+  const blocks = page.getByRole('region', { name: 'Study blocks on this browser' });
+  const warnings = blocks.locator('.study-block-warning');
+  const blockForm = blocks.getByRole('form', { name: 'Add a study block' });
+  const blockRequests = [];
+  const trackBlocks = (request) => blockRequests.push(request.method() + ' ' + new URL(request.url()).pathname);
+  const collectBlock = async (title, date, start, end, message) => {
+    await blockForm.getByLabel('Block title').fill(title);
+    await blockForm.getByLabel('Block date').fill(date);
+    await blockForm.getByLabel('Block start').fill(start);
+    await blockForm.getByLabel('Block end').fill(end);
+    await blockForm.getByRole('button', { name: 'Add study block' }).click();
+    await blocks.getByText(message, { exact: true }).waitFor();
+  };
+  await blocks.getByText('No study blocks saved in this browser.').waitFor();
+  page.on('request', trackBlocks);
+  const firstBlock = 'Synthetic reading <plain>';
+  const adjacentBlock = 'Synthetic adjacent';
+  const overlapBlock = 'Synthetic overlapping';
+  const validSave = 'Study block saved in this browser.';
+  await collectBlock(firstBlock, '2027-03-12', '16:00', '17:00', validSave);
+  await collectBlock(adjacentBlock, '2027-03-12', '17:00', '18:00', validSave);
+  assert.equal(await warnings.count(), 0);
+  await collectBlock(overlapBlock, '2027-03-12', '16:20', '16:40', 'Study block saved with an overlap.');
+  const overlapWarnings = [`Overlaps ${overlapBlock}`, `Overlaps ${firstBlock}`];
+  assert.deepEqual(await warnings.allTextContents(), overlapWarnings);
+  await collectBlock('Synthetic invalid', '2027-03-12', '21:00', '08:00',
+    'Choose a start time before the end time on the same day.');
+  assert.equal(await blocks.locator('#study-block-list li').count(), 3);
+  page.off('request', trackBlocks);
+  assert.deepEqual(blockRequests, [], 'Saving or rejecting study blocks must not make requests.');
+  await page.reload();
+  await warnings.first().waitFor();
+  assert.deepEqual(await warnings.allTextContents(), overlapWarnings);
 
   const title = 'Synthetic maths practice';
   const submit = page.getByRole('button', { name: 'Add draft' });
@@ -168,6 +202,10 @@ try {
   assert.equal(await page.locator('#study-hours-form [name=start]').inputValue(), '');
   assert.equal(await page.locator('#study-hours-form [name=end]').inputValue(), '');
   assert.equal(await page.locator('#study-hours-status').textContent(), '');
+  assert.equal(await blocks.isVisible(), false);
+  assert.equal(await page.locator('#study-block-list').textContent(), '');
+  assert.equal(await page.locator('#study-block-status').textContent(), '');
+  assert.equal(await page.locator('#study-block-form [name=title]').inputValue(), '');
   assert.equal(await calendar.isVisible(), false);
   assert.equal(await savedCalendar.textContent(), '');
   assert.equal(await inbox.isVisible(), false);
@@ -191,6 +229,16 @@ try {
   page.off('request', trackHours);
   assert.deepEqual(hourRequests, [], 'Clearing preferred hours must not make requests.');
   assert.equal(await clearHours.isDisabled(), true);
+  await warnings.first().waitFor();
+  assert.deepEqual(await warnings.allTextContents(), overlapWarnings);
+  const removeOverlap = blocks.getByRole('button', { name: /^Remove study block: Synthetic overlapping/ });
+  page.on('request', trackBlocks);
+  page.once('dialog', dialog => dialog.accept());
+  await removeOverlap.click();
+  await blocks.getByText('Study block removed from this browser.', { exact: true }).waitFor();
+  page.off('request', trackBlocks);
+  assert.deepEqual(blockRequests, [], 'Removing a study block must not make requests.');
+  assert.equal(await warnings.count(), 0);
   await calendar.getByRole('button', { name: 'Remove saved calendar' }).click();
   await calendar.getByText('Saved calendar removed.').waitFor();
   await page.reload();
@@ -199,6 +247,10 @@ try {
   await page.locator('#study-hours-form fieldset:not([disabled])').waitFor();
   assert.equal(await start.inputValue(), '');
   assert.equal(await end.inputValue(), '');
+  await blocks.getByText(firstBlock, { exact: false }).first().waitFor();
+  assert.equal(await blocks.locator('#study-block-list li').count(), 2);
+  assert.equal(await warnings.count(), 0);
+  console.log('Browser study blocks: nonblocking overlap warnings, adjacent times, local persistence and privacy passed.');
   console.log('Browser preferred study hours: saved locally, invalid edit preserved, hidden at sign-out and explicitly cleared.');
   console.log('Browser calendar: preview without saving, local import, replacement, sign-out, and deletion passed.');
   await page.getByRole('heading', { name: 'Completed' }).waitFor();

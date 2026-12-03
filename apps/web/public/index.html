@@ -89,6 +89,25 @@
           </fieldset>
           <p id="study-hours-status" role="status"></p>
         </form>
+        <section id="study-blocks" aria-labelledby="study-blocks-heading">
+          <h3 id="study-blocks-heading">Study blocks on this browser</h3>
+          <p id="study-block-help">Plan a same-day block in local time. Overlap warnings compare only these blocks,
+            not deadlines, calendar entries or preferred study hours. Nothing syncs or sends reminders.</p>
+          <form id="study-block-form" aria-label="Add a study block" aria-describedby="study-block-help">
+            <fieldset disabled>
+              <legend>New study block</legend>
+              <div class="draft-fields">
+                <label>Block title <input name="title" maxlength="160" required></label>
+                <label>Block date <input type="date" name="day" min="1000-01-01" max="9999-12-31" required></label>
+                <label>Block start <input type="time" name="start" required></label>
+                <label>Block end <input type="time" name="end" required></label>
+              </div>
+              <button type="submit">Add study block</button>
+            </fieldset>
+          </form>
+          <p id="study-block-status" role="status"></p>
+          <div id="study-block-list"></div>
+        </section>
       </section>
       <section id="canvas-connection" class="owner" aria-labelledby="canvas-heading" hidden>
         <h2 id="canvas-heading">Canvas calendar</h2>
