@@ -8,6 +8,11 @@ const offlinePage = `<!doctype html>
 <p>Reconnect and reload this page to open your workspace. This page does not show any drafts or connected data.</p>
 </main></body></html>`;
 
+// Give the first already-open visit the public fallback after normal activation.
+self.addEventListener('activate', event => {
+  event.waitUntil(self.clients.claim());
+});
+
 self.addEventListener('fetch', event => {
   const { request } = event;
   if (request.method !== 'GET' || request.mode !== 'navigate' || request.destination !== 'document' ||
