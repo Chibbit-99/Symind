@@ -28,7 +28,37 @@ and select the folder containing the extracted `manifest.json`. Loading the ZIP
 directly is not supported. Check that Chrome lists **Symind Selection Preview**
 without an installation error, then pin it using the extensions menu.
 
-Use a synthetic HTTP page. For example, save this as `index.html` in a separate
+### Optional Linux launcher
+
+To avoid preparing the fixture and test profile yourself, use Node.js 24,
+`/usr/bin/unzip`, and an externally supplied Linux build of
+[Chrome for Testing](https://github.com/GoogleChromeLabs/chrome-for-testing).
+Use one official, versioned archive rather than an unpinned channel alias;
+record its digest with your test result. The script checks the binary's full
+reported version. It does not download or install Chrome.
+
+```sh
+# Checks archive extraction and the synthetic server without launching a browser.
+node scripts/extension-toolbar-manual.mjs --preflight
+# Replace both arguments with the exact local binary path and its pinned version.
+node scripts/extension-toolbar-manual.mjs /absolute/path/to/chrome X.Y.Z.W
+```
+
+Use a non-root interactive Linux desktop with Chrome's normal sandbox. The
+launcher opens only the synthetic fixture in a disposable profile and prints
+the extracted ZIP folder and hash. Stay in that window without signing in
+or opening unrelated sites. Its rejecting local HTTP proxy is not OS-level
+network isolation. In that browser, use **Load unpacked** and pin the action
+as above. Run the checks below from step 1 without starting a separate fixture
+server. Close Chrome when finished; the launcher stops the fixture server
+and removes the temporary files. Ctrl+C or the 15-minute timeout aborts the
+run and cleans up the launched browser and files. This is an operator check:
+the script does not click the toolbar, inspect the popup, or record a pass.
+
+### Synthetic fixture and manual checks
+
+The Linux launcher provides the following fixture out of the box. Otherwise,
+use a synthetic HTTP page. For example, save this as `index.html` in a separate
 empty fixture folder (not the extracted extension folder):
 
 ```html
@@ -39,7 +69,9 @@ empty fixture folder (not the extracted extension folder):
 <textarea>Synthetic editor text.</textarea>
 ```
 
-From only that fixture folder, run `python3 -m http.server 8765 --bind 127.0.0.1`
+If you are not using the launcher, run from only that fixture folder:
+
+`python3 -m http.server 8765 --bind 127.0.0.1`
 (or `py -m http.server 8765 --bind 127.0.0.1` on Windows). Open
 `http://127.0.0.1:8765/` in the clean Chrome profile.
 
@@ -55,8 +87,8 @@ From only that fixture folder, run `python3 -m http.server 8765 --bind 127.0.0.1
    selection**. Confirm no editor text appears. Close and reopen the popup
    to check that it did not keep any previous preview.
 4. Record the Chrome version and OS, the ZIP SHA-256, and which checks passed.
-   Remove the extension and disposable profile, stop the fixture server and
-   remove the temporary files.
+   If you set up the fixture manually, remove the extension and disposable
+   profile, stop the fixture server, and remove the temporary files.
 
 Use `node --test test/extension-zip.test.ts` for reproducibility, exact
 archive content and failure checks. The Linux extraction test invokes an
