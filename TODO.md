@@ -23,7 +23,8 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 - [ ] Apply the [Symind UI Lab design reference](docs/design/ui-lab/README.md) to the live web app. Adapt navigation, cards, and light/dark and mobile layouts to actual planner states; retain owner sign-in, real connections, and accessible interactions. Do not ship the mock data or mock actions.
 
 - [x] Add a browser-local Today and upcoming list with a subject filter, manual deadlines, completion, and snoozing. Keep these drafts in IndexedDB, not D1.
-- [ ] Add full Subjects, Goals, and Activity views and preferred study hours. Take any manual data cloud transfer through explicit owner opt-in.
+- [x] Save and clear one preferred study-hours window locally in the browser. Keep preferences separate from drafts and never sync them by default.
+- [ ] Add full Subjects, Goals, and Activity views. Take any manual data cloud transfer through explicit owner opt-in.
 - [x] Preview a one-time `.ics` file locally in the browser without uploading or saving it. Verify bounded parsing, skipped entries, all-day dates, and source links with synthetic calendar tests.
 - [x] Add owner-only save and disconnect for one encrypted Canvas feed, restricted to an explicitly configured hosted Canvas origin. No outbound requests yet.
 - [x] Implement a bounded internal Canvas reader and test synthetic snapshots for a changed deadline at unchanged UID and SEQUENCE. Keep it disconnected from runtime routes until the scheduled pipeline is ready.

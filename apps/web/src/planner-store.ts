@@ -12,6 +12,23 @@ export type DraftChange =
   | { kind: 'complete' | 'reopen' | 'remove' | 'unsnooze'; id: string }
   | { kind: 'snooze'; id: string; until: string; today: string };
 export const MAX_DRAFTS = 200;
+export type StudyHours = { start: string; end: string };
+const studyHoursKey = 'study-hours';
+const wallTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
+
+export function validateStudyHours({ start, end }: StudyHours): StudyHours {
+  if (!wallTime.test(start) || !wallTime.test(end) || start >= end) {
+    throw new Error('Choose a start time before the end time on the same day.');
+  }
+  return { start, end };
+}
+
+function storedStudyHours(value: unknown): StudyHours | null {
+  if (!value || typeof value !== 'object' || !('start' in value) || !('end' in value) ||
+    typeof value.start !== 'string' || typeof value.end !== 'string') return null;
+  try { return validateStudyHours({ start: value.start, end: value.end }); }
+  catch { return null; }
+}
 
 export function isLocalDay(value: string): boolean {
   if (!/^[1-9]\d{3}-\d{2}-\d{2}$/.test(value)) return false;
@@ -70,6 +87,8 @@ function apply(drafts: DraftTask[], change: DraftChange): DraftTask[] {
 
 export function openDraftStore(factory: IDBFactory): Promise<{
   read: () => Promise<DraftTask[]>;
+  readStudyHours: () => Promise<StudyHours | null>;
+  writeStudyHours: (value: StudyHours | null) => Promise<void>;
   update: (change: DraftChange) => Promise<DraftTask[]>;
   close: () => void;
 }> {
@@ -103,7 +122,28 @@ export function openDraftStore(factory: IDBFactory): Promise<{
           };
         });
       }
-      resolve({ read: () => access(), update: change => access(change), close: () => db.close() });
+      function readStudyHours(): Promise<StudyHours | null> {
+        return new Promise((finish, fail) => {
+          const tx = db.transaction('planner', 'readonly');
+          const request = tx.objectStore('planner').get(studyHoursKey);
+          tx.oncomplete = () => finish(storedStudyHours(request.result));
+          tx.onabort = () => fail(new Error('Could not read preferred study hours from this browser.'));
+        });
+      }
+      async function writeStudyHours(value: StudyHours | null): Promise<void> {
+        const hours = value === null ? null : validateStudyHours(value);
+        await new Promise<void>((finish, fail) => {
+          const tx = db.transaction('planner', 'readwrite');
+          const table = tx.objectStore('planner');
+          tx.oncomplete = () => finish();
+          tx.onabort = () => fail(new Error('Could not save preferred study hours in this browser.'));
+          if (hours === null) table.delete(studyHoursKey);
+          else table.put(hours, studyHoursKey);
+        });
+      }
+      resolve({
+        read: () => access(), update: change => access(change), readStudyHours, writeStudyHours, close: () => db.close(),
+      });
     };
   });
 }
