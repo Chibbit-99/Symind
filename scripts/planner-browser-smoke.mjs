@@ -22,7 +22,8 @@ async function assertOwnerPresentationCleared(page) {
     assert.equal(await page.locator('#' + panel).isVisible(), false, 'Owner panel must be hidden: ' + panel);
   }
   for (const item of ['draft-groups', 'subjects-summary', 'subjects-status', 'weekly-agenda-days',
-    'next-study-status', 'study-block-list', 'study-slot-status', 'calendar-saved-items', 'calendar-saved-meta',
+    'next-study-status', 'study-block-list', 'study-slot-status', 'draft-capacity', 'study-block-capacity',
+    'calendar-saved-items', 'calendar-saved-meta',
     'calendar-items', 'canvas-status', 'goal-status', 'today-canvas-deadlines', 'today-canvas-freshness',
     'inbox-items', 'activity-items', 'focus-status', 'quick-review-prompt', 'quick-review-answer', 'quick-review-status']) {
     assert.equal(await page.locator('#' + item).textContent(), '', 'Owner content must be cleared: ' + item);
@@ -1731,11 +1732,19 @@ try {
           tx.oncomplete = resolve;
           tx.onabort = () => reject(tx.error);
           const rows = tx.objectStore('planner');
+          const otherDrafts = Array.from({ length: 199 }, (_, index) => ({
+            id: 'capacity-draft-' + index, title: 'Synthetic capacity draft ' + index, subject: 'Synthetic other subject',
+            dueDate: '2027-03-11', completed: index % 2 === 0, snoozedUntil: index % 2 === 0 ? null : '2027-03-16',
+          }));
           rows.put([{ id: 'reopen-draft', title: 'Synthetic recovered deadline', subject: 'Synthetic local subject',
-            dueDate: '2027-03-11', completed: false, snoozedUntil: null }], 'drafts');
+            dueDate: '2027-03-11', completed: false, snoozedUntil: null }, ...otherDrafts], 'drafts');
           rows.put({ start: '14:00', end: '17:00' }, 'study-hours');
+          const otherBlocks = Array.from({ length: 99 }, (_, index) => ({
+            id: 'capacity-block-' + index, title: 'Synthetic capacity block ' + index,
+            day: new Date(Date.UTC(2027, 4, index + 1)).toISOString().slice(0, 10), start: '15:00', end: '16:00',
+          }));
           rows.put([{ id: 'reopen-block', title: 'Synthetic recovered block', day: '2027-03-11',
-            start: '15:00', end: '16:00' }], 'study-blocks');
+            start: '15:00', end: '16:00' }, ...otherBlocks], 'study-blocks');
         });
       } finally { db.close(); }
       Object.assign(window.plannerStorageFixture, { mode: 'deny', opens: 0 });
@@ -1754,12 +1763,16 @@ try {
     const subjectSummary = deniedPage.locator('#subjects-summary');
     const retry = deniedPage.getByRole('button', { name: 'Retry local planner storage' });
     const draftStatus = deniedPage.locator('#draft-status');
+    const draftCapacity = deniedPage.locator('#draft-capacity');
+    const blockCapacity = deniedPage.locator('#study-block-capacity');
     const opens = () => deniedPage.evaluate(() => window.plannerStorageFixture.opens);
     const setMode = mode => deniedPage.evaluate(next => { window.plannerStorageFixture.mode = next; }, mode);
     await signIn();
     await unavailableSubjects.getByText('Manual subjects could not be read from browser storage.', { exact: true }).waitFor();
     assert.equal(await subjectSummary.textContent(), '');
     assert.equal(await unavailableSubjects.getByRole('button').count(), 0);
+    assert.equal(await draftCapacity.textContent(), 'Manual deadline count unavailable.');
+    assert.equal(await blockCapacity.textContent(), 'Manual study block count unavailable.');
     assert.equal(await opens(), 1);
     const retryRequests = [];
     const observe = request => retryRequests.push(request.method());
@@ -1769,6 +1782,8 @@ try {
     assert.equal(await draftStatus.textContent(), 'Browser storage is unavailable. Drafts cannot be saved.');
     assert.equal(await subjectSummary.textContent(), '');
     assert.equal(await unavailableSubjects.getByRole('button').count(), 0);
+    assert.equal(await draftCapacity.textContent(), 'Manual deadline count unavailable.');
+    assert.equal(await blockCapacity.textContent(), 'Manual study block count unavailable.');
     await setMode('allow');
     // Becoming visible or online must not start a background retry.
     await deniedPage.evaluate(() => {
@@ -1787,8 +1802,46 @@ try {
     assert.equal(await deniedPage.locator('#study-hours-form [name=end]').inputValue(), '17:00');
     assert.equal(await opens(), 3);
     assert.equal(await retry.isVisible(), false);
-    await assertFocused(deniedPage.getByLabel('Filter by subject'));
-    assert.deepEqual(retryRequests, [], 'Local storage retry must not make network requests.');
+    const subjectFilter = deniedPage.getByLabel('Filter by subject');
+    await assertFocused(subjectFilter);
+    const fullDrafts = 'Manual deadlines in this browser: 200 of 200 saved, including completed and snoozed. Last loaded count. Remove a draft to make room.';
+    const fullBlocks = 'Manual study blocks in this browser: 100 of 100 saved. Last loaded count. Remove a block to make room.';
+    assert.equal(await draftCapacity.textContent(), fullDrafts);
+    assert.equal(await blockCapacity.textContent(), fullBlocks);
+    await subjectFilter.selectOption('Synthetic local subject');
+    assert.equal(await deniedPage.locator('#draft-groups li').count(), 1);
+    assert.equal(await draftCapacity.textContent(), fullDrafts);
+
+    const deadlineForm = deniedPage.getByRole('form', { name: 'Add a manual deadline' });
+    await deadlineForm.getByLabel('Title', { exact: true }).fill('Synthetic over-capacity deadline');
+    await deadlineForm.getByLabel('Due date', { exact: true }).fill('2027-03-11');
+    await deadlineForm.getByRole('button', { name: 'Add draft' }).click();
+    await deniedPage.getByText('The browser draft list is full. Remove a draft first.', { exact: true }).waitFor();
+    assert.equal(await deadlineForm.getByLabel('Title', { exact: true }).inputValue(), 'Synthetic over-capacity deadline');
+    assert.equal(await draftCapacity.textContent(), fullDrafts);
+    deniedPage.once('dialog', dialog => dialog.accept());
+    await deniedPage.getByRole('button', { name: 'Remove: Synthetic recovered deadline', exact: true }).click();
+    await deniedPage.getByText('Draft removed from this browser.', { exact: true }).waitFor();
+    assert.equal(await draftCapacity.textContent(),
+      'Manual deadlines in this browser: 199 of 200 saved, including completed and snoozed. Last loaded count.');
+
+    const blocksForm = deniedPage.getByRole('form', { name: 'Add a study block' });
+    await blocksForm.getByLabel('Block title').fill('Synthetic over-capacity block');
+    await blocksForm.getByLabel('Block date').fill('2027-03-11');
+    await blocksForm.getByLabel('Block start').fill('13:00');
+    await blocksForm.getByLabel('Block end').fill('14:00');
+    await blocksForm.getByRole('button', { name: 'Add study block' }).click();
+    await deniedPage.getByText('This browser’s study block list is full. Remove a block first.', { exact: true }).waitFor();
+    assert.equal(await blocksForm.getByLabel('Block title').inputValue(), 'Synthetic over-capacity block');
+    assert.equal(await blockCapacity.textContent(), fullBlocks);
+    deniedPage.once('dialog', dialog => dialog.accept());
+    await deniedPage.getByRole('button', {
+      name: 'Remove study block: Synthetic recovered block · 2027-03-11 · 15:00–16:00', exact: true,
+    }).click();
+    await deniedPage.getByText('Study block removed from this browser.', { exact: true }).waitFor();
+    assert.equal(await blockCapacity.textContent(),
+      'Manual study blocks in this browser: 99 of 100 saved. Last loaded count.');
+    assert.deepEqual(retryRequests, [], 'Local capacity checks and storage retry must not make network requests.');
     deniedPage.off('request', observe);
 
     await setMode('deny');
@@ -1803,6 +1856,8 @@ try {
     await retry.press('Enter');
     await deniedPage.waitForFunction(() => typeof window.plannerStorageFixture.release === 'function');
     assert.equal(await retry.getAttribute('aria-disabled'), 'true');
+    assert.equal(await draftCapacity.textContent(), 'Reading saved manual deadline count…');
+    assert.equal(await blockCapacity.textContent(), 'Reading saved manual study block count…');
     await retry.dispatchEvent('click');
     assert.equal(await opens(), 5);
     assert.deepEqual(retryRequests, [], 'Pending and duplicate retry clicks must not make requests.');
@@ -1816,7 +1871,7 @@ try {
     assert.equal(await subjectSummary.textContent(), '');
     assert.equal(await opens(), 5);
     assert.deepEqual(offOrigin, []);
-    console.log('Browser local storage: explicit retry, existing drafts/hours/blocks recovery, and stale sign-out handle passed.');
+    console.log('Browser local storage: retry, capacity counts and full writes, removals, and signed-out stale guard passed.');
   } finally {
     await deniedStorage.close();
   }

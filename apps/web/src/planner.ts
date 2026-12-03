@@ -1,4 +1,6 @@
-import { isLocalDay, localDay, openDraftStore, orderedStudyBlocks, overlappingStudyBlocks, tasksForView } from './planner-store.ts';
+import {
+  isLocalDay, localDay, MAX_DRAFTS, MAX_STUDY_BLOCKS, openDraftStore, orderedStudyBlocks, overlappingStudyBlocks, tasksForView,
+} from './planner-store.ts';
 import type { DraftChange, DraftTask, StudyBlock, StudyBlockChange, StudyHours } from './planner-store.ts';
 import { nextStudyAction } from './next-study-action.ts';
 import { wireStudySlot } from './study-slot.ts';
@@ -294,10 +296,12 @@ export function wirePlanner() {
   const filter = document.querySelector<HTMLSelectElement>('#draft-subject-filter');
   const status = document.getElementById('draft-status');
   const retry = document.querySelector<HTMLButtonElement>('#draft-retry-storage');
+  const draftCapacity = document.getElementById('draft-capacity');
+  const blockCapacity = document.getElementById('study-block-capacity');
   const content = document.getElementById('draft-groups');
   if (!panel || !form || !fieldset || !due || !editForm || !editFields || !editTitle || !editSubject ||
     !editDue || !cancelEdit || !snoozeForm || !snoozeFields || !snoozeTitle || !snoozeDate || !cancelSnooze ||
-    !filter || !status || !retry || !content) return (_visible: boolean) => {};
+    !filter || !status || !retry || !draftCapacity || !blockCapacity || !content) return (_visible: boolean) => {};
 
   const subjectsSummary = wireSubjectsSummary(panel, subject => {
     if (panel.hidden || filter.disabled) return;
@@ -312,6 +316,9 @@ export function wirePlanner() {
   let tasks: DraftTask[] = [];
   let agendaTasksReady = false;
   let agendaBlocks: StudyBlock[] | null = null;
+  const setCapacity = (element: HTMLElement, text: string) => {
+    if (element.textContent !== text) element.textContent = text;
+  };
   const drawNextAction = (now = new Date()) => {
     if (!panel.hidden && nextAction && agendaTasksReady && agendaBlocks !== null) {
       nextAction.draw(nextStudyAction(tasks, agendaBlocks, now), now);
@@ -326,9 +333,12 @@ export function wirePlanner() {
   };
   const studyBlocks = wireStudyBlocks(panel, blocks => {
     agendaBlocks = blocks;
+    const full = blocks.length >= MAX_STUDY_BLOCKS ? ' Remove a block to make room.' : '';
+    setCapacity(blockCapacity, `Manual study blocks in this browser: ${blocks.length} of ${MAX_STUDY_BLOCKS} saved. Last loaded count.${full}`);
     slot?.setBlocks(blocks);
     drawAgenda();
   }, () => {
+    setCapacity(blockCapacity, 'Manual study block count unavailable.');
     agenda?.unavailable();
     nextAction?.clear('Your local plan could not be read.');
     slot?.unavailable();
@@ -413,7 +423,12 @@ export function wirePlanner() {
     const today = localDay(now);
     drawnDay = today;
     drawAgenda(now);
-    if (agendaTasksReady) subjectsSummary?.draw(summarizeManualSubjects(tasks, today));
+    if (agendaTasksReady) {
+      const full = tasks.length >= MAX_DRAFTS ? ' Remove a draft to make room.' : '';
+      setCapacity(draftCapacity, `Manual deadlines in this browser: ${tasks.length} of ${MAX_DRAFTS} saved, ` +
+        `including completed and snoozed. Last loaded count.${full}`);
+      subjectsSummary?.draw(summarizeManualSubjects(tasks, today));
+    }
     const active = filter.value;
     const subjectNames = tasks.map(task => task.subject);
     if (preserveFilter) subjectNames.push(active);
@@ -581,6 +596,8 @@ export function wirePlanner() {
     // Keep an explicit retry keyboard-focusable while rejecting duplicate clicks.
     retry.setAttribute('aria-disabled', 'true');
     status.textContent = 'Reading drafts from this browser…';
+    setCapacity(draftCapacity, 'Reading saved manual deadline count…');
+    setCapacity(blockCapacity, 'Reading saved manual study block count…');
     try {
       const db = await openDraftStore(window.indexedDB);
       if (attempt !== session) { db.close(); return; }
@@ -601,7 +618,11 @@ export function wirePlanner() {
       if (attempt !== session) return;
       status.textContent = 'Browser storage is unavailable. Drafts cannot be saved.';
       retry.hidden = store !== null;
-      if (!store) slot?.unavailable();
+      setCapacity(draftCapacity, 'Manual deadline count unavailable.');
+      if (!store) {
+        setCapacity(blockCapacity, 'Manual study block count unavailable.');
+        slot?.unavailable();
+      }
       agenda?.unavailable();
       subjectsSummary?.clear('Manual subjects could not be read from browser storage.');
       nextAction?.clear('Your local plan could not be read.');
@@ -642,6 +663,8 @@ export function wirePlanner() {
     retry.hidden = true;
     retry.removeAttribute('aria-disabled');
     if (!visible) {
+      setCapacity(draftCapacity, '');
+      setCapacity(blockCapacity, '');
       store?.close();
       store = null;
       tasks = [];
