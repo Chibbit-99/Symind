@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  beginQuickReview, parseQuickReview, quickReviewView, retryQuickReview, revealQuickReview, scoreQuickReview,
+  addQuickReviewHints, beginQuickReview, parseQuickReview, quickReviewView, retryQuickReview,
+  revealQuickReview, revealQuickReviewHint, scoreQuickReview,
 } from '../apps/web/src/quick-review.ts';
 
 test('accepts bounded manual pipes or pasted tab-separated pairs, preserving literal text', () => {
@@ -86,4 +87,57 @@ test('an opted-in round with no misses retains no cards', () => {
   assert.equal(retryQuickReview(done), done);
   assert.doesNotMatch(JSON.stringify(done), /Private answer/);
   assert.equal(retryQuickReview(null), null);
+});
+
+test('separate hints preserve literal pipes and blank positions in existing pairs', () => {
+  const parsed = parseQuickReview('First | A|B\nSecond\tX|Y\nThird | unchanged');
+  assert(parsed.ok);
+  assert.deepEqual(parsed.cards.map(card => card.answer), ['A|B', 'X|Y', 'unchanged']);
+  const withHints = addQuickReviewHints(parsed.cards, 'Literal <hint> | with pipe\r\n\r\nThird cue\r\n');
+  assert.deepEqual(withHints, { ok: true, cards: [
+    { prompt: 'First', answer: 'A|B', hint: 'Literal <hint> | with pipe' },
+    { prompt: 'Second', answer: 'X|Y' },
+    { prompt: 'Third', answer: 'unchanged', hint: 'Third cue' },
+  ] });
+  assert.deepEqual(addQuickReviewHints(parsed.cards, ' \n'), { ok: true, cards: parsed.cards });
+  assert.doesNotMatch(JSON.stringify(parsed.cards), /with pipe|Third cue/);
+});
+
+test('optional hints reject oversized, out-of-range and invalid rows without echoing input', () => {
+  const parsed = parseQuickReview('One | Answer');
+  assert(parsed.ok);
+  assert.deepEqual(addQuickReviewHints(parsed.cards, 'One cue\nSecond unwanted cue'), { ok: false, code: 'too-many' });
+  assert.deepEqual(addQuickReviewHints(parsed.cards, 'x'.repeat(241)), { ok: false, code: 'bad-line', line: 1 });
+  assert.deepEqual(addQuickReviewHints(parsed.cards, 'Control\tvalue'), { ok: false, code: 'bad-line', line: 1 });
+  assert.deepEqual(addQuickReviewHints(parsed.cards, 'x'.repeat(2419)), { ok: false, code: 'too-long' });
+  const ten = parseQuickReview(Array.from({ length: 10 }, () => 'Pair | Answer').join('\n'));
+  assert(ten.ok);
+  assert.equal(addQuickReviewHints(ten.cards, Array.from({ length: 10 }, () => 'x'.repeat(240)).join('\r\n')).ok, true);
+});
+
+test('hint and answer need separate actions, and the retry re-hides both', () => {
+  const cards = [{ prompt: 'Question', hint: 'Private cue', answer: 'Private answer' }];
+  const first = beginQuickReview(cards, true);
+  assert.deepEqual(quickReviewView(first), { kind: 'card', number: 1, total: 1, prompt: 'Question', hasHint: true });
+  assert.equal(scoreQuickReview(first, 'needs-practice'), first);
+  const hinted = revealQuickReviewHint(first);
+  assert.deepEqual(quickReviewView(hinted), {
+    kind: 'card', number: 1, total: 1, prompt: 'Question', hasHint: true, hint: 'Private cue',
+  });
+  assert.equal(revealQuickReviewHint(hinted), hinted);
+  const answer = revealQuickReview(hinted);
+  assert.deepEqual(quickReviewView(answer), { kind: 'card', number: 1, total: 1, prompt: 'Question', answer: 'Private answer' });
+  assert.equal(revealQuickReviewHint(answer), answer);
+  assert.deepEqual(quickReviewView(revealQuickReview(first)), quickReviewView(answer)); // Can skip hint.
+
+  const done = scoreQuickReview(answer, 'needs-practice');
+  assert.doesNotMatch(JSON.stringify(quickReviewView(done)), /Private cue|Private answer/);
+  const again = retryQuickReview(done);
+  assert.deepEqual(quickReviewView(again), quickReviewView(first));
+  assert.doesNotMatch(JSON.stringify(quickReviewView(revealQuickReviewHint(again))), /Private answer/);
+  const finish = scoreQuickReview(revealQuickReview(again), 'needs-practice');
+  assert.equal(retryQuickReview(finish), finish);
+  assert.doesNotMatch(JSON.stringify(finish), /Private cue|Private answer/);
+  const withoutHint = beginQuickReview([{ prompt: 'Plain', answer: 'Hidden' }]);
+  assert.equal(revealQuickReviewHint(withoutHint), withoutHint);
 });

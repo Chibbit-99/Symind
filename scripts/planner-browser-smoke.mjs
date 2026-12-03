@@ -1610,6 +1610,9 @@ try {
     const got = reviewPage.locator('#quick-review-got');
     const needs = panel.getByRole('button', { name: 'Needs practice' });
     const keepMissed = panel.locator('#quick-review-keep-missed');
+    const hints = panel.getByLabel('Optional hints', { exact: true });
+    const hint = panel.locator('#quick-review-hint');
+    const revealHint = panel.getByRole('button', { name: 'Reveal hint', exact: true });
     const retryMissed = panel.locator('#quick-review-retry');
     const requests = [];
     const observe = request => requests.push(request.method() + ' ' + new URL(request.url()).pathname);
@@ -1674,10 +1677,51 @@ try {
     assert.equal(await input.inputValue(), '');
     assert.equal(await keepMissed.isChecked(), false);
 
+    const hintedPairs = 'Synthetic hinted | A|B\nSynthetic skipped\tX|Y';
+    await input.fill(hintedPairs);
+    await hints.fill('Hint with | pipe\n<em>Unopened hint</em>\nUnexpected extra hint');
+    await startReview.click();
+    await panel.getByText('Use at most one hint line for each pair.', { exact: true }).waitFor();
+    assert.equal(await input.inputValue(), hintedPairs);
+    await assertFocused(hints);
+    assert.equal(await answer.textContent(), '');
+    await hints.fill('<em>Hint with | pipe</em>\n<em>Unopened hint</em>');
+    await startReview.press('Enter');
+    await assertFocused(prompt);
+    assert.equal(await hints.inputValue(), '');
+    assert.equal(await hint.textContent(), '');
+    assert.equal(await answer.textContent(), '');
+    assert.doesNotMatch(await panel.innerHTML(), /Hint with|Unopened hint|A\|B|X\|Y/);
+    await reviewPage.keyboard.press('Tab');
+    await assertFocused(revealHint);
+    await revealHint.press('Enter');
+    await assertFocused(hint);
+    assert.equal(await hint.textContent(), '<em>Hint with | pipe</em>');
+    assert.equal(await hint.locator('em').count(), 0);
+    assert.equal(await answer.textContent(), '');
+    await reviewPage.keyboard.press('Tab');
+    await assertFocused(reveal);
+    await reveal.press('Enter');
+    assert.equal(await hint.textContent(), '');
+    assert.equal(await answer.textContent(), 'A|B');
+    await got.click();
+    assert.equal(await hint.textContent(), '');
+    assert.equal(await answer.textContent(), '');
+    await reveal.press('Enter'); // Skip the second card's hint.
+    assert.equal(await hint.textContent(), '');
+    assert.equal(await revealHint.isVisible(), false);
+    assert.equal(await answer.textContent(), 'X|Y');
+    assert.doesNotMatch(await panel.innerHTML(), /Unopened hint/);
+    await got.click();
+    await panel.getByRole('button', { name: 'Start over' }).click();
+
     await keepMissed.check();
     await input.fill(pairs + '\nSynthetic third | Literal third answer');
+    await hints.fill('Synthetic first retry cue\n\nSynthetic third retry cue');
     await startReview.click();
     assert.equal(await keepMissed.isChecked(), false);
+    await revealHint.press('Enter');
+    assert.equal(await hint.textContent(), 'Synthetic first retry cue');
     await reveal.click();
     await needs.click();
     await reveal.click();
@@ -1695,7 +1739,11 @@ try {
     assert.equal(await status.textContent(), 'Card 1 of 2.');
     assert.equal(await prompt.textContent(), 'Synthetic first');
     assert.equal(await answer.textContent(), '');
-    assert.doesNotMatch(await body.innerHTML(), /Literal first answer|Literal second answer|Literal third answer/);
+    assert.equal(await hint.textContent(), '');
+    assert.doesNotMatch(await body.innerHTML(), /Literal first answer|Literal second answer|Literal third answer|retry cue/);
+    await revealHint.press('Enter');
+    assert.equal(await hint.textContent(), 'Synthetic first retry cue');
+    assert.equal(await answer.textContent(), '');
     await reveal.click();
     assert.equal(await answer.textContent(), '<b>Literal first answer</b>');
     await needs.click();
@@ -1714,6 +1762,7 @@ try {
     const finishWithOptedInMiss = async () => {
       await keepMissed.check();
       await input.fill('Synthetic retained prompt | Synthetic retained answer');
+      await hints.fill('Synthetic retained optional hint');
       await startReview.click();
       await reveal.click();
       await needs.click();
@@ -1733,6 +1782,8 @@ try {
     assert.equal(await input.inputValue(), '');
     assert.equal(await retryMissed.isVisible(), false);
     assert.equal(await keepMissed.isChecked(), false);
+    assert.equal(await hints.inputValue(), '');
+    assert.equal(await hint.textContent(), '');
     reviewPage.off('request', observe);
     assert.deepEqual(requests, [], 'Quick review must not make network requests.');
 
@@ -1751,7 +1802,9 @@ try {
 
     await keepMissed.check();
     await input.fill(pairs);
+    await hints.fill('Synthetic sign-out hint\nUnrevealed sign-out hint');
     await startReview.click();
+    await revealHint.press('Enter');
     await reveal.click();
     await needs.click();
     await reveal.click();
@@ -1815,7 +1868,9 @@ try {
     assert.equal(await answer.textContent(), '');
     assert.equal(await retryMissed.isVisible(), false);
     assert.equal(await keepMissed.isChecked(), false);
-    console.log('Browser Quick review: opt-in missed-only retry, one round, hidden answers and lifecycle clearing passed.');
+    assert.equal(await hints.inputValue(), '');
+    assert.equal(await hint.textContent(), '');
+    console.log('Browser Quick review: literal hints and answers, opt-in retry, keyboard, privacy and lifecycle clearing passed.');
 
     await input.fill('Synthetic unsent | Unsaved answer');
     await reviewPage.getByRole('button', { name: 'Sign out' }).click();
