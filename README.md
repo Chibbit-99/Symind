@@ -1,6 +1,6 @@
 # Symind
 
-A private, self-hosted study agent. See [PLAN.md](PLAN.md) and [TODO.md](TODO.md).
+A private, self-hosted study agent for any subject. See [PLAN.md](PLAN.md) and [TODO.md](TODO.md).
 
 ## Development
 
