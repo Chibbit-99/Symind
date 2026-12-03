@@ -293,10 +293,11 @@ export function wirePlanner() {
   const cancelSnooze = snoozeForm?.querySelector<HTMLButtonElement>('#draft-snooze-cancel');
   const filter = document.querySelector<HTMLSelectElement>('#draft-subject-filter');
   const status = document.getElementById('draft-status');
+  const retry = document.querySelector<HTMLButtonElement>('#draft-retry-storage');
   const content = document.getElementById('draft-groups');
   if (!panel || !form || !fieldset || !due || !editForm || !editFields || !editTitle || !editSubject ||
     !editDue || !cancelEdit || !snoozeForm || !snoozeFields || !snoozeTitle || !snoozeDate || !cancelSnooze ||
-    !filter || !status || !content) return (_visible: boolean) => {};
+    !filter || !status || !retry || !content) return (_visible: boolean) => {};
 
   const subjectsSummary = wireSubjectsSummary(panel, subject => {
     if (panel.hidden || filter.disabled) return;
@@ -335,6 +336,7 @@ export function wirePlanner() {
   let session = 0;
   let busy = false;
   let drawnDay = '';
+  let opening = false;
   let store: PlannerStore | null = null;
   let editing: DraftTask | null = null;
   let snoozing: string | null = null;
@@ -573,6 +575,54 @@ export function wirePlanner() {
       subject: String(fields.get('subject') ?? ''), dueDate: due.value } });
   });
 
+  const loadStorage = async (attempt: number) => {
+    if (opening || store || panel.hidden || attempt !== session) return;
+    opening = true;
+    // Keep an explicit retry keyboard-focusable while rejecting duplicate clicks.
+    retry.setAttribute('aria-disabled', 'true');
+    status.textContent = 'Reading drafts from this browser…';
+    try {
+      const db = await openDraftStore(window.indexedDB);
+      if (attempt !== session) { db.close(); return; }
+      store = db;
+      void studyHours?.show(db);
+      void studyBlocks?.show(db);
+      const result = await db.read();
+      if (attempt !== session) return;
+      tasks = result;
+      agendaTasksReady = true;
+      draw();
+      fieldset.disabled = false;
+      filter.disabled = false;
+      status.textContent = '';
+      if (document.activeElement === retry) filter.focus();
+      retry.hidden = true;
+    } catch {
+      if (attempt !== session) return;
+      status.textContent = 'Browser storage is unavailable. Drafts cannot be saved.';
+      retry.hidden = store !== null;
+      if (!store) slot?.unavailable();
+      agenda?.unavailable();
+      subjectsSummary?.clear('Manual subjects could not be read from browser storage.');
+      nextAction?.clear('Your local plan could not be read.');
+    } finally {
+      if (attempt === session) {
+        opening = false;
+        retry.removeAttribute('aria-disabled');
+      }
+    }
+  };
+
+  retry.addEventListener('click', () => {
+    if (retry.hidden || opening || store || panel.hidden) return;
+    // A root open failure never provided a usable local handle or form values.
+    slot?.reset(true);
+    agenda?.clear();
+    subjectsSummary?.clear('Reading manual deadlines from this browser…');
+    nextAction?.clear('Reading your local plan…');
+    void loadStorage(session);
+  });
+
   return (visible: boolean) => {
     if (visible === !panel.hidden) return;
     const attempt = ++session;
@@ -588,6 +638,9 @@ export function wirePlanner() {
     fieldset.disabled = true;
     filter.disabled = true;
     busy = false;
+    opening = false;
+    retry.hidden = true;
+    retry.removeAttribute('aria-disabled');
     if (!visible) {
       store?.close();
       store = null;
@@ -601,31 +654,6 @@ export function wirePlanner() {
       return;
     }
     due.value = localDay(new Date());
-    status.textContent = 'Reading drafts from this browser…';
-    void (async () => {
-      try {
-        const db = await openDraftStore(window.indexedDB);
-        if (attempt !== session) { db.close(); return; }
-        store = db;
-        void studyHours?.show(db);
-        void studyBlocks?.show(db);
-        const result = await db.read();
-        if (attempt !== session) return;
-        tasks = result;
-        agendaTasksReady = true;
-        draw();
-        fieldset.disabled = false;
-        filter.disabled = false;
-        status.textContent = '';
-      } catch {
-        if (attempt === session) {
-          status.textContent = 'Browser storage is unavailable. Drafts cannot be saved.';
-          if (!store) slot?.unavailable();
-          agenda?.unavailable();
-          subjectsSummary?.clear('Manual subjects could not be read from browser storage.');
-          nextAction?.clear('Your local plan could not be read.');
-        }
-      }
-    })();
+    void loadStorage(attempt);
   };
 }

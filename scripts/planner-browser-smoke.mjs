@@ -1500,26 +1500,143 @@ try {
 
   const deniedStorage = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
   try {
+    const offOrigin = [];
+    await deniedStorage.route('**/*', route => {
+      const { origin: requestOrigin } = new URL(route.request().url());
+      if (requestOrigin === origin) return route.continue();
+      offOrigin.push(requestOrigin);
+      return route.abort();
+    });
     await deniedStorage.addInitScript(() => {
       const originalOpen = IDBFactory.prototype.open;
+      const fixture = { mode: 'allow', opens: 0, staleCloses: 0, release: null };
+      window.plannerStorageFixture = fixture;
       IDBFactory.prototype.open = function (name, ...args) {
-        if (name === 'symind-browser-drafts') throw new DOMException('Synthetic storage denial', 'SecurityError');
-        return originalOpen.call(this, name, ...args);
+        if (name !== 'symind-browser-drafts') return originalOpen.call(this, name, ...args);
+        fixture.opens++;
+        if (fixture.mode === 'deny') throw new DOMException('Synthetic storage denial', 'SecurityError');
+        const real = originalOpen.call(this, name, ...args);
+        if (fixture.mode !== 'hold') return real;
+        // Open the actual existing database but hold delivery to this page
+        // until after sign-out so we can verify the stale handle is closed.
+        const held = {};
+        real.onsuccess = () => {
+          const db = real.result;
+          const close = db.close.bind(db);
+          db.close = () => { fixture.staleCloses++; close(); };
+          held.result = db;
+          fixture.release = () => held.onsuccess?.();
+        };
+        real.onerror = () => held.onerror?.();
+        return held;
       };
     });
     const deniedPage = await deniedStorage.newPage();
     deniedPage.setDefaultTimeout(8_000);
+    await deniedPage.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
     await deniedPage.goto(origin);
-    await deniedPage.getByLabel('Owner access token').fill(token);
-    await deniedPage.getByRole('button', { name: 'Sign in' }).click();
+    await deniedPage.getByText('Worker connected', { exact: true }).waitFor();
+    await deniedPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    // Seed only disposable local IndexedDB, while the private planner is closed.
+    await deniedPage.evaluate(async () => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('symind-browser-drafts', 1);
+        request.onupgradeneeded = () => request.result.createObjectStore('planner');
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      try {
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction('planner', 'readwrite');
+          tx.oncomplete = resolve;
+          tx.onabort = () => reject(tx.error);
+          const rows = tx.objectStore('planner');
+          rows.put([{ id: 'reopen-draft', title: 'Synthetic recovered deadline', subject: 'Synthetic local subject',
+            dueDate: '2027-03-11', completed: false, snoozedUntil: null }], 'drafts');
+          rows.put({ start: '14:00', end: '17:00' }, 'study-hours');
+          rows.put([{ id: 'reopen-block', title: 'Synthetic recovered block', day: '2027-03-11',
+            start: '15:00', end: '16:00' }], 'study-blocks');
+        });
+      } finally { db.close(); }
+      Object.assign(window.plannerStorageFixture, { mode: 'deny', opens: 0 });
+    });
+    const signIn = async () => {
+      await deniedPage.getByLabel('Owner access token').fill(token);
+      const startup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+        const response = await deniedPage.waitForResponse(candidate =>
+          candidate.url() === origin + path && candidate.request().method() === 'GET');
+        assert.equal(response.status(), 200);
+        assert.equal(await response.finished(), null);
+      });
+      await Promise.all([...startup, deniedPage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+    };
     const unavailableSubjects = deniedPage.getByRole('region', { name: 'Subjects', exact: true });
+    const subjectSummary = deniedPage.locator('#subjects-summary');
+    const retry = deniedPage.getByRole('button', { name: 'Retry local planner storage' });
+    const draftStatus = deniedPage.locator('#draft-status');
+    const opens = () => deniedPage.evaluate(() => window.plannerStorageFixture.opens);
+    const setMode = mode => deniedPage.evaluate(next => { window.plannerStorageFixture.mode = next; }, mode);
+    await signIn();
     await unavailableSubjects.getByText('Manual subjects could not be read from browser storage.', { exact: true }).waitFor();
-    assert.equal(await unavailableSubjects.locator('#subjects-summary').textContent(), '');
+    assert.equal(await subjectSummary.textContent(), '');
     assert.equal(await unavailableSubjects.getByRole('button').count(), 0);
+    assert.equal(await opens(), 1);
+    const retryRequests = [];
+    const observe = request => retryRequests.push(request.method());
+    deniedPage.on('request', observe);
+    await retry.press('Enter');
+    assert.equal(await opens(), 2);
+    assert.equal(await draftStatus.textContent(), 'Browser storage is unavailable. Drafts cannot be saved.');
+    assert.equal(await subjectSummary.textContent(), '');
+    assert.equal(await unavailableSubjects.getByRole('button').count(), 0);
+    await setMode('allow');
+    // Becoming visible or online must not start a background retry.
+    await deniedPage.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new Event('online'));
+    });
+    assert.equal(await opens(), 2);
+    await retry.press('Enter');
+    await deniedPage.locator('#draft-groups').getByText('Synthetic recovered deadline · Due 2027-03-11 · Synthetic local subject',
+      { exact: true }).waitFor();
+    await subjectSummary.getByRole('heading', { name: 'Subject: Synthetic local subject', exact: true }).waitFor();
+    await deniedPage.locator('#study-block-list').getByText('Synthetic recovered block · 2027-03-11 · 15:00–16:00',
+      { exact: true }).waitFor();
+    await deniedPage.locator('#study-hours-clear:not([disabled])').waitFor();
+    assert.equal(await deniedPage.locator('#study-hours-form [name=start]').inputValue(), '14:00');
+    assert.equal(await deniedPage.locator('#study-hours-form [name=end]').inputValue(), '17:00');
+    assert.equal(await opens(), 3);
+    assert.equal(await retry.isVisible(), false);
+    await assertFocused(deniedPage.getByLabel('Filter by subject'));
+    assert.deepEqual(retryRequests, [], 'Local storage retry must not make network requests.');
+    deniedPage.off('request', observe);
+
+    await setMode('deny');
     await deniedPage.getByRole('button', { name: 'Sign out' }).click();
     await deniedPage.getByText('Signed out.', { exact: true }).waitFor();
-    assert.equal(await deniedPage.locator('#subjects-status').textContent(), '');
-    console.log('Browser Subjects: denied local storage is unavailable, empty, and cleared on sign-out.');
+    await assertOwnerPresentationCleared(deniedPage);
+    await signIn();
+    await retry.waitFor();
+    assert.equal(await opens(), 4);
+    await setMode('hold');
+    deniedPage.on('request', observe);
+    await retry.press('Enter');
+    await deniedPage.waitForFunction(() => typeof window.plannerStorageFixture.release === 'function');
+    assert.equal(await retry.getAttribute('aria-disabled'), 'true');
+    await retry.dispatchEvent('click');
+    assert.equal(await opens(), 5);
+    assert.deepEqual(retryRequests, [], 'Pending and duplicate retry clicks must not make requests.');
+    deniedPage.off('request', observe);
+    await deniedPage.getByRole('button', { name: 'Sign out' }).click();
+    await deniedPage.getByText('Signed out.', { exact: true }).waitFor();
+    await deniedPage.evaluate(() => window.plannerStorageFixture.release());
+    await deniedPage.waitForFunction(() => window.plannerStorageFixture.staleCloses === 1);
+    await assertOwnerPresentationCleared(deniedPage);
+    assert.equal(await retry.isVisible(), false);
+    assert.equal(await subjectSummary.textContent(), '');
+    assert.equal(await opens(), 5);
+    assert.deepEqual(offOrigin, []);
+    console.log('Browser local storage: explicit retry, existing drafts/hours/blocks recovery, and stale sign-out handle passed.');
   } finally {
     await deniedStorage.close();
   }
