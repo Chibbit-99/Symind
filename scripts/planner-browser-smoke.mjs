@@ -1601,9 +1601,10 @@ try {
     });
     await Promise.all([...startup, prepPage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
     const prep = prepPage.getByRole('region', { name: 'Preview prep sessions for a deadline', exact: true });
-    const deadline = prep.getByLabel('Manual deadline', { exact: true });
+    const prepForm = prep.getByRole('form', { name: 'Manual deadline prep preview', exact: true });
+    const deadline = prepForm.locator('select[name="deadline"]');
     const minutes = prep.getByLabel('Session length (minutes)', { exact: true });
-    const count = prep.getByLabel('Number of sessions', { exact: true });
+    const count = prepForm.locator('select[name="sessions"]');
     const run = prep.getByRole('button', { name: 'Preview prep sessions', exact: true });
     const status = prep.getByRole('status');
     const results = prep.getByRole('listitem');
@@ -1663,6 +1664,11 @@ try {
       await prepPage.setViewportSize({ width: 320, height: 780 });
       const deadlineLabel = prep.locator('label').filter({ has: prepPage.locator('select[name="deadline"]') });
       await assertNarrowOwnerReflow(prepPage, [prep, prep.locator('fieldset'), deadlineLabel]);
+      for (const [control, name] of [[deadline, 'Manual deadline'], [count, 'Number of sessions']]) {
+        assert.deepEqual(await control.evaluate(element => Array.from(element.labels ?? [], label =>
+          [...label.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join('').trim())),
+        [name], 'Native select must retain its associated label.');
+      }
       assert.equal(await deadline.evaluate(element => {
         const control = element.getBoundingClientRect();
         const labelBounds = element.closest('label').getBoundingClientRect();
