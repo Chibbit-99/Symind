@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { findStudySlot, previewPrepSessions } from '../apps/web/src/study-slot.ts';
-import type { StudyBlock } from '../apps/web/src/planner-store.ts';
+import { findStudySlot, previewManualStudyWeek, previewPrepSessions } from '../apps/web/src/study-slot.ts';
+import type { DraftTask, StudyBlock } from '../apps/web/src/planner-store.ts';
 
 const hours = { start: '09:00', end: '11:00' };
 const day = '2027-03-14';
@@ -67,7 +67,7 @@ test('skips missing, unequal-elapsed and ambiguous repeated wall times in named 
   for (const { zone, spring, autumn, repeatStart, repeatEnd } of cases) {
     const script = `
       import assert from 'node:assert/strict';
-      import { findStudySlot, previewPrepSessions } from ${JSON.stringify(moduleUrl)};
+      import { findStudySlot, previewManualStudyWeek, previewPrepSessions } from ${JSON.stringify(moduleUrl)};
       assert.equal(Intl.DateTimeFormat().resolvedOptions().timeZone, ${JSON.stringify(zone)});
       const spring = ${JSON.stringify(spring)}, autumn = ${JSON.stringify(autumn)};
       const on = (day, start, end, duration, blocks = []) =>
@@ -87,6 +87,13 @@ test('skips missing, unequal-elapsed and ambiguous repeated wall times in named 
         new Date(spring + 'T00:00:00'));
       assert.equal(prep.shortfall, 0);
       assert.deepEqual(prep.slots[0], { kind: 'slot', day: spring, start: '03:25', end: '03:55' });
+      const tasks = ['a', 'b'].map(id => ({ id, title: id, dueDate: cutoff, subject: '', completed: false, snoozedUntil: null }));
+      const week = previewManualStudyWeek(tasks, ['b', 'a'], { start: '01:45', end: '04:30' }, [block], 30,
+        new Date(spring + 'T00:00:00'));
+      assert.deepEqual(week.map(entry => entry.slot), [
+        { kind: 'slot', day: spring, start: '03:25', end: '03:55' },
+        { kind: 'slot', day: spring, start: '03:55', end: '04:25' },
+      ]);
 
       const repeatStart = ${JSON.stringify(repeatStart)}, repeatEnd = ${JSON.stringify(repeatEnd)};
       const after = repeatEnd.startsWith('02') ? '02:25' : '03:25';
@@ -124,4 +131,51 @@ test('prep preview keeps its original seven-day horizon even when later dates co
     slots: [{ kind: 'slot', day: '2027-03-16', start: '09:00', end: '09:25' }],
     shortfall: 2,
   });
+});
+
+const deadline = (id: string, dueDate: string, completed = false, snoozedUntil: string | null = null): DraftTask =>
+  ({ id, title: `Synthetic ${id}`, subject: '', dueDate, completed, snoozedUntil });
+
+test('manual week allocates shared gaps by earliest due date and stable ties, with every shortfall visible', () => {
+  const now = at('2027-03-10', '08:00:00');
+  const tasks = [
+    deadline('d-later', '2027-03-12'), deadline('c', '2027-03-11'),
+    deadline('a', '2027-03-11'), deadline('b', '2027-03-11'),
+  ];
+  const saved = [block('09:25', '09:35', '2027-03-10')];
+  const plan = previewManualStudyWeek(tasks, ['d-later', 'c', 'b', 'a'], hours, saved, 40, now);
+  assert.deepEqual(plan?.map(item => [item.task.id, item.slot]), [
+    ['a', { kind: 'slot', day: '2027-03-10', start: '09:35', end: '10:15' }],
+    ['b', { kind: 'slot', day: '2027-03-10', start: '10:15', end: '10:55' }],
+    ['c', null],
+    ['d-later', { kind: 'slot', day: '2027-03-11', start: '09:00', end: '09:40' }],
+  ]);
+  assert.deepEqual(tasks.map(task => task.id), ['d-later', 'c', 'a', 'b']);
+  assert.deepEqual(saved, [block('09:25', '09:35', '2027-03-10')]);
+});
+
+test('manual week rejects stale/duplicate/unselected inputs without adding days or guessing due-day time', () => {
+  const now = at('2027-12-31', '09:00:00.001');
+  const tasks = [
+    deadline('today', '2027-12-31'),
+    deadline('today-before', '2027-12-30'),
+    deadline('last', '2028-01-06'),
+    deadline('outside', '2028-01-07'),
+    deadline('done', '2028-01-01', true),
+    deadline('snoozed', '2028-01-01', false, '2028-01-01'),
+    deadline('active', '2028-01-01', false, '2027-12-31'),
+    deadline('invalid-date', '2028-02-30'),
+  ];
+  for (const ids of [[], ['today'], ['today-before'], ['outside'], ['done'], ['snoozed'], ['absent'], ['invalid-date'],
+    ['last', 'last'], ['last', 'today'], ['a', 'b', 'c', 'd', 'e', 'f']]) {
+    assert.equal(previewManualStudyWeek(tasks, ids, hours, [], 30, now), null);
+  }
+  for (const minutes of [4, 121, 30.5]) assert.equal(previewManualStudyWeek(tasks, ['active'], hours, [], minutes, now), null);
+  assert.equal(previewManualStudyWeek([...tasks, deadline('active', '2028-01-01')], ['active'], hours, [], 30, now), null);
+  const occupied = ['2027-12-31', '2028-01-01', '2028-01-02', '2028-01-03', '2028-01-04']
+    .map(date => block('09:00', '11:00', date));
+  assert.deepEqual(previewManualStudyWeek(tasks, ['last', 'active'], hours, occupied, 30, now)?.map(item => item.slot),
+    [null, { kind: 'slot', day: '2028-01-05', start: '09:00', end: '09:30' }]);
+  assert.deepEqual(previewManualStudyWeek(tasks, ['active'], hours, [], 30, now)?.map(item => item.slot),
+    [{ kind: 'slot', day: '2027-12-31', start: '09:01', end: '09:31' }]);
 });

@@ -1,4 +1,4 @@
-import { isLocalDay, localDay, orderedStudyBlocks, tasksForView } from './planner-store.ts';
+import { isLocalDay, localDay, MAX_DRAFTS, MAX_STUDY_BLOCKS, orderedStudyBlocks, tasksForView } from './planner-store.ts';
 import type { DraftTask, StudyBlock, StudyHours } from './planner-store.ts';
 
 type ProposedSlot = { kind: 'slot'; day: string; start: string; end: string };
@@ -91,6 +91,150 @@ export function previewPrepSessions(
     if (result.kind === 'slot' && result.day === day) slots.push(result);
   }
   return { slots, shortfall: requested - slots.length };
+}
+
+const MAX_WEEK_DEADLINES = 5;
+
+function weeklyCandidates(tasks: readonly DraftTask[], now: Date): DraftTask[] {
+  if (tasks.length > MAX_DRAFTS || !Number.isFinite(now.getTime())) return [];
+  const today = localDay(now);
+  const last = localDay(now, 6);
+  return tasks.filter(task => !task.completed && (!task.snoozedUntil || task.snoozedUntil <= today) &&
+    isLocalDay(task.dueDate) && task.dueDate > today && task.dueDate <= last)
+    .sort((a, b) => a.dueDate < b.dueDate ? -1 : a.dueDate > b.dueDate ? 1 :
+      a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+export function previewManualStudyWeek(
+  tasks: readonly DraftTask[], selectedIds: readonly string[], hours: StudyHours,
+  blocks: readonly StudyBlock[], duration: number, now: Date,
+) {
+  if (selectedIds.length === 0 || selectedIds.length > MAX_WEEK_DEADLINES ||
+      !Number.isInteger(duration) || duration < 5 || duration > 120 || blocks.length > MAX_STUDY_BLOCKS) return null;
+  const chosen = new Set(selectedIds);
+  if (chosen.size !== selectedIds.length) return null;
+  const selected = weeklyCandidates(tasks, now).filter(task => chosen.has(task.id));
+  if (selected.length !== chosen.size || new Set(selected.map(task => task.id)).size !== chosen.size) return null;
+
+  const dates = Array.from({ length: 7 }, (_, offset) => localDay(now, offset));
+  const reserved = [...blocks];
+  return selected.map((task, index) => {
+    // A deadline has only a date. Never assume any time is free on its due day.
+    const lastBeforeDue = dates.findLast(date => date < task.dueDate);
+    const suggestion = lastBeforeDue ? findStudySlot(hours, reserved, duration, lastBeforeDue, now) : null;
+    const slot = suggestion?.kind === 'slot' ? suggestion : null;
+    if (slot) {
+      // Temporary busy intervals only. These are never offered as saved blocks.
+      reserved.push({ id: `weekly-preview-${index}`, title: '', day: slot.day, start: slot.start, end: slot.end });
+    }
+    return { task, slot };
+  });
+}
+
+export function wireManualStudyWeek(panel: HTMLElement) {
+  const form = panel.querySelector<HTMLFormElement>('#manual-week-form');
+  const fieldset = form?.querySelector('fieldset');
+  const choices = form?.querySelector<HTMLElement>('#manual-week-choices');
+  const duration = form?.querySelector<HTMLInputElement>('#manual-week-minutes');
+  const status = panel.querySelector<HTMLElement>('#manual-week-status');
+  const results = panel.querySelector<HTMLElement>('#manual-week-results');
+  if (!form || !fieldset || !choices || !duration || !status || !results) return null;
+
+  let tasks: DraftTask[] | undefined;
+  let hours: StudyHours | null | undefined;
+  let blocks: StudyBlock[] | undefined;
+  let failed = false;
+  const selection = () => [...choices.querySelectorAll<HTMLInputElement>('input:checked')].map(input => input.value);
+  const clearResult = (message = '') => {
+    results.replaceChildren();
+    status.textContent = message;
+  };
+  const refresh = () => {
+    const previous = new Set(selection());
+    const available = panel.hidden || failed ? [] : weeklyCandidates(tasks ?? [], new Date());
+    choices.replaceChildren(...available.map(task => {
+      const row = document.createElement('li');
+      const label = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.value = task.id;
+      input.checked = previous.has(task.id);
+      label.append(input, ` ${task.title} · Due ${task.dueDate}${task.subject ? ` · ${task.subject}` : ''}`);
+      row.append(label);
+      return row;
+    }));
+    const overLimit = (tasks?.length ?? 0) > MAX_DRAFTS || (blocks?.length ?? 0) > MAX_STUDY_BLOCKS;
+    fieldset.disabled = panel.hidden || failed || overLimit || tasks === undefined || blocks === undefined ||
+      !hours || !available.length;
+    if (panel.hidden) clearResult();
+    else if (failed) clearResult('Your saved manual deadlines, preferred hours or study blocks could not be read.');
+    else if (overLimit) clearResult('The last-loaded manual planner is larger than this preview supports.');
+    else if (tasks === undefined || blocks === undefined || hours === undefined) clearResult('Reading your saved manual plan…');
+    else if (hours === null) clearResult('Save preferred study hours before previewing a manual week.');
+    else if (!available.length) clearResult('No open, unsnoozed manual deadlines are due later in these seven local dates.');
+    else clearResult();
+  };
+  form.addEventListener('input', () => {
+    if (panel.hidden || fieldset.disabled) return;
+    clearResult(selection().length > MAX_WEEK_DEADLINES ? 'Choose at most five manual deadlines.' : '');
+  });
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (panel.hidden || fieldset.disabled || !tasks || !hours || !blocks || document.visibilityState !== 'visible') return;
+    const now = new Date();
+    const ids = selection();
+    if (ids.length === 0 || ids.length > MAX_WEEK_DEADLINES) {
+      clearResult('Choose one to five manual deadlines.');
+      status.focus();
+      return;
+    }
+    const plan = previewManualStudyWeek(tasks, ids, hours, blocks, duration.valueAsNumber, now);
+    if (!plan) {
+      refresh();
+      if (!fieldset.disabled) clearResult('The selected deadlines or session length are no longer valid. Review and preview again.');
+      status.focus();
+      return;
+    }
+    const rows = plan.map(({ task, slot }) => {
+      const li = document.createElement('li');
+      const description = slot ? `${slot.day} · ${slot.start}–${slot.end} local time` : 'No session fit before the due date.';
+      li.textContent = `${task.title} · Due ${task.dueDate} · ${description}`;
+      return li;
+    });
+    const placed = plan.filter(item => item.slot !== null).length;
+    results.replaceChildren(...rows);
+    const checked = wallTime(now.getHours() * 60 + now.getMinutes());
+    status.textContent = `Suggested ${placed} of ${plan.length} sessions. ${plan.length - placed} did not fit. ` +
+      `Checked ${localDay(now)} at ${checked} local time. Nothing was added.`;
+    status.focus();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (panel.hidden) return;
+    if (document.visibilityState === 'visible') refresh();
+    else clearResult();
+  });
+  window.addEventListener('pagehide', () => {
+    for (const input of choices.querySelectorAll<HTMLInputElement>('input')) input.checked = false;
+    form.reset();
+    clearResult();
+  });
+
+  return {
+    refresh,
+    reset() {
+      tasks = undefined;
+      blocks = undefined;
+      hours = undefined;
+      failed = false;
+      choices.replaceChildren();
+      form.reset();
+      refresh();
+    },
+    setTasks(value: DraftTask[]) { tasks = value; refresh(); },
+    setHours(value: StudyHours | null) { hours = value; refresh(); },
+    setBlocks(value: StudyBlock[]) { blocks = value; refresh(); },
+    unavailable() { failed = true; refresh(); },
+  };
 }
 
 export function wireDeadlinePrepPlan(panel: HTMLElement) {

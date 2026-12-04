@@ -333,6 +333,24 @@
           <p id="deadline-prep-status" role="status"></p>
           <ul id="deadline-prep-results"></ul>
         </section>
+        <section id="manual-week" aria-labelledby="manual-week-heading">
+          <h3 id="manual-week-heading">Preview a manual study week</h3>
+          <p id="manual-week-help">Choose 1–5 manual deadlines due after today and within the next seven local dates.
+            This tries the earliest due deadlines first and suggests at most one session for each, strictly before its due date.
+            It uses your last-loaded preferred hours and manual study blocks only, not calendar availability.
+            Reload after changes in another tab. Nothing here is saved or reserved.</p>
+          <form id="manual-week-form" aria-label="Manual study week preview" aria-describedby="manual-week-help">
+            <fieldset disabled>
+              <legend>Choose open manual deadlines</legend>
+              <ul id="manual-week-choices"></ul>
+              <label for="manual-week-minutes">Minutes per deadline (5–120)</label>
+              <input id="manual-week-minutes" type="number" min="5" max="120" step="1" value="25" required>
+              <button type="submit">Preview manual week</button>
+            </fieldset>
+          </form>
+          <p id="manual-week-status" role="status" tabindex="-1"></p>
+          <ol id="manual-week-results" aria-label="Manual weekly suggestions"></ol>
+        </section>
         <section id="study-blocks" aria-labelledby="study-blocks-heading">
           <h3 id="study-blocks-heading">Study blocks on this browser</h3>
           <p id="study-block-help">Plan a same-day block in local time. Overlap warnings compare only these blocks,
