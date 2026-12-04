@@ -13,17 +13,19 @@ import { isHealth } from '../../../packages/shared/src/contracts.ts';
 function wireServiceState() {
   const badge = document.getElementById('service-status');
   const guidance = document.getElementById('offline-local-help');
-  if (!badge) return (_ownerVisible: boolean) => {};
+  const retry = document.querySelector<HTMLButtonElement>('#service-recheck');
+  if (!badge || !retry) return (_ownerVisible: boolean) => {};
 
   let ownerVisible = false;
-  let interrupted = false;
+  let offline = navigator.onLine === false;
+  let needsRecheck = offline;
   let health: 'checking' | 'ready' | 'unavailable' = 'checking';
+  let active: { controller: AbortController; manual: boolean } | null = null;
+
   const show = () => {
-    const offline = navigator.onLine === false;
-    if (offline) interrupted = true;
     if (guidance) guidance.hidden = !offline || !ownerVisible;
-    // An online event describes the browser, not a verified Worker response.
-    const state = offline ? 'offline' : interrupted ? 'unverified' : health;
+    // A browser connectivity event never verifies the Worker or the owner.
+    const state = offline ? 'offline' : active?.manual ? 'checking' : needsRecheck ? 'unverified' : health;
     const text = {
       offline: 'Browser offline',
       unverified: 'Browser online; Worker not rechecked',
@@ -33,22 +35,55 @@ function wireServiceState() {
     }[state];
     if (badge.textContent !== text) badge.textContent = text;
     badge.dataset.state = state;
+    retry.hidden = offline || (!active?.manual && state !== 'unverified' && state !== 'unavailable');
+    if (active) retry.setAttribute('aria-disabled', 'true');
+    else retry.removeAttribute('aria-disabled');
   };
-  window.addEventListener('offline', () => { interrupted = true; show(); });
-  window.addEventListener('online', show);
-  show();
 
-  void (async () => {
-    try {
-      const response = await fetch('/api/health', { cache: 'no-store' });
-      const value: unknown = await response.json();
-      if (!response.ok || !isHealth(value)) throw new Error('Service unavailable');
-      health = 'ready';
-    } catch {
-      health = 'unavailable';
+  const invalidate = () => {
+    const pending = active;
+    active = null;
+    needsRecheck = true;
+    pending?.controller.abort();
+  };
+  const onConnectivity = () => {
+    const next = navigator.onLine === false;
+    if (offline !== next) {
+      offline = next;
+      invalidate();
     }
     show();
-  })();
+  };
+  window.addEventListener('offline', onConnectivity);
+  window.addEventListener('online', onConnectivity);
+  window.addEventListener('pagehide', () => { invalidate(); show(); });
+
+  const check = async (manual: boolean) => {
+    if (active || (manual && (offline || navigator.onLine === false || retry.hidden))) return;
+    const attempt = { manual, controller: new AbortController() };
+    active = attempt;
+    show();
+    let next: 'ready' | 'unavailable' = 'unavailable';
+    try {
+      const response = await fetch('/api/health', {
+        cache: 'no-store', credentials: 'omit', mode: 'same-origin', redirect: 'error', signal: attempt.controller.signal,
+      });
+      const body: unknown = await response.json();
+      if (response.ok && isHealth(body)) next = 'ready';
+    } catch { /* Transport errors do not verify the Worker. */ }
+    if (active !== attempt) return;
+    active = null;
+    if (offline || navigator.onLine === false) { onConnectivity(); return; }
+    const handoff = manual && next === 'ready' && document.activeElement === retry;
+    health = next;
+    needsRecheck = false;
+    show();
+    if (handoff) badge.focus();
+  };
+
+  retry.addEventListener('click', () => { void check(true); });
+  show();
+  void check(false);
 
   return (visible: boolean) => { ownerVisible = visible; show(); };
 }
