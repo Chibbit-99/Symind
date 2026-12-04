@@ -113,6 +113,28 @@
           <p id="focus-time" role="timer" aria-label="Time remaining" aria-live="off">25:00</p>
           <p id="focus-status" role="status"></p>
         </section>
+        <section id="practice-target" aria-labelledby="practice-target-heading" hidden>
+          <h3 id="practice-target-heading">Practice target for this tab</h3>
+          <p id="practice-target-help">Choose something to practise and count your own repetitions.
+            Nothing is saved, scheduled, or sent. Clearing, locking, signing out, leaving or reloading resets it.</p>
+          <form id="practice-target-form" aria-label="Set a practice target" autocomplete="off" aria-describedby="practice-target-help">
+            <label for="practice-target-title">Practice activity</label>
+            <input id="practice-target-title" type="text" maxlength="120" required autocomplete="off">
+            <label for="practice-target-count">Target repetitions (1–30)</label>
+            <input id="practice-target-count" type="number" min="1" max="30" step="1" value="5" required autocomplete="off">
+            <button type="submit">Start practice target</button>
+          </form>
+          <div id="practice-target-active" hidden>
+            <p id="practice-target-label"></p>
+            <progress id="practice-target-progress" aria-label="Recorded repetitions" aria-describedby="practice-target-label" max="1" value="0"></progress>
+            <div class="draft-controls">
+              <button id="practice-target-add" type="button" disabled>Completed one</button>
+              <button id="practice-target-undo" type="button" disabled>Undo one</button>
+            </div>
+          </div>
+          <p id="practice-target-status" role="status"></p>
+          <button id="practice-target-clear" type="button">Clear target</button>
+        </section>
         <section id="quick-review" aria-labelledby="quick-review-heading" hidden>
           <h3 id="quick-review-heading">Quick review</h3>
           <p id="quick-review-help">Review up to 10 manual pairs in this tab. Nothing is saved.

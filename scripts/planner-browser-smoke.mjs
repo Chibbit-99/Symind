@@ -17,7 +17,7 @@ async function assertFocused(locator) {
 }
 
 async function assertOwnerPresentationCleared(page) {
-  for (const panel of ['desk-nav', 'planner', 'subjects', 'focus-timer', 'quick-review', 'canvas-connection',
+  for (const panel of ['desk-nav', 'planner', 'subjects', 'focus-timer', 'practice-target', 'quick-review', 'canvas-connection',
     'canvas-today', 'school-goal', 'calendar-preview', 'saved-calendar-agenda', 'inbox', 'activity']) {
     assert.equal(await page.locator('#' + panel).isVisible(), false, 'Owner panel must be hidden: ' + panel);
   }
@@ -34,10 +34,11 @@ async function assertOwnerPresentationCleared(page) {
     'manual-planner-restore-status',
     'calendar-items', 'canvas-status', 'goal-status', 'goal-review-schedule', 'goal-review-dispatch',
     'today-canvas-deadlines', 'today-canvas-freshness',
-    'inbox-items', 'activity-items', 'focus-status', 'quick-review-prompt', 'quick-review-answer', 'quick-review-status']) {
+    'inbox-items', 'activity-items', 'focus-status', 'practice-target-label', 'practice-target-status',
+    'quick-review-prompt', 'quick-review-answer', 'quick-review-status']) {
     assert.equal(await page.locator('#' + item).textContent(), '', 'Owner content must be cleared: ' + item);
   }
-  for (const input of ['canvas-url', 'goal-zone', 'quick-review-input']) {
+  for (const input of ['canvas-url', 'goal-zone', 'practice-target-title', 'quick-review-input']) {
     assert.equal(await page.locator('#' + input).inputValue(), '', 'Owner input must be cleared: ' + input);
   }
 }
@@ -3718,6 +3719,164 @@ try {
     console.log('Browser quick review: literal answers, reveal/score guards, no requests and navigation/sign-out clearing passed.');
   } finally {
     await reviewContext.close();
+  }
+
+  const practiceContext = await browser.newContext({
+    serviceWorkers: 'block', timezoneId: 'UTC', viewport: { width: 320, height: 760 },
+  });
+  try {
+    const practicePage = await practiceContext.newPage();
+    practicePage.setDefaultTimeout(8_000);
+    await practicePage.addInitScript(() => {
+      const open = IDBFactory.prototype.open;
+      const transaction = IDBDatabase.prototype.transaction;
+      window.practiceStorageCalls = 0;
+      IDBFactory.prototype.open = function (...args) {
+        window.practiceStorageCalls++;
+        return open.apply(this, args);
+      };
+      IDBDatabase.prototype.transaction = function (...args) {
+        window.practiceStorageCalls++;
+        return transaction.apply(this, args);
+      };
+    });
+    const outsidePractice = [];
+    await practiceContext.route('**/*', route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== origin) {
+        outsidePractice.push(url.origin);
+        return route.abort();
+      }
+      return route.continue();
+    });
+
+    const practice = practicePage.getByRole('region', { name: 'Practice target for this tab', exact: true });
+    const form = practice.getByRole('form', { name: 'Set a practice target', exact: true });
+    const activityTitle = form.getByLabel('Practice activity', { exact: true });
+    const repetitions = form.getByLabel('Target repetitions (1–30)', { exact: true });
+    const start = form.getByRole('button', { name: 'Start practice target', exact: true });
+    const add = practice.getByRole('button', { name: 'Completed one', exact: true });
+    const undo = practice.getByRole('button', { name: 'Undo one', exact: true });
+    const meter = practice.getByRole('progressbar', { name: 'Recorded repetitions', exact: true });
+    const clear = practice.getByRole('button', { name: 'Clear target', exact: true });
+    const label = practicePage.locator('#practice-target-label');
+    const status = practicePage.locator('#practice-target-status');
+    const titleText = '<b>' + 'W'.repeat(110) + '</b>';
+    const waitForStudyReady = async () => {
+      await practicePage.getByText('Manual deadlines in this browser: 0 of 200 saved, including completed and snoozed. Last loaded count.',
+        { exact: true }).waitFor();
+      await practicePage.getByText('Manual study blocks in this browser: 0 of 100 saved. Last loaded count.',
+        { exact: true }).waitFor();
+      await practicePage.locator('#study-hours-form fieldset:enabled').waitFor();
+    };
+    const signPracticeIn = async () => {
+      await practicePage.getByLabel('Owner access token').fill(token);
+      const reads = [canvasApi, goalApi, inboxApi, todayApi, activityApi].map(path =>
+        practicePage.waitForResponse(response => response.url() === origin + path && response.request().method() === 'GET')
+          .then(async response => {
+            assert.equal(response.status(), 200);
+            assert.equal(await response.finished(), null);
+          }));
+      await Promise.all([...reads, practicePage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+      await waitForStudyReady();
+    };
+    const startTarget = async () => {
+      await activityTitle.fill(titleText);
+      await repetitions.fill('2');
+      await start.press('Enter');
+      await status.getByText('0 of 2 repetitions recorded.', { exact: true }).waitFor();
+    };
+    const assertPracticeEmpty = async () => {
+      assert.equal(await practicePage.locator('#practice-target-title').inputValue(), '');
+      assert.equal(await practicePage.locator('#practice-target-count').inputValue(), '5');
+      assert.equal(await label.textContent(), '');
+      assert.equal(await status.textContent(), '');
+      assert.equal(await practicePage.locator('#practice-target-active').isVisible(), false);
+      assert.equal(await practicePage.locator('#practice-target-progress').getAttribute('value'), '0');
+    };
+
+    await practicePage.goto(origin);
+    assert.equal(await practice.isVisible(), false);
+    await signPracticeIn();
+    const countLocalWork = () => practicePage.evaluate(() => window.practiceStorageCalls);
+    const existingLocalWork = await countLocalWork();
+    const practiceRequests = [];
+    const observePractice = request => practiceRequests.push(request.method());
+    practicePage.on('request', observePractice);
+    try {
+      await practiceContext.setOffline(true);
+      await practicePage.getByText('Browser offline', { exact: true }).waitFor();
+      assert.equal(await practicePage.evaluate(() => navigator.onLine), false);
+      await activityTitle.fill(titleText);
+      await repetitions.fill('31');
+      await start.press('Enter');
+      assert.equal(await practicePage.locator('#practice-target-active').isVisible(), false);
+      await startTarget();
+      await assertFocused(add);
+      assert.equal(await label.textContent(), titleText);
+      assert.equal(await label.locator('b').count(), 0);
+      assert.equal(await meter.getAttribute('max'), '2');
+      await assertNarrowOwnerReflow(practicePage, [practice, label]);
+      await add.press('Enter');
+      await status.getByText('1 of 2 repetitions recorded.', { exact: true }).waitFor();
+      await add.press('Enter');
+      await status.getByText('2 of 2 repetitions recorded. Target reached.', { exact: true }).waitFor();
+      await assertFocused(undo);
+      assert.equal(await add.isDisabled(), true);
+      await add.dispatchEvent('click');
+      assert.equal(await meter.getAttribute('value'), '2');
+      await undo.press('Enter');
+      await undo.press('Enter');
+      await status.getByText('0 of 2 repetitions recorded.', { exact: true }).waitFor();
+      await assertFocused(add);
+      assert.equal(await undo.isDisabled(), true);
+      assert.equal(await practicePage.locator('#focus-time').textContent(), '25:00');
+      assert.equal(await practicePage.locator('#quick-review-card').isVisible(), false);
+
+      await clear.press('Enter');
+      await assertPracticeEmpty();
+      await assertFocused(activityTitle);
+      await startTarget();
+      await add.press('Enter');
+      await practicePage.evaluate(() => {
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+      });
+      await assertPracticeEmpty();
+
+      await startTarget();
+      await add.press('Enter');
+      await practicePage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+      await assertOwnerPresentationCleared(practicePage);
+      await assertPracticeEmpty();
+      assert.equal(await countLocalWork(), existingLocalWork);
+      await practiceContext.setOffline(false);
+      await practicePage.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
+      assert.equal(await practice.isVisible(), false);
+      assert.deepEqual(practiceRequests, []);
+    } finally {
+      practicePage.off('request', observePractice);
+    }
+
+    await signPracticeIn();
+    await startTarget();
+    await add.press('Enter');
+    const restored = practicePage.waitForResponse(response => response.url() === origin + '/api/owner/session' &&
+      response.request().method() === 'GET');
+    await practicePage.reload();
+    const response = await restored;
+    assert.equal(response.status(), 200);
+    assert.equal((await response.json()).authenticated, true);
+    await practice.waitFor();
+    await assertPracticeEmpty();
+    await activityTitle.fill('Synthetic unsaved practice');
+    await practicePage.getByRole('button', { name: 'Sign out', exact: true }).press('Enter');
+    await practicePage.getByText('Signed out.', { exact: true }).waitFor();
+    await assertOwnerPresentationCleared(practicePage);
+    await assertPracticeEmpty();
+    assert.deepEqual(outsidePractice, []);
+    console.log('Browser practice target: 320px, offline keyboard progress and undo, pagehide/reload/lock/sign-out clear, zero HTTP or IndexedDB.');
+  } finally {
+    await practiceContext.close();
   }
 
   // The document and public shell can load even when just the session
