@@ -128,11 +128,16 @@
               autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
             <label><input id="quick-review-keep-missed" type="checkbox" autocomplete="off">
               Keep missed cards in this tab for one optional retry round</label>
+            <label><input id="quick-review-recall-first" type="checkbox" autocomplete="off" aria-describedby="quick-review-recall-help">
+              Try all prompts before feedback</label>
+            <p id="quick-review-recall-help">Think of each answer or say it aloud; there’s no answer box.
+              After the last prompt, you can start feedback and reveal hints and answers one at a time.</p>
             <button type="submit">Start review</button>
           </form>
           <p id="quick-review-status" role="status" tabindex="-1"></p>
           <div id="quick-review-card" hidden>
             <p id="quick-review-prompt" tabindex="-1"></p>
+            <button id="quick-review-recall-next" type="button" hidden disabled>Next recall prompt</button>
             <button id="quick-review-reveal-hint" type="button" hidden disabled>Reveal hint</button>
             <p id="quick-review-hint" tabindex="-1" hidden></p>
             <button id="quick-review-reveal" type="button">Reveal answer</button>
@@ -144,6 +149,7 @@
               </div>
             </div>
           </div>
+          <button id="quick-review-feedback" type="button" hidden disabled>Start feedback</button>
           <button id="quick-review-retry" type="button" hidden disabled>Retry missed cards</button>
           <button id="quick-review-clear" type="button">Clear review</button>
         </section>

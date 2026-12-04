@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  addQuickReviewHints, beginQuickReview, parseQuickReview, quickReviewView, retryQuickReview,
-  revealQuickReview, revealQuickReviewHint, scoreQuickReview,
+  addQuickReviewHints, advanceQuickRecall, beginQuickReview, parseQuickReview, quickReviewView, retryQuickReview,
+  revealQuickReview, revealQuickReviewHint, scoreQuickReview, startQuickFeedback,
 } from '../apps/web/src/quick-review.ts';
 
 test('accepts bounded manual pipes or pasted tab-separated pairs, preserving literal text', () => {
@@ -140,4 +140,64 @@ test('hint and answer need separate actions, and the retry re-hides both', () =>
   assert.doesNotMatch(JSON.stringify(finish), /Private cue|Private answer/);
   const withoutHint = beginQuickReview([{ prompt: 'Plain', answer: 'Hidden' }]);
   assert.equal(revealQuickReviewHint(withoutHint), withoutHint);
+});
+
+test('recall-first shows only each prompt, then requires explicit feedback before normal reveal and scoring', () => {
+  const cards = [
+    { prompt: 'First prompt', hint: 'Private first hint', answer: 'Private first answer' },
+    { prompt: 'Second prompt', hint: 'Private second hint', answer: 'Private second answer' },
+  ];
+  const first = beginQuickReview(cards, true, true);
+  assert.deepEqual(quickReviewView(first), { kind: 'recall', prompt: 'First prompt', number: 1, total: 2 });
+  assert.equal(startQuickFeedback(first), first);
+  assert.equal(revealQuickReviewHint(first), first);
+  assert.equal(revealQuickReview(first), first);
+  assert.equal(scoreQuickReview(first, 'needs-practice'), first);
+  assert.equal(retryQuickReview(first), first);
+  const second = advanceQuickRecall(first);
+  assert.deepEqual(quickReviewView(second), { kind: 'recall', prompt: 'Second prompt', number: 2, total: 2 });
+  assert.equal(startQuickFeedback(second), second);
+  assert.equal(revealQuickReview(second), second);
+  const gate = advanceQuickRecall(second);
+  assert.deepEqual(quickReviewView(gate), { kind: 'feedback-ready' });
+  assert.equal(advanceQuickRecall(gate), gate);
+  assert.equal(revealQuickReviewHint(gate), gate);
+  assert.equal(revealQuickReview(gate), gate);
+  assert.equal(scoreQuickReview(gate, 'got'), gate);
+  assert.equal(retryQuickReview(gate), gate);
+
+  const feedback = startQuickFeedback(gate);
+  assert.deepEqual(quickReviewView(feedback), { kind: 'card', prompt: 'First prompt', number: 1, total: 2, hasHint: true });
+  assert.equal(advanceQuickRecall(feedback), feedback);
+  assert.equal(startQuickFeedback(feedback), feedback);
+  assert.deepEqual(quickReviewView(revealQuickReviewHint(feedback)),
+    { kind: 'card', prompt: 'First prompt', number: 1, total: 2, hasHint: true, hint: 'Private first hint' });
+  assert.deepEqual(quickReviewView(revealQuickReview(feedback)),
+    { kind: 'card', prompt: 'First prompt', number: 1, total: 2, answer: 'Private first answer' });
+  const next = scoreQuickReview(revealQuickReview(feedback), 'needs-practice');
+  assert.deepEqual(quickReviewView(next), { kind: 'card', prompt: 'Second prompt', number: 2, total: 2, hasHint: true });
+  const complete = scoreQuickReview(revealQuickReview(next), 'got');
+  assert.deepEqual(quickReviewView(complete), { kind: 'done', total: 2, got: 1, needsPractice: 1, canRetry: true });
+  assert.deepEqual(quickReviewView(retryQuickReview(complete)),
+    { kind: 'card', prompt: 'First prompt', number: 1, total: 1, hasHint: true });
+});
+
+test('recall mode is bounded and optional; a default session never has a feedback gate', () => {
+  const card = { prompt: 'A prompt', answer: 'An answer' };
+  assert.equal(beginQuickReview([], false, true), null);
+  assert.equal(beginQuickReview(Array(11).fill(card), false, true), null);
+  assert.equal(advanceQuickRecall(null), null);
+  assert.equal(startQuickFeedback(null), null);
+  let recall = beginQuickReview(Array(10).fill(card), false, true);
+  for (let i = 1; i <= 10; i++) {
+    assert.deepEqual(quickReviewView(recall), { kind: 'recall', prompt: card.prompt, number: i, total: 10 });
+    recall = advanceQuickRecall(recall);
+  }
+  assert.deepEqual(quickReviewView(recall), { kind: 'feedback-ready' });
+  const normal = beginQuickReview([card]);
+  assert.deepEqual(quickReviewView(normal), { kind: 'card', prompt: card.prompt, number: 1, total: 1 });
+  assert.equal(startQuickFeedback(normal), normal);
+  const one = advanceQuickRecall(beginQuickReview([card], false, true));
+  const done = scoreQuickReview(revealQuickReview(startQuickFeedback(one)), 'needs-practice');
+  assert.deepEqual(quickReviewView(done), { kind: 'done', total: 1, got: 0, needsPractice: 1 });
 });

@@ -2,7 +2,9 @@ type Card = Readonly<{ prompt: string; answer: string; hint?: string }>;
 type ReviewCounts = Readonly<{ total: number; got: number; needsPractice: number }>;
 type Review = (ReviewCounts & { kind: 'card'; remaining: readonly Card[]; revealed: boolean;
   hintRevealed?: boolean; retryQueue?: readonly Card[] }) |
-  (ReviewCounts & { kind: 'done'; retryQueue?: readonly Card[] });
+  (ReviewCounts & { kind: 'done'; retryQueue?: readonly Card[] }) |
+  { kind: 'recall'; cards: readonly Card[]; index: number; keepMissed: boolean } |
+  { kind: 'feedback-ready'; cards: readonly Card[]; keepMissed: boolean };
 type ParseResult = { ok: true; cards: Card[] } |
   { ok: false; code: 'empty' | 'too-long' | 'too-many' } |
   { ok: false; code: 'bad-line'; line: number };
@@ -56,10 +58,22 @@ export function addQuickReviewHints(cards: readonly Card[], text: string): HintR
   };
 }
 
-export function beginQuickReview(cards: readonly Card[], keepMissed = false): Review | null {
+export function beginQuickReview(cards: readonly Card[], keepMissed = false, recallFirst = false): Review | null {
   if (!cards.length || cards.length > MAX_CARDS) return null;
+  if (recallFirst) return { kind: 'recall', cards, index: 0, keepMissed };
   return { kind: 'card', remaining: cards, total: cards.length, got: 0, needsPractice: 0, revealed: false,
     ...(keepMissed ? { retryQueue: [] } : {}) };
+}
+
+export function advanceQuickRecall(review: Review | null): Review | null {
+  if (review?.kind !== 'recall') return review;
+  const index = review.index + 1;
+  return index < review.cards.length ? { ...review, index } :
+    { kind: 'feedback-ready', cards: review.cards, keepMissed: review.keepMissed };
+}
+
+export function startQuickFeedback(review: Review | null): Review | null {
+  return review?.kind === 'feedback-ready' ? beginQuickReview(review.cards, review.keepMissed) : review;
 }
 
 export function revealQuickReviewHint(review: Review | null): Review | null {
@@ -92,6 +106,11 @@ export function retryQuickReview(review: Review | null): Review | null {
 
 export function quickReviewView(review: Review | null) {
   if (!review) return null;
+  if (review.kind === 'recall') {
+    const card = review.cards[review.index];
+    return card ? { kind: 'recall' as const, prompt: card.prompt, number: review.index + 1, total: review.cards.length } : null;
+  }
+  if (review.kind === 'feedback-ready') return { kind: 'feedback-ready' as const };
   if (review.kind === 'done') {
     const { total, got, needsPractice } = review;
     return { kind: 'done' as const, total, got, needsPractice, ...(review.retryQueue?.length ? { canRetry: true } : {}) };
@@ -112,9 +131,12 @@ export function wireQuickReview() {
   const input = form?.querySelector<HTMLTextAreaElement>('#quick-review-input');
   const hints = form?.querySelector<HTMLTextAreaElement>('#quick-review-hints');
   const keepMissed = form?.querySelector<HTMLInputElement>('#quick-review-keep-missed');
+  const recallFirst = form?.querySelector<HTMLInputElement>('#quick-review-recall-first');
   const status = panel?.querySelector<HTMLElement>('#quick-review-status');
   const card = panel?.querySelector<HTMLElement>('#quick-review-card');
   const prompt = card?.querySelector<HTMLElement>('#quick-review-prompt');
+  const recallNext = card?.querySelector<HTMLButtonElement>('#quick-review-recall-next');
+  const feedback = panel?.querySelector<HTMLButtonElement>('#quick-review-feedback');
   const hint = card?.querySelector<HTMLElement>('#quick-review-hint');
   const revealHint = card?.querySelector<HTMLButtonElement>('#quick-review-reveal-hint');
   const answer = card?.querySelector<HTMLElement>('#quick-review-answer');
@@ -124,29 +146,37 @@ export function wireQuickReview() {
   const needsPractice = scoring?.querySelector<HTMLButtonElement>('#quick-review-needs');
   const clear = panel?.querySelector<HTMLButtonElement>('#quick-review-clear');
   const retry = panel?.querySelector<HTMLButtonElement>('#quick-review-retry');
-  if (!panel || !form || !input || !hints || !keepMissed || !status || !card || !prompt || !hint || !revealHint ||
-      !answer || !reveal || !scoring || !got || !needsPractice || !clear || !retry) return (_visible: boolean) => {};
+  if (!panel || !form || !input || !hints || !keepMissed || !recallFirst || !status || !card || !prompt ||
+      !recallNext || !feedback || !hint || !revealHint || !answer || !reveal || !scoring || !got ||
+      !needsPractice || !clear || !retry) return (_visible: boolean) => {};
 
   let review: Review | null = null;
   const draw = () => {
     const view = quickReviewView(review);
     form.hidden = view !== null;
-    card.hidden = view?.kind !== 'card';
+    card.hidden = view?.kind !== 'card' && view?.kind !== 'recall';
+    recallNext.hidden = view?.kind !== 'recall';
+    recallNext.disabled = recallNext.hidden;
+    recallNext.textContent = view?.kind === 'recall' && view.number === view.total ? 'Finish recall pass' : 'Next recall prompt';
+    feedback.hidden = view?.kind !== 'feedback-ready';
+    feedback.disabled = feedback.hidden;
     const visibleAnswer = view?.kind === 'card' ? view.answer : undefined;
     const visibleHint = view?.kind === 'card' ? view.hint : undefined;
-    prompt.textContent = view?.kind === 'card' ? view.prompt : '';
+    prompt.textContent = view?.kind === 'card' || view?.kind === 'recall' ? view.prompt : '';
     hint.textContent = visibleHint ?? '';
     hint.hidden = visibleHint === undefined;
     revealHint.hidden = view?.kind !== 'card' || !view.hasHint || visibleHint !== undefined;
     revealHint.disabled = revealHint.hidden;
     answer.textContent = visibleAnswer ?? '';
     answer.hidden = visibleAnswer === undefined;
-    reveal.hidden = visibleAnswer !== undefined;
-    reveal.disabled = card.hidden || visibleAnswer !== undefined;
+    reveal.hidden = view?.kind !== 'card' || visibleAnswer !== undefined;
+    reveal.disabled = reveal.hidden;
     scoring.hidden = visibleAnswer === undefined;
     got.disabled = visibleAnswer === undefined;
     needsPractice.disabled = visibleAnswer === undefined;
     if (view?.kind === 'card') status.textContent = 'Card ' + view.number + ' of ' + view.total + '.';
+    else if (view?.kind === 'recall') status.textContent = `Recall prompt ${view.number} of ${view.total}.`;
+    else if (view?.kind === 'feedback-ready') status.textContent = 'Recall pass complete. Start feedback when ready.';
     else if (view?.kind === 'done') {
       status.textContent = 'Review complete. Got it: ' + view.got + '. Needs practice: ' + view.needsPractice + '.';
     } else status.textContent = '';
@@ -159,6 +189,7 @@ export function wireQuickReview() {
     input.value = '';
     hints.value = '';
     keepMissed.checked = false;
+    recallFirst.checked = false;
     draw();
   };
 
@@ -183,16 +214,33 @@ export function wireQuickReview() {
       hints.focus();
       return;
     }
-    review = beginQuickReview(withHints.cards, keepMissed.checked);
+    review = beginQuickReview(withHints.cards, keepMissed.checked, recallFirst.checked);
     input.value = '';
     hints.value = '';
     keepMissed.checked = false;
+    recallFirst.checked = false;
     draw();
     prompt.focus();
   });
   const clearInputError = () => { if (!panel.hidden && review === null) status.textContent = ''; };
   input.addEventListener('input', clearInputError);
   hints.addEventListener('input', clearInputError);
+  recallNext.addEventListener('click', () => {
+    if (panel.hidden || recallNext.disabled) return;
+    const next = advanceQuickRecall(review);
+    if (next === review) return;
+    review = next;
+    draw();
+    (review?.kind === 'feedback-ready' ? feedback : prompt).focus();
+  });
+  feedback.addEventListener('click', () => {
+    if (panel.hidden || feedback.disabled) return;
+    const next = startQuickFeedback(review);
+    if (next === review) return;
+    review = next;
+    draw();
+    prompt.focus();
+  });
   revealHint.addEventListener('click', () => {
     if (panel.hidden || revealHint.disabled) return;
     const next = revealQuickReviewHint(review);
