@@ -12,6 +12,7 @@ import { manualAgendaForWeek, wireWeeklyAgenda } from './weekly-agenda.ts';
 import type { AgendaHours } from './weekly-agenda.ts';
 
 type PlannerStore = Awaited<ReturnType<typeof openDraftStore>>;
+type DraftAction = DraftChange | { kind: 'remove'; id: string; reviewed: DraftTask; mayWrite: () => boolean };
 const MAX_DEADLINE_SEARCH = 160;
 const searchText = (value: string) => value.normalize('NFC').toLowerCase().normalize('NFC');
 function deadlineSearchQuery(value: string): string | null {
@@ -489,7 +490,7 @@ function wireNextStudyAction(panel: HTMLElement) {
 function wireManualDeadlineActivity() {
   const list = document.getElementById('manual-deadline-activity-items');
   const empty = document.getElementById('manual-deadline-activity-empty');
-  const labels: Record<DraftChange['kind'], string> = {
+  const labels: Record<DraftAction['kind'], string> = {
     add: 'Add deadline', edit: 'Edit deadline', complete: 'Mark deadline done', reopen: 'Reopen deadline',
     snooze: 'Snooze deadline', unsnooze: 'Unsnooze deadline', remove: 'Remove deadline',
   };
@@ -504,7 +505,7 @@ function wireManualDeadlineActivity() {
 
   return {
     clear,
-    begin(kind: DraftChange['kind']) {
+    begin(kind: DraftAction['kind']) {
       const current = generation;
       return () => {
         if (current !== generation || !list || !empty) return;
@@ -1204,17 +1205,15 @@ export function wirePlanner() {
           (key === 'snoozed' ? ` · Snoozed until ${task.snoozedUntil}` : '');
         const controls = document.createElement('div');
         controls.className = 'draft-controls';
-        const control = (label: string, action: DraftChange | (() => DraftChange)) => {
+        const control = (label: string, action: DraftChange | ((button: HTMLButtonElement) => DraftAction | null)) => {
           const button = document.createElement('button');
           button.type = 'button';
           button.textContent = label;
           button.setAttribute('aria-label', `${label}: ${task.title}`);
           button.addEventListener('click', () => {
             if (!rowCanAct(button, task.id)) return;
-            const change = typeof action === 'function' ? action() : action;
-            if (change.kind !== 'remove' || window.confirm(`Remove this draft from this browser?\n\n${task.title}`)) {
-              void apply(change, button.getAttribute('aria-label') ?? '');
-            }
+            const change = typeof action === 'function' ? action(button) : action;
+            if (change) void apply(change, button.getAttribute('aria-label') ?? '');
           });
           controls.append(button);
         };
@@ -1245,7 +1244,18 @@ export function wirePlanner() {
           });
           controls.append(custom);
         }
-        control('Remove', { kind: 'remove', id: task.id });
+        control('Remove', button => {
+          const attempt = session;
+          const reviewed = { ...task };
+          const mayWrite = () => attempt === session && document.visibilityState === 'visible' &&
+            !panel.hidden && !content.inert && content.contains(button) && deadlineInCurrentScope(reviewed.id);
+          if (!mayWrite()) return null;
+          const state = reviewed.completed ? 'Completed' : 'Not completed';
+          const snooze = reviewed.snoozedUntil ? `\nSnooze date: ${reviewed.snoozedUntil}` : '';
+          if (!window.confirm(`Remove this draft from this browser?\n\n${reviewed.title}\nDue: ${reviewed.dueDate}\n` +
+              `Subject: ${reviewed.subject || 'No subject'}\n${state}${snooze}`) || !mayWrite()) return null;
+          return { kind: 'remove', id: reviewed.id, reviewed, mayWrite };
+        });
         li.append(text, controls);
         ul.append(li);
       }
@@ -1406,7 +1416,7 @@ export function wirePlanner() {
     }
   });
 
-  const apply = async (change: DraftChange, focusLabel = '', customSnooze = false) => {
+  const apply = async (change: DraftAction, focusLabel = '', customSnooze = false) => {
     if (busy || !store || panel.hidden || cleanupReview || renameReview ||
       (change.kind !== 'add' && !deadlineInCurrentScope(change.id))) return;
     const attempt = session;
@@ -1418,7 +1428,9 @@ export function wirePlanner() {
     status.textContent = '';
     const recordAcknowledgment = deadlineActivity.begin(change.kind);
     try {
-      const result = await store.update(change);
+      const result = change.kind === 'remove'
+        ? await store.removeReviewed(change.reviewed, change.mayWrite)
+        : await store.update(change);
       if (attempt !== session) return;
       tasks = result;
       recordAcknowledgment();

@@ -11,7 +11,7 @@ export type DraftInput = DraftDetails & Pick<DraftTask, 'id'>;
 export type DraftChange =
   | { kind: 'add'; input: DraftInput }
   | { kind: 'edit'; id: string; expected: DraftDetails; input: DraftDetails }
-  | { kind: 'complete' | 'reopen' | 'remove' | 'unsnooze'; id: string }
+  | { kind: 'complete' | 'reopen' | 'unsnooze'; id: string }
   | { kind: 'snooze'; id: string; until: string; today: string };
 export const MAX_DRAFTS = 200;
 export type StudyHours = { start: string; end: string };
@@ -161,7 +161,6 @@ function apply(drafts: DraftTask[], change: DraftChange): DraftTask[] {
   }
   const task = drafts.find(draft => draft.id === change.id);
   if (!task) throw new Error('That draft is no longer available. Refresh the list.');
-  if (change.kind === 'remove') return drafts.filter(draft => draft.id !== task.id);
   let next: DraftTask;
   if (change.kind === 'edit') {
     if (!sameDraftDetails(task, change.expected)) {
@@ -184,6 +183,7 @@ function apply(drafts: DraftTask[], change: DraftChange): DraftTask[] {
 
 export type ReviewedSubjectRename = { from: string; to: string; reviewed: readonly DraftTask[] };
 type DraftMutation = DraftChange | { kind: 'remove-completed'; reviewed: readonly DraftTask[] } |
+  { kind: 'remove-reviewed'; reviewed: DraftTask; mayWrite: () => boolean } |
   ({ kind: 'rename-subject'; mayWrite: () => boolean } & ReviewedSubjectRename);
 
 export function validateSubjectRename(from: string, rawDestination: string): string {
@@ -212,6 +212,19 @@ function renameReviewedSubject(drafts: DraftTask[], { from, to, reviewed }: Revi
   })) throw new Error(changedSubject);
   if (drafts.some(draft => draft.subject === to)) throw new Error(takenSubject);
   return drafts.map(draft => draft.subject === from ? { ...draft, subject: to } : draft);
+}
+
+const changedDeadline = 'The reviewed deadline changed or is gone. Nothing was removed. Reload and review again.';
+
+function removeReviewedDeadline(drafts: DraftTask[], reviewed: DraftTask): DraftTask[] {
+  if (!/^[a-zA-Z0-9-]{1,64}$/.test(reviewed.id) || drafts.length > MAX_DRAFTS) throw new Error(changedDeadline);
+  const matches = drafts.filter(draft => draft.id === reviewed.id);
+  const current = matches[0];
+  if (matches.length !== 1 || !current || !sameDraftDetails(current, reviewed) ||
+      current.completed !== reviewed.completed || current.snoozedUntil !== reviewed.snoozedUntil) {
+    throw new Error(changedDeadline);
+  }
+  return drafts.filter(draft => draft.id !== reviewed.id);
 }
 
 const changedCompleted = 'The reviewed completed deadlines changed. Nothing was removed. Reload and review again.';
@@ -406,6 +419,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
   readStudyHours: () => Promise<StudyHours | null>;
   writeStudyHours: (value: StudyHours | null) => Promise<void>;
   update: (change: DraftChange) => Promise<DraftTask[]>;
+  removeReviewed: (reviewed: DraftTask, mayWrite: () => boolean) => Promise<DraftTask[]>;
   removeCompleted: (reviewed: readonly DraftTask[]) => Promise<DraftTask[]>;
   renameSubject: (review: ReviewedSubjectRename, mayWrite: () => boolean) => Promise<DraftTask[]>;
   close: () => void;
@@ -434,7 +448,11 @@ export function openDraftStore(factory: IDBFactory): Promise<{
               if (change?.kind === 'rename-subject' && !change.mayWrite()) {
                 throw new Error('The rename review is no longer current. Nothing was renamed.');
               }
-              output = change?.kind === 'remove-completed' ? removeReviewedCompleted(current, change.reviewed) :
+              if (change?.kind === 'remove-reviewed' && !change.mayWrite()) {
+                throw new Error('The removal review is no longer current. Nothing was removed.');
+              }
+              output = change?.kind === 'remove-reviewed' ? removeReviewedDeadline(current, change.reviewed) :
+                change?.kind === 'remove-completed' ? removeReviewedCompleted(current, change.reviewed) :
                 change?.kind === 'rename-subject' ? renameReviewedSubject(current, change) :
                 change ? apply(current, change) : current;
               if (change && output !== current) table.put(output, 'drafts');
@@ -561,6 +579,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
       }
       resolve({
         read: () => access(), update: change => access(change), prepareManualCopy, restoreManualCopy,
+        removeReviewed: (reviewed, mayWrite) => access({ kind: 'remove-reviewed', reviewed: { ...reviewed }, mayWrite }),
         removeCompleted: async reviewed => {
           if (reviewed.length === 0 || reviewed.length > MAX_DRAFTS) throw new Error(changedCompleted);
           return access({ kind: 'remove-completed', reviewed: reviewed.map(draft => ({ ...draft })) });

@@ -2824,6 +2824,152 @@ try {
     await cleanupContext.close();
   }
 
+
+  const removeContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  try {
+    await removeContext.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    const stale = await removeContext.newPage();
+    stale.setDefaultTimeout(8_000);
+    await stale.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
+    await stale.goto(origin);
+    await stale.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    await stale.getByLabel('Owner access token').fill(token);
+    const startup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await stale.waitForResponse(candidate =>
+        candidate.url() === origin + path && candidate.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await Promise.all([...startup, stale.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+    const form = stale.getByRole('form', { name: 'Add a manual deadline' });
+    const title = form.getByLabel('Title', { exact: true });
+    const subject = form.getByLabel('Subject (optional)', { exact: true });
+    const due = form.getByLabel('Due date', { exact: true });
+    const target = 'Synthetic exact single removal';
+    const retained = 'Synthetic separate retained deadline';
+    const remove = (name, page = stale) => page.getByRole('button', { name: 'Remove: ' + name, exact: true });
+    for (const name of [target, retained]) {
+      await title.fill(name);
+      await subject.fill('Synthetic old subject');
+      await form.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
+      await remove(name).waitFor();
+    }
+    await stale.locator('#study-block-capacity').getByText(/Last loaded count/).waitFor();
+    await stale.locator('#calendar-saved-meta').getByText('No calendar saved in this browser.', { exact: true }).waitFor();
+
+    const concurrent = await removeContext.newPage();
+    concurrent.setDefaultTimeout(8_000);
+    await concurrent.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
+    await concurrent.goto(origin);
+    await concurrent.getByRole('button', { name: 'Edit: ' + target, exact: true }).press('Enter');
+    const edit = concurrent.locator('#draft-edit-form');
+    await edit.getByLabel('Due date', { exact: true }).fill('2027-03-14');
+    await edit.getByLabel('Subject (optional)', { exact: true }).fill('Synthetic newer subject');
+    await edit.getByRole('button', { name: 'Save changes', exact: true }).press('Enter');
+    await concurrent.getByText('Deadline updated in this browser.', { exact: true }).waitFor();
+    await concurrent.getByRole('button', { name: 'Snooze until tomorrow: ' + target, exact: true }).press('Enter');
+    await concurrent.getByRole('button', { name: 'Unsnooze: ' + target, exact: true }).waitFor();
+    await stale.bringToFront();
+    await stale.waitForFunction(() => document.visibilityState === 'visible');
+
+    const requests = [];
+    const capture = request => requests.push(request.method());
+    const instrument = async () => stale.evaluate(() => {
+      const transaction = IDBDatabase.prototype.transaction;
+      const read = IDBObjectStore.prototype.get;
+      const write = IDBObjectStore.prototype.put;
+      window.singleRemovalTrace = { tx: 0, puts: 0, aborts: 0 };
+      IDBDatabase.prototype.transaction = function (stores, mode, options) {
+        const result = transaction.call(this, stores, mode, options);
+        if (this.name === 'symind-browser-drafts' && mode === 'readwrite') {
+          window.singleRemovalTrace.tx++;
+          result.addEventListener('abort', () => { window.singleRemovalTrace.aborts++; });
+        }
+        return result;
+      };
+      IDBObjectStore.prototype.get = function (key) {
+        const request = read.call(this, key);
+        if (this.transaction.db.name === 'symind-browser-drafts' && this.transaction.mode === 'readwrite' &&
+            key === 'drafts' && window.lockBeforeSingleRemovalRead) {
+          window.lockBeforeSingleRemovalRead = false;
+          queueMicrotask(() => document.getElementById('owner-lock')?.click());
+        }
+        return request;
+      };
+      IDBObjectStore.prototype.put = function (value, key) {
+        if (this.transaction.db.name === 'symind-browser-drafts' && key === 'drafts') window.singleRemovalTrace.puts++;
+        return write.call(this, value, key);
+      };
+    });
+    const trace = () => stale.evaluate(() => window.singleRemovalTrace);
+    const dirty = async () => {
+      await title.fill('Synthetic unsaved title');
+      await subject.fill('Synthetic unsaved subject');
+      await due.fill('2027-03-20');
+    };
+    const assertDirty = async () => assert.deepEqual(await Promise.all([title.inputValue(), subject.inputValue(), due.inputValue()]),
+      ['Synthetic unsaved title', 'Synthetic unsaved subject', '2027-03-20']);
+    const confirmRemoval = async (name, accept, detail) => {
+      const dialog = stale.waitForEvent('dialog').then(async prompt => {
+        const message = prompt.message();
+        if (accept) await prompt.accept();
+        else await prompt.dismiss();
+        assert.equal(prompt.type(), 'confirm');
+        assert.match(message, detail);
+      });
+      await Promise.all([dialog, remove(name).press('Enter')]);
+    };
+    const receipts = stale.locator('#manual-deadline-activity-items li');
+    await instrument();
+    stale.on('request', capture);
+    await dirty();
+    const original = /Synthetic exact single removal\nDue: 2027-03-10\nSubject: Synthetic old subject\nNot completed/;
+    await confirmRemoval(target, false, original);
+    assert.deepEqual(await trace(), { tx: 0, puts: 0, aborts: 0 });
+    await assertDirty();
+    await confirmRemoval(target, true, original);
+    await stale.getByText('The reviewed deadline changed or is gone. Nothing was removed. Reload and review again.',
+      { exact: true }).waitFor();
+    await stale.waitForFunction(() => window.singleRemovalTrace.aborts === 1);
+    assert.deepEqual(await trace(), { tx: 1, puts: 0, aborts: 1 });
+    assert.deepEqual(await receipts.allTextContents(), ['Add deadline', 'Add deadline']);
+    await assertDirty();
+    assert.deepEqual(requests, []);
+    stale.off('request', capture);
+
+    await stale.reload();
+    await stale.getByText(target + ' · Due 2027-03-14 · Synthetic newer subject · Snoozed until 2027-03-11',
+      { exact: true }).waitFor();
+    await stale.locator('#study-block-capacity').getByText(/Last loaded count/).waitFor();
+    await stale.locator('#calendar-saved-meta').getByText('No calendar saved in this browser.', { exact: true }).waitFor();
+    await instrument();
+    stale.on('request', capture);
+    await dirty();
+    await confirmRemoval(target, true,
+      /Synthetic exact single removal\nDue: 2027-03-14\nSubject: Synthetic newer subject\nNot completed\nSnooze date: 2027-03-11/);
+    await stale.getByText('Draft removed from this browser.', { exact: true }).waitFor();
+    assert.equal(await remove(target).count(), 0);
+    await remove(retained).waitFor();
+    await assertDirty();
+    assert.deepEqual(await trace(), { tx: 1, puts: 1, aborts: 0 });
+    assert.deepEqual(await receipts.allTextContents(), ['Remove deadline']);
+
+    await stale.evaluate(() => { window.lockBeforeSingleRemovalRead = true; });
+    await confirmRemoval(retained, true, /Synthetic separate retained deadline/);
+    await assertOwnerPresentationCleared(stale);
+    await stale.waitForFunction(() => window.singleRemovalTrace.aborts === 1);
+    assert.deepEqual(await trace(), { tx: 2, puts: 1, aborts: 1 });
+    assert.equal(await receipts.count(), 0);
+    assert.deepEqual(requests, [], 'Confirm, cancellation, refusing stale data, and local tab lock must not send requests.');
+    stale.off('request', capture);
+    await stale.reload();
+    await remove(retained).waitFor();
+    assert.equal(await remove(target).count(), 0);
+    console.log('Browser single deadline removal: exact cross-tab review, zero-write cancel/stale/lock, and explicit fresh removal.');
+  } finally {
+    await removeContext.close();
+  }
+
   const renameContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
   try {
     const offOrigin = [];
