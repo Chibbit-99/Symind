@@ -347,56 +347,34 @@ function studyStore(db) {
     RETURNING id, title, body, created_at AS createdAt, updated_at AS updatedAt, revision
   `);
   const remove = db.prepare('DELETE FROM notes WHERE id = ? AND revision = ?');
-  const recent = db.prepare(`
-    SELECT id, title, updated_at AS updatedAt FROM notes ORDER BY updated_at DESC, rowid DESC LIMIT 30
-  `);
-  const pageStart = db.prepare(`
-    SELECT id, title, updated_at AS updatedAt FROM notes ORDER BY updated_at DESC, id DESC LIMIT ?
-  `);
-  const pageOlder = db.prepare(`
-    SELECT id, title, updated_at AS updatedAt FROM notes
-    WHERE (updated_at, id) < (?, ?) ORDER BY updated_at DESC, id DESC LIMIT ?
-  `);
-  const pageNewer = db.prepare(`
-    SELECT id, title, updated_at AS updatedAt FROM notes
-    WHERE (updated_at, id) > (?, ?) ORDER BY updated_at ASC, id ASC LIMIT ?
-  `);
-  const dayStart = db.prepare(`
-    SELECT id, title, updated_at AS updatedAt FROM notes
-    WHERE updated_at >= ? AND updated_at < ? ORDER BY updated_at DESC, id DESC LIMIT ?
-  `);
-  const dayOlder = db.prepare(`
-    SELECT id, title, updated_at AS updatedAt FROM notes
-    WHERE updated_at >= ? AND updated_at < ? AND (updated_at, id) < (?, ?)
-    ORDER BY updated_at DESC, id DESC LIMIT ?
-  `);
-  const dayNewer = db.prepare(`
-    SELECT id, title, updated_at AS updatedAt FROM notes
-    WHERE updated_at >= ? AND updated_at < ? AND (updated_at, id) > (?, ?)
-    ORDER BY updated_at ASC, id ASC LIMIT ?
-  `);
-  const search = db.prepare(`
+  const summary = 'SELECT id, title, updated_at AS updatedAt FROM notes';
+  const recent = db.prepare(`${summary} ORDER BY updated_at DESC, rowid DESC LIMIT 30`);
+  const dayFilter = 'updated_at >= ? AND updated_at < ?';
+  const preparePages = day => {
+    const where = day ? `WHERE ${dayFilter} AND` : 'WHERE';
+    return {
+      start: db.prepare(`${summary} ${day ? `WHERE ${dayFilter}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ?`),
+      older: db.prepare(`${summary} ${where} (updated_at, id) < (?, ?) ORDER BY updated_at DESC, id DESC LIMIT ?`),
+      newer: db.prepare(`${summary} ${where} (updated_at, id) > (?, ?) ORDER BY updated_at ASC, id ASC LIMIT ?`),
+    };
+  };
+  const pages = preparePages(false);
+  const dayPages = preparePages(true);
+  const fts = day => db.prepare(`
     SELECT n.id, n.title, n.updated_at AS updatedAt FROM note_search
     JOIN notes n ON n.rowid = note_search.rowid
-    WHERE note_search MATCH ? ORDER BY rank, n.updated_at DESC, n.id LIMIT 30
-  `);
-
-  const japaneseSearch = db.prepare(`
-    SELECT id, title, updated_at AS updatedAt FROM notes
-    WHERE instr(title, :term) > 0 OR instr(body, :term) > 0
-    ORDER BY instr(title, :term) > 0 DESC, updated_at DESC, id LIMIT 30
-  `);
-  const searchEditedDay = db.prepare(`
-    SELECT n.id, n.title, n.updated_at AS updatedAt FROM note_search
-    JOIN notes n ON n.rowid = note_search.rowid
-    WHERE note_search MATCH ? AND n.updated_at >= ? AND n.updated_at < ?
+    WHERE note_search MATCH ?${day ? ' AND n.updated_at >= ? AND n.updated_at < ?' : ''}
     ORDER BY rank, n.updated_at DESC, n.id LIMIT 30
   `);
-  const japaneseSearchEditedDay = db.prepare(`
-    SELECT id, title, updated_at AS updatedAt FROM notes
-    WHERE updated_at >= :start AND updated_at < :end AND (instr(title, :term) > 0 OR instr(body, :term) > 0)
+  const termMatch = 'instr(title, :term) > 0 OR instr(body, :term) > 0';
+  const literal = day => db.prepare(`
+    ${summary} WHERE ${day ? `updated_at >= :start AND updated_at < :end AND (${termMatch})` : termMatch}
     ORDER BY instr(title, :term) > 0 DESC, updated_at DESC, id LIMIT 30
   `);
+  const search = fts(false);
+  const searchEditedDay = fts(true);
+  const japaneseSearch = literal(false);
+  const japaneseSearchEditedDay = literal(true);
 
   const read = id => {
     const row = get.get(validId(id));
@@ -437,16 +415,11 @@ function studyStore(db) {
       }
       const newer = cursor?.direction === 'newer';
       const limit = NOTE_PAGE_SIZE + 1;
-      let rows;
-      if (range) {
-        rows = cursor === null
-          ? dayStart.all(range.start, range.end, limit)
-          : (newer ? dayNewer : dayOlder).all(range.start, range.end, cursor.updatedAt, cursor.id, limit);
-      } else {
-        rows = cursor === null
-          ? pageStart.all(limit)
-          : (newer ? pageNewer : pageOlder).all(cursor.updatedAt, cursor.id, limit);
-      }
+      const page = range ? dayPages : pages;
+      const parameters = range ? [range.start, range.end] : [];
+      if (cursor) parameters.push(cursor.updatedAt, cursor.id);
+      const statement = cursor ? (newer ? page.newer : page.older) : page.start;
+      const rows = statement.all(...parameters, limit);
       const extra = rows.length > NOTE_PAGE_SIZE;
       const notes = rows.slice(0, NOTE_PAGE_SIZE).map(row => ({ ...row }));
       if (newer) notes.reverse();
