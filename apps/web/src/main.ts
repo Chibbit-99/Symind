@@ -68,17 +68,24 @@ async function ownerAccess() {
   const heading = document.getElementById('owner-heading');
   const today = document.querySelector<HTMLAnchorElement>('#desk-nav a[href="#planner"]');
   const form = document.querySelector<HTMLFormElement>('#owner-login');
+  const retrySession = document.querySelector<HTMLButtonElement>('#owner-retry-session');
   const input = document.querySelector<HTMLInputElement>('#owner-token');
   const logout = document.querySelector<HTMLButtonElement>('#owner-logout');
   const lock = document.querySelector<HTMLButtonElement>('#owner-lock');
   const lockHelp = document.getElementById('owner-lock-help');
   const submit = form?.querySelector('button');
-  if (!status || !form || !input || !logout || !lock || !lockHelp || !submit) return;
+  if (!status || !form || !input || !logout || !lock || !lockHelp || !submit || !retrySession) return;
 
   type View = 'signed-in' | 'signed-out' | 'signing-out' | 'locked' | 'local-locked';
   let view: View = 'signed-out';
-  // An initial session probe must never override an explicit owner action.
+  // A bootstrap probe (initial or retried) must never override an
+  // explicit sign-in, sign-out or local lock.
   let explicitAction = false;
+  let sessionPending = false;
+  const beginExplicitAction = () => {
+    explicitAction = true;
+    retrySession.hidden = true;
+  };
   const unconfirmed = 'This tab is locked. Sign-out could not be confirmed. ' +
     'Reloading or using another tab may still show signed-in data. Retry sign-out or sign in again here.';
   const localLockNotice = 'This tab is locked locally. You are not signed out, other tabs are unchanged, and reloading may reopen private views. ' +
@@ -88,6 +95,7 @@ async function ownerAccess() {
     view = next;
     const signedIn = next === 'signed-in';
     status.textContent = message;
+    retrySession.hidden = true;
     form.hidden = signedIn || next === 'signing-out';
     lock.hidden = !signedIn;
     lockHelp.hidden = !signedIn;
@@ -110,7 +118,7 @@ async function ownerAccess() {
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (form.hidden || submit.disabled) return;
-    explicitAction = true;
+    beginExplicitAction();
     const previousView = view;
     const handoff = heading !== null && form.contains(document.activeElement);
     if (handoff) heading.focus();
@@ -142,7 +150,7 @@ async function ownerAccess() {
   });
   lock.addEventListener('click', () => {
     if (view !== 'signed-in' || lock.hidden || lock.disabled) return;
-    explicitAction = true;
+    beginExplicitAction();
     const handoff = document.activeElement === lock;
     input.value = '';
     show('local-locked', localLockNotice);
@@ -151,7 +159,7 @@ async function ownerAccess() {
 
   logout.addEventListener('click', async () => {
     if (logout.disabled || logout.hidden) return;
-    explicitAction = true;
+    beginExplicitAction();
     const handoff = heading !== null && document.activeElement === logout;
     if (handoff) heading.focus();
     input.value = '';
@@ -168,20 +176,60 @@ async function ownerAccess() {
     }
   });
 
-  try {
-    const response = await fetch('/api/owner/session', { cache: 'no-store' });
+  const sessionUnavailable = (message: string, temporary: boolean) => {
     if (explicitAction) return;
-    if (!response.ok) {
-      status.textContent = 'Owner sign-in is not configured or is unavailable.';
-      return;
+    const handoff = !temporary && document.activeElement === retrySession;
+    status.textContent = message;
+    retrySession.hidden = !temporary;
+    if (handoff) heading?.focus();
+  };
+
+  const checkSession = async (retry: boolean) => {
+    if (explicitAction || sessionPending) return;
+    sessionPending = true;
+    const focusedRetry = retry && document.activeElement === retrySession;
+    if (retry) {
+      retrySession.setAttribute('aria-disabled', 'true');
+      status.textContent = 'Checking sign-in…';
     }
-    const state: { authenticated: boolean } = await response.json();
-    if (explicitAction) return;
-    if (state.authenticated) show('signed-in', 'Signed in as the owner.');
-    else show('signed-out', 'Sign in with your deployment’s access token.');
-  } catch {
-    if (!explicitAction) status.textContent = 'Unable to contact the Worker.';
-  }
+    try {
+      const response = await fetch('/api/owner/session', { cache: 'no-store' });
+      if (explicitAction) return;
+      if (!response.ok) {
+        if (response.status === 429) sessionUnavailable('Session checks are temporarily limited. Try again shortly.', true);
+        else if (response.status === 503) {
+          const failure: { error?: unknown } | null = await response.json().catch(() => null);
+          if (failure?.error === 'owner_setup_required') {
+            sessionUnavailable('Owner sign-in is not configured or is unavailable.', false);
+          } else sessionUnavailable('The Worker could not check your session.', true);
+        } else sessionUnavailable('Owner sign-in is not configured or is unavailable.', false);
+        return;
+      }
+      const state: { authenticated?: unknown } | null = await response.json().catch(() => null);
+      if (explicitAction) return;
+      if (typeof state?.authenticated !== 'boolean') {
+        sessionUnavailable('Owner sign-in is not configured or is unavailable.', false);
+        return;
+      }
+      const handoff = focusedRetry && document.activeElement === retrySession;
+      if (state.authenticated) {
+        show('signed-in', 'Signed in as the owner.');
+        if (handoff) today?.focus();
+      } else {
+        show('signed-out', 'Sign in with your deployment’s access token.');
+        if (handoff) input.focus();
+      }
+    } catch {
+      sessionUnavailable('Unable to contact the Worker.', true);
+    } finally {
+      sessionPending = false;
+      retrySession.removeAttribute('aria-disabled');
+    }
+  };
+  retrySession.addEventListener('click', () => {
+    if (!retrySession.hidden) void checkSession(true);
+  });
+  await checkSession(false);
 }
 
 void ownerAccess();

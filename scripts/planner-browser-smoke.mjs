@@ -3720,6 +3720,187 @@ try {
     await reviewContext.close();
   }
 
+  // The document and public shell can load even when just the session
+  // endpoint fails. A local draft must stay hidden until it verifies again.
+  const limitedBootstrap = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  try {
+    const limitPage = await limitedBootstrap.newPage();
+    limitPage.setDefaultTimeout(8_000);
+    await limitPage.addInitScript(() => {
+      const open = IDBFactory.prototype.open;
+      window.sessionDraftReads = 0;
+      IDBFactory.prototype.open = function (...args) {
+        window.sessionDraftReads++;
+        return open.apply(this, args);
+      };
+      const fetchOriginal = window.fetch;
+      window.fetch = async (...args) => {
+        const reply = await fetchOriginal(...args);
+        if (reply.headers.get('x-symind-stale-retry-fixture') === '1') {
+          const decoded = await reply.json();
+          reply.json = async () => decoded;
+          requestAnimationFrame(() => { document.documentElement.dataset.staleRetryReturned = 'yes'; });
+        }
+        return reply;
+      };
+    });
+
+    const limiterPath = '/api/owner/session';
+    const limiterUrl = origin + limiterPath;
+    const ownerReads = [canvasApi, goalApi, inboxApi, activityApi, todayApi];
+    const outside = [];
+    await limitedBootstrap.route('**/*', route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin !== origin || (url.pathname.startsWith('/api/') && !allowed.has(url.pathname))) {
+        outside.push(request.method() + ' ' + url.pathname);
+        return route.abort();
+      }
+      return route.continue();
+    });
+    const attempts = [];
+    let behavior = 'real';
+    const holdBusy = Promise.withResolvers();
+    const holdStale = Promise.withResolvers();
+    await limitPage.route(limiterUrl, async route => {
+      const mode = behavior;
+      assert.equal(route.request().method(), 'GET');
+      attempts.push(mode);
+      switch (mode) {
+        case 'limited': return route.fulfill({ status: 429, json: {} });
+        case 'busy':
+          await holdBusy.promise;
+          return route.fulfill({ status: 503, json: {} });
+        case 'transport': return route.abort('failed');
+        case 'setup': return route.fulfill({ status: 503, json: { error: 'owner_setup_required' } });
+        case 'late':
+          await holdStale.promise;
+          return route.fulfill({ status: 200, headers: { 'x-symind-stale-retry-fixture': '1' },
+            json: { authenticated: true } });
+        default: return route.continue();
+      }
+    });
+
+    const limitedText = 'Session checks are temporarily limited. Try again shortly.';
+    const unavailableText = 'The Worker could not check your session.';
+    const retrySession = limitPage.getByRole('button', { name: 'Retry session check', exact: true });
+    const rawRetry = limitPage.locator('#owner-retry-session');
+    const limitedDraft = 'Synthetic draft survives bootstrap limits';
+    const waitForOwnerReads = () => ownerReads.map(path =>
+      limitPage.waitForResponse(response => response.url() === origin + path && response.request().method() === 'GET')
+        .then(async response => {
+          assert.equal(response.status(), 200);
+          assert.equal(await response.finished(), null);
+        }));
+    const signIn = async () => {
+      await limitPage.getByLabel('Owner access token').fill(token);
+      await Promise.all([...waitForOwnerReads(), limitPage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+    };
+    const assertColdPrivate = async () => {
+      await assertOwnerPresentationCleared(limitPage);
+      assert.equal(await limitPage.locator('#owner-login').isVisible(), false);
+      assert.equal(await limitPage.evaluate(() => window.sessionDraftReads), 0);
+    };
+
+    try {
+      await limitPage.goto(origin);
+      await signIn();
+      const draftForm = limitPage.getByRole('form', { name: 'Add a manual deadline' });
+      await draftForm.getByLabel('Title', { exact: true }).fill(limitedDraft);
+      await draftForm.getByLabel('Due date', { exact: true }).fill('2027-03-15');
+      await draftForm.getByRole('button', { name: 'Add draft', exact: true }).click();
+      await limitPage.locator('#draft-groups').getByText(limitedDraft + ' · Due 2027-03-15', { exact: true }).waitFor();
+      assert.deepEqual(attempts, ['real']);
+
+      const ownerTraffic = [];
+      const observeOwner = request => {
+        const path = new URL(request.url()).pathname;
+        if (path.startsWith('/api/owner/')) ownerTraffic.push(request.method() + ' ' + path);
+      };
+      limitPage.on('request', observeOwner);
+      try {
+        behavior = 'limited';
+        assert.equal((await limitPage.reload())?.status(), 200);
+        await limitPage.getByText(limitedText, { exact: true }).waitFor();
+        await retrySession.waitFor();
+        await assertColdPrivate();
+        assert.equal(await limitPage.evaluate(() => navigator.onLine), true);
+        await limitPage.evaluate(() => {
+          window.dispatchEvent(new Event('online'));
+          document.dispatchEvent(new Event('visibilitychange'));
+        });
+        assert.deepEqual(ownerTraffic, ['GET ' + limiterPath]);
+
+        behavior = 'busy';
+        const second = limitPage.waitForRequest(limiterUrl);
+        await retrySession.press('Enter');
+        await second;
+        assert.equal(await retrySession.getAttribute('aria-disabled'), 'true');
+        await retrySession.dispatchEvent('click');
+        await retrySession.dispatchEvent('click');
+        holdBusy.resolve();
+        await limitPage.getByText(unavailableText, { exact: true }).waitFor();
+        await assertColdPrivate();
+        assert.deepEqual(attempts, ['real', 'limited', 'busy']);
+
+        behavior = 'transport';
+        await retrySession.press('Enter');
+        await limitPage.getByText('Unable to contact the Worker.', { exact: true }).waitFor();
+        await assertColdPrivate();
+        assert.deepEqual(ownerTraffic, Array.from({ length: 3 }, () => 'GET ' + limiterPath));
+
+        behavior = 'real';
+        const proven = limitPage.waitForResponse(response =>
+          response.url() === limiterUrl && response.request().method() === 'GET');
+        await Promise.all([...waitForOwnerReads(), retrySession.press('Enter')]);
+        const response = await proven;
+        assert.equal(response.status(), 200);
+        assert.equal(response.headers()['cache-control'], 'no-store');
+        assert.equal((await response.json()).authenticated, true);
+        await limitPage.locator('#draft-groups').getByText(limitedDraft + ' · Due 2027-03-15', { exact: true }).waitFor();
+        await assertFocused(limitPage.getByRole('navigation', { name: 'Study desk' }).getByRole('link', { name: 'Today', exact: true }));
+        assert.equal(await rawRetry.isVisible(), false);
+        assert.deepEqual(ownerTraffic.sort(), [
+          ...Array.from({ length: 4 }, () => 'GET ' + limiterPath), ...ownerReads.map(path => 'GET ' + path),
+        ].sort());
+      } finally { limitPage.off('request', observeOwner); }
+
+      behavior = 'setup';
+      await limitPage.reload();
+      await limitPage.getByText('Owner sign-in is not configured or is unavailable.', { exact: true }).waitFor();
+      assert.equal(await rawRetry.isVisible(), false);
+      await assertColdPrivate();
+
+      behavior = 'limited';
+      await limitPage.reload();
+      await limitPage.getByText(limitedText, { exact: true }).waitFor();
+      behavior = 'late';
+      const pendingRetry = limitPage.waitForRequest(limiterUrl);
+      await retrySession.press('Enter');
+      await pendingRetry;
+      // As in the independent initial-bootstrap race, model a competing
+      // explicit sign-in without replacing the genuine login/lock handlers.
+      await limitPage.locator('#owner-login').evaluate(form => { form.hidden = false; });
+      await signIn();
+      await limitPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+      await assertOwnerPresentationCleared(limitPage);
+      holdStale.resolve();
+      await limitPage.locator('html[data-stale-retry-returned="yes"]').waitFor({ state: 'attached' });
+      await assertOwnerPresentationCleared(limitPage);
+      assert.equal(await rawRetry.isVisible(), false);
+      const previousAttempts = attempts.length;
+      await rawRetry.dispatchEvent('click');
+      assert.equal(attempts.length, previousAttempts);
+      assert.deepEqual(outside, []);
+      console.log('Browser owner session retry: 429, 503, transport, no duplicate or automatic request, verified draft recovery and stale lock guard.');
+    } finally {
+      holdBusy.resolve();
+      holdStale.resolve();
+    }
+  } finally {
+    await limitedBootstrap.close();
+  }
+
   const bootstrapRace = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
   try {
     const bootstrapPage = await bootstrapRace.newPage();
