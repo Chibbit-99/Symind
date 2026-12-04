@@ -22,12 +22,17 @@ export function parseNotesRequest(input) {
       const range = parseNoteDayRange(input.range);
       return range && cursorInNoteDay(cursor, range) ? { operation: 'browse', cursor, range } : null;
     }
-    case 'search':
-      return keysAre(input, 'operation', 'query') && textOf(input.query, 160) &&
-        !/\p{Cc}/u.test(input.query) &&
-        (input.query.match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)?.length ?? 0) <= 12 &&
-        input.query.trim()
-        ? { operation: 'search', query: input.query.trim() } : null;
+    case 'search': {
+      const hasRange = keysAre(input, 'operation', 'query', 'range');
+      if ((!hasRange && !keysAre(input, 'operation', 'query')) || !textOf(input.query, 160) ||
+          /\p{Cc}/u.test(input.query) ||
+          (input.query.match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)?.length ?? 0) > 12 ||
+          !input.query.trim()) return null;
+      const query = input.query.trim();
+      if (!hasRange) return { operation: 'search', query };
+      const range = parseNoteDayRange(input.range);
+      return range ? { operation: 'search', query, range } : null;
+    }
     case 'read':
       return keysAre(input, 'operation', 'id') && textOf(input.id, 36) && idPattern.test(input.id)
         ? { operation: 'read', id: input.id } : null;
@@ -70,7 +75,7 @@ export function runLocalNotes(archivePath, request) {
         return { status: 'complete', notes: page.notes.map(summary), previous: page.previous, next: page.next };
       }
       case 'search':
-        return { status: 'complete', notes: store.search(input.query).slice(0, NOTE_RESULT_LIMIT).map(summary) };
+        return { status: 'complete', notes: store.search(input.query, input.range ?? null).slice(0, NOTE_RESULT_LIMIT).map(summary) };
       case 'read': {
         const row = store.read(input.id);
         return row ? { status: 'complete', note: selectNote(row) } : { status: 'not_found' };

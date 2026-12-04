@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -163,6 +163,61 @@ test('the trusted browse option uses one bounded last-edited day, exclusive end 
   }
   assert.deepEqual(await host.dispatchNotes({ ...trusted, isMainFrame: false },
     { operation: 'browse', cursor: null, range }), { status: 'denied' });
+});
+
+
+test('the trusted text search filters the last-edited date before both search result caps', async t => {
+  const fixture = await mkdtemp(join(tmpdir(), 'symind-trial-text-day-'));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const archivePath = join(fixture, 'synthetic.sqlite');
+  const start = Date.parse('2027-03-14T00:00:00-05:00');
+  const end = Date.parse('2027-03-15T00:00:00-04:00');
+  const range = { start, end };
+  const body = 'Synthetic quartz pieces. 光の速度。';
+  const seed = openStudyStore(archivePath);
+  let expected: string[] = [];
+  try {
+    seed.create({ title: 'Trial note row before', body }, start - 1);
+    const first = seed.create({ title: 'Trial note row first', body }, start);
+    const earlier = seed.create({ title: 'Trial note row edited', body }, start - 10);
+    const edited = seed.update(earlier.id, earlier.revision, { title: earlier.title, body }, start + 1);
+    const last = seed.create({ title: 'Trial note row last', body }, end - 1);
+    seed.create({ title: 'Trial note row unrelated', body: 'No matching words.' }, start + 2);
+    seed.create({ title: 'Trial note row boundary', body }, end);
+    for (let index = 0; index < NOTE_RESULT_LIMIT + 5; index++) {
+      seed.create({ title: `Trial note row ${index}`, body }, end + 1 + index);
+    }
+    expected = [last.id, edited.id, first.id];
+  } finally { seed.close(); }
+  const original = await readFile(archivePath);
+  const trusted = { windowToken: {}, documentToken: {}, isMainFrame: true, url: ARCHIVE_PANEL_URL };
+  const host = createArchiveHost({ ...trusted, archivePath, readLivePanel: () => trusted, notesEnabled: true, dialogs: {} });
+  for (const query of ['quartz', '速度']) {
+    const unscoped = await host.dispatchNotes(trusted, { operation: 'search', query });
+    assert.equal(unscoped.status, 'complete');
+    assert.equal(unscoped.notes.length, NOTE_RESULT_LIMIT);
+    assert.equal(unscoped.notes.some(note => expected.includes(note.id)), false, 'Global cap would hide these three notes.');
+    const scoped = await host.dispatchNotes(trusted, { operation: 'search', query, range });
+    assert.equal(scoped.status, 'complete');
+    assert.deepEqual(scoped.notes.map(note => note.id), expected);
+    for (const note of scoped.notes) assert.deepEqual(Object.keys(note).sort(), ['id', 'title', 'updatedAt']);
+    assert.deepEqual(await host.dispatchNotes({ ...trusted, isMainFrame: false },
+      { operation: 'search', query, range }), { status: 'denied' });
+  }
+  assert.deepEqual(parseNotesRequest({ operation: 'search', query: '  quartz  ', range }),
+    { operation: 'search', query: 'quartz', range });
+  for (const invalid of [null, {}, [], { ...range, path: 'synthetic-invalid' },
+    { start: -1, end }, { start, end: 'no' }, { start, end: end + 3 * 86_400_000 }, { start: end, end: start }]) {
+    assert.equal(parseNotesRequest({ operation: 'search', query: 'quartz', range: invalid }), null);
+    assert.deepEqual(await host.dispatchNotes(trusted, { operation: 'search', query: 'quartz', range: invalid }),
+      { status: 'invalid' });
+  }
+  assert.deepEqual(await host.dispatchNotes(trusted, { operation: 'search', query: 'quartz', range, path: 'outside' }),
+    { status: 'invalid' });
+  const unchanged = openStudyStore(archivePath, { readOnly: true });
+  try { assert.throws(() => unchanged.search('quartz', { start, end: start }), /valid last-edited date/); }
+  finally { unchanged.close(); }
+  assert.deepEqual(await readFile(archivePath), original);
 });
 
 test('trusted host blocks foreign, disabled and revoked notes access before returning results', async () => {

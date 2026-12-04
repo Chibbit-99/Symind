@@ -378,6 +378,17 @@ function studyStore(db) {
     WHERE instr(title, :term) > 0 OR instr(body, :term) > 0
     ORDER BY instr(title, :term) > 0 DESC, updated_at DESC, id LIMIT 30
   `);
+  const searchEditedDay = db.prepare(`
+    SELECT n.id, n.title, n.updated_at AS updatedAt FROM note_search
+    JOIN notes n ON n.rowid = note_search.rowid
+    WHERE note_search MATCH ? AND n.updated_at >= ? AND n.updated_at < ?
+    ORDER BY rank, n.updated_at DESC, n.id LIMIT 30
+  `);
+  const japaneseSearchEditedDay = db.prepare(`
+    SELECT id, title, updated_at AS updatedAt FROM notes
+    WHERE updated_at >= :start AND updated_at < :end AND (instr(title, :term) > 0 OR instr(body, :term) > 0)
+    ORDER BY instr(title, :term) > 0 DESC, updated_at DESC, id LIMIT 30
+  `);
 
   const read = id => {
     const row = get.get(validId(id));
@@ -450,14 +461,23 @@ function studyStore(db) {
       if (!Number.isSafeInteger(revision) || revision < 1) throw new Error('Invalid note revision.');
       return remove.run(validId(id), revision).changes === 1;
     },
-    search(query) {
+    search(query, dayRange = null) {
       if (typeof query !== 'string' || query.length > 160) throw new Error('Use a search of up to 160 characters.');
+      const range = dayRange === null ? null : parseNoteDayRange(dayRange);
+      if (dayRange !== null && !range) throw new Error('Choose a valid last-edited date.');
       const trimmed = query.trim();
-      if (japaneseTerm.test(trimmed)) return japaneseSearch.all({ ':term': trimmed }).map(row => ({ ...row }));
+      if (japaneseTerm.test(trimmed)) {
+        const rows = range ? japaneseSearchEditedDay.all({ ':term': trimmed, ':start': range.start, ':end': range.end }) :
+          japaneseSearch.all({ ':term': trimmed });
+        return rows.map(row => ({ ...row }));
+      }
       const terms = query.match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) ?? [];
       if (terms.length > 12) throw new Error('Search up to 12 words at a time.');
+      if (terms.length === 0) return [];
       // FTS operators are never taken from user text; each token is literal.
-      return terms.length ? search.all(terms.map(term => `"${term}"`).join(' AND ')).map(row => ({ ...row })) : [];
+      const match = terms.map(term => `"${term}"`).join(' AND ');
+      const rows = range ? searchEditedDay.all(match, range.start, range.end) : search.all(match);
+      return rows.map(row => ({ ...row }));
     },
     exportNotes: (now = Date.now()) => exportNotes(portableRows.iterate(maxExportNotes + 1), now),
     restoreNotesIntoEmptyArchive: text => restore(readNotesExport(text)),

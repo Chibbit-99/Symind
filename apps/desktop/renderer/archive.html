@@ -30,6 +30,9 @@
     <form id="note-search" class="note-form">
       <label for="note-query">Search titles and note text</label>
       <input id="note-query" required maxlength="160">
+      <label><input id="note-search-in-day" type="checkbox" aria-describedby="note-search-day-help"> Only search the selected last-edited date</label>
+      <p id="note-search-day-help">Choose the Last-edited date below to search that day in this device’s time zone.
+        Leave this off to search all dates.</p>
       <div class="actions">
         <button type="submit">Search</button>
         <button type="button" id="note-list">Show recent notes</button>

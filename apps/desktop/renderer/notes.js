@@ -5,6 +5,7 @@
   const title = document.querySelector('#note-title');
   const body = document.querySelector('#note-body');
   const query = document.querySelector('#note-query');
+  const searchInDay = document.querySelector('#note-search-in-day');
   const dayForm = document.querySelector('#note-day-form');
   const noteDay = document.querySelector('#note-day');
   const clearDay = document.querySelector('#note-day-clear');
@@ -182,7 +183,8 @@
     clearConflict();
   }
 
-  const dayStillCurrent = scope => activeDay === scope && noteDay.value === scope.date;
+  const dayStillCurrent = scope => activeDay === scope && noteDay.value === scope.date &&
+    (!scope.search || searchInDay.checked);
   function dayRangeFor(date) {
     const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
     if (!match) return null;
@@ -202,12 +204,13 @@
   function invalidateDay() {
     if (!activeDay) return;
     const refocus = results.contains(document.activeElement) || pages.contains(document.activeElement);
+    const searchedDay = activeDay.search;
     activeDay = undefined;
     lastFilter = undefined;
     results.replaceChildren();
     clearPages();
-    status.textContent = 'Date selection changed. Find notes by date again.';
-    if (refocus) noteDay.focus();
+    status.textContent = searchedDay ? 'Date search scope changed. Search again.' : 'Date selection changed. Find notes by date again.';
+    if (refocus) (searchedDay && !searchInDay.checked ? query : noteDay).focus();
   }
 
   async function request(input) {
@@ -261,10 +264,17 @@
       return item;
     });
     results.replaceChildren(...items);
-    const count = `Showing ${notes.length} ${notes.length === 1 ? 'note' : 'notes'}`;
-    status.textContent = scope ?
-      (notes.length ? `${count} last edited on ${scope.date}.` : `No notes last edited on ${scope.date}.`) :
-      notes.length ? count + '.' : search ? 'No matching notes.' : 'No trial notes yet.';
+    const noteLabel = notes.length === 1 ? 'note' : 'notes';
+    if (scope && search) {
+      status.textContent = notes.length ? `Showing ${notes.length} matching ${noteLabel} last edited on ${scope.date}.` :
+        `No matching notes last edited on ${scope.date}.`;
+    } else if (scope) {
+      status.textContent = notes.length ? `Showing ${notes.length} ${noteLabel} last edited on ${scope.date}.` :
+        `No notes last edited on ${scope.date}.`;
+    } else {
+      status.textContent = notes.length ? `Showing ${notes.length} ${noteLabel}.` :
+        search ? 'No matching notes.' : 'No trial notes yet.';
+    }
   }
 
   function clearPages() {
@@ -475,7 +485,20 @@
   }
   document.querySelector('#note-search').addEventListener('submit', event => {
     event.preventDefault();
-    load({ operation: 'search', query: query.value });
+    if (pending) return;
+    if (!searchInDay.checked) { load({ operation: 'search', query: query.value }); return; }
+    const date = noteDay.value;
+    const range = dayRangeFor(date);
+    if (!range) {
+      invalidateDay();
+      status.textContent = 'Choose a valid last-edited date to limit text search.';
+      noteDay.focus();
+      return;
+    }
+    load({ operation: 'search', query: query.value, range }, { date, range, search: true });
+  });
+  searchInDay.addEventListener('change', () => {
+    if (activeDay?.search && !dayStillCurrent(activeDay)) invalidateDay();
   });
   const browse = (cursor, scope) => {
     if (scope) {
@@ -503,6 +526,7 @@
   clearDay.addEventListener('click', () => {
     if (pending) return;
     noteDay.value = '';
+    searchInDay.checked = false;
     browse(null);
   });
   recent.addEventListener('click', () => browse(null));
