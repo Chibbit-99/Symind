@@ -1661,7 +1661,7 @@ try {
     try {
       assert.equal(await deadline.getByRole('option', { name: new RegExp(completed) }).count(), 0);
       await prepPage.setViewportSize({ width: 320, height: 780 });
-      const deadlineLabel = prep.locator('label').filter({ has: deadline });
+      const deadlineLabel = prep.locator('label').filter({ has: prepPage.locator('select[name="deadline"]') });
       await assertNarrowOwnerReflow(prepPage, [prep, prep.locator('fieldset'), deadlineLabel]);
       assert.equal(await deadline.evaluate(element => {
         const control = element.getBoundingClientRect();
