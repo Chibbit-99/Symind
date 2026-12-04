@@ -27,8 +27,14 @@ const fixture = `
 const launch = process.env.SYMIND_TEST_CHROMIUM
   ? { executablePath: process.env.SYMIND_TEST_CHROMIUM }
   : { channel: 'chrome' };
-const browser = await chromium.launch({ ...launch, headless: true, timeout: 20_000 });
+const launchStarted = performance.now();
+const launchElapsed = () => Math.round(performance.now() - launchStarted);
+const browser = await chromium.launch({ ...launch, headless: true, timeout: 40_000 }).catch(error => {
+  console.error('Chrome DOM smoke launch failed after %d ms.', launchElapsed());
+  throw error;
+});
 try {
+  console.log('Chrome DOM smoke launch ready in %d ms; runtime %s.', launchElapsed(), browser.version());
   const context = await browser.newContext({ serviceWorkers: 'block' });
   const outside = [];
   await context.route('**/*', route => {
