@@ -14,6 +14,17 @@ test('notes requests allow only bounded, operation-specific fields', () => {
     { operation: 'search', query: 'word '.repeat(13) }, { operation: 'search', query: 'x'.repeat(161) },
     { operation: 'search', query: '\0binary' }, { operation: 'search', query: '    ' },
     { operation: 'read', id: 'not-an-id' },
+    { operation: 'browse' },
+    { operation: 'browse', cursor: null, path: '/not/allowed' },
+    ...[
+      {}, { direction: 'outside', updatedAt: 0 },
+      { direction: 'older', updatedAt: -1 }, { direction: 'newer', updatedAt: 0.25 },
+      { direction: 'older', updatedAt: '500' }, { direction: 'older', updatedAt: Number.MAX_SAFE_INTEGER + 1 },
+      { direction: 'newer', updatedAt: 0, id: 'not-an-id' },
+      { direction: 'newer', updatedAt: 0, path: '/not/allowed' },
+    ].map(cursor => ({ operation: 'browse', cursor: { id: '00000000-0000-0000-0000-000000000000', ...cursor } })),
+    { operation: 'browse', cursor: [] },
+    { operation: 'browse', cursor: 'older' },
     { operation: 'create', title: ' ', body: 'valid' }, { operation: 'create', title: 'two\nlines', body: '' },
     { operation: 'create', title: 'A', body: '星'.repeat(22_000) },
     ...[0, -1, 1.1, '1', Number.MAX_SAFE_INTEGER, undefined].map(revision => ({
@@ -65,6 +76,44 @@ test('trusted preview storage creates, reopens, lists and searches a real synthe
   assert.deepEqual(reopened.note, added.note);
   assert.deepEqual(await runNotesInWorker(path, { operation: 'read', id: '00000000-0000-0000-0000-000000000000' }), { status: 'not_found' });
   assert.deepEqual(await runNotesInWorker(join(fixture, 'missing.sqlite'), { operation: 'list' }), { status: 'failed' });
+});
+
+test('older and newer pages stay bounded, deterministic and metadata-only in real SQLite', async t => {
+  const fixture = await mkdtemp(join(tmpdir(), 'symind-trial-pages-'));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const path = join(fixture, 'synthetic.sqlite');
+  const seed = openStudyStore(path);
+  const expected = [];
+  try {
+    for (let i = 0; i < 64; i++) expected.push(seed.create({
+      title: `Synthetic trial note ${i}`, body: 'Not in the listing.',
+    }, i < 2 ? 501 : 500));
+  } finally { seed.close(); }
+  expected.sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1));
+  const ordering = expected.map(note => note.id);
+
+  const start = await runNotesInWorker(path, { operation: 'browse', cursor: null });
+  assert.deepEqual(Object.keys(start).sort(), ['next', 'notes', 'previous', 'status']);
+  assert.equal(start.status, 'complete');
+  assert.equal(start.previous, null);
+  assert.equal(start.next.direction, 'older');
+  assert.deepEqual(start.notes.map(note => note.id), ordering.slice(0, 30));
+  assert.deepEqual(Object.keys(start.notes[0]).sort(), ['id', 'title', 'updatedAt']);
+  assert.deepEqual(Object.keys(start.next).sort(), ['direction', 'id', 'updatedAt']);
+
+  const middle = await runNotesInWorker(path, { operation: 'browse', cursor: start.next });
+  assert.deepEqual(middle.notes.map(note => note.id), ordering.slice(30, 60));
+  const end = await runNotesInWorker(path, { operation: 'browse', cursor: middle.next });
+  assert.deepEqual(end.notes.map(note => note.id), ordering.slice(60));
+  assert.equal(end.next, null);
+  assert.deepEqual(await runNotesInWorker(path, { operation: 'browse', cursor: end.previous }), middle);
+  assert.deepEqual(await runNotesInWorker(path, { operation: 'browse', cursor: middle.previous }), start);
+  assert.deepEqual(await runNotesInWorker(path, {
+    operation: 'browse', cursor: { direction: 'older', id: ordering.at(-1), updatedAt: 0 },
+  }), { status: 'complete', notes: [], previous: null, next: null });
+  assert.deepEqual(await runNotesInWorker(path, {
+    operation: 'browse', cursor: { ...start.next, path },
+  }), { status: 'invalid' });
 });
 
 test('trusted host blocks foreign, disabled and revoked notes access before returning results', async () => {

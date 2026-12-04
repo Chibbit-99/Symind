@@ -315,12 +315,15 @@ async function runSmoke() {
       assert.deepEqual(after.events.slice(2).map(([name]) => name),
         ['compositionupdate', 'compositionend']);
     }
-    async function deliberateEnter(expected) {
+    async function pressEnter() {
       const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
       await debuggerClient.sendCommand('Input.dispatchKeyEvent', {
         ...key, type: 'keyDown', text: '\r', unmodifiedText: '\r',
       });
       await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...key, type: 'keyUp' });
+    }
+    async function deliberateEnter(expected) {
+      await pressEnter();
       await expectNotesStatus(expected);
       const { submits } = await compositionState();
       console.log(`Chromium composition explicit Enter: submits=${submits}.`);
@@ -359,6 +362,61 @@ async function runSmoke() {
       assert.equal(await inNotes("document.querySelector('#notes-results button').textContent"), updatedTitle);
       assert.deepEqual(readArchive(store => store.read(imeNote.id)), savedImeNote);
       console.log('Chromium composition commits retained focus and did not submit. Separate Enter saved, edited and searched. OS IME not tested.');
+
+      progress('browsing notes older than the newest 30 without removing drafts');
+      const olderNotes = openStudyStore(archivePath);
+      try {
+        for (let i = 1; i <= 61; i++) olderNotes.create({
+          title: `Synthetic browse note ${i}`, body: 'Older note body stays out of the list.',
+        }, i);
+      } finally { olderNotes.close(); }
+      await inNotes(`
+        document.querySelector('#note-title').value = ${JSON.stringify(unsavedCreate)};
+        document.querySelector('#note-list').click();
+      `);
+      await expectNotesStatus('Showing 30 notes.');
+      const visibleTitles = () => inNotes("Array.from(document.querySelectorAll('#notes-results button'), button => button.textContent)");
+      const enterOn = async selector => {
+        await inNotes(`document.querySelector(${JSON.stringify(selector)}).focus(); undefined;`);
+        await pressEnter();
+      };
+      const topTitles = await visibleTitles();
+      assert.equal(topTitles.includes('Synthetic browse note 1'), false);
+      assert.equal(await inNotes("document.querySelector('#notes-previous').disabled"), true);
+      await enterOn('#notes-next');
+      await expectNotesStatus('Showing 30 notes.');
+      assert.notDeepEqual(await visibleTitles(), topTitles);
+      await enterOn('#notes-next');
+      await expectNotesStatus('Showing 3 notes.');
+      assert.deepEqual(await visibleTitles(), ['Synthetic browse note 3', 'Synthetic browse note 2', 'Synthetic browse note 1']);
+      assert.deepEqual(await inNotes(`[
+        document.querySelector('#notes-next').disabled,
+        document.activeElement.id,
+        document.querySelector('#note-detail').hidden,
+        document.querySelector('#note-title').value,
+      ]`), [true, 'notes-restart', true, unsavedCreate]);
+      await enterOn('#notes-results li:last-child button');
+      await expectNotesStatus('Note opened.');
+      assert.equal(await inNotes("document.querySelector('#note-detail-body').textContent"), 'Older note body stays out of the list.');
+      await inNotes(`
+        document.querySelector('#note-edit').click();
+        document.querySelector('#note-edit-body').value = ${JSON.stringify(unsavedEdit)};
+      `);
+      await enterOn('#notes-previous');
+      await expectNotesStatus('Showing 30 notes.');
+      assert.deepEqual(await inNotes(`[
+        document.querySelector('#note-edit-form').hidden,
+        document.querySelector('#note-edit-body').value,
+        document.querySelector('#note-title').value,
+      ]`), [false, unsavedEdit, unsavedCreate]);
+      await enterOn('#notes-results li:first-child button');
+      await expectNotesStatus('Save or discard this draft before opening another note.');
+      await enterOn('#notes-previous');
+      await expectNotesStatus('Showing 30 notes.');
+      assert.deepEqual(await visibleTitles(), topTitles);
+      assert.equal(await inNotes("document.activeElement.id"), 'notes-restart');
+      await inNotes("document.querySelector('#note-edit-cancel').click()");
+      await expectNotesStatus('Draft discarded.');
     } finally {
       try {
         await inNotes('window.notesCompositionProbe?.controller.abort(); delete window.notesCompositionProbe;');

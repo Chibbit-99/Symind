@@ -37,6 +37,14 @@
     </form>
     <p id="notes-status" role="status" aria-live="polite" aria-atomic="true"></p>
     <ul id="notes-results" aria-label="Study notes results"></ul>
+    <div id="notes-pages" hidden>
+      <p>Browse up to 30 titles at a time. If notes change while you browse, start again from the newest notes.</p>
+      <div class="actions" role="group" aria-label="Recent note pages">
+        <button type="button" id="notes-previous">Newer notes</button>
+        <button type="button" id="notes-next">Older notes</button>
+        <button type="button" id="notes-restart">Start from newest</button>
+      </div>
+    </div>
     <article id="note-detail" aria-labelledby="note-detail-title" tabindex="-1" hidden>
       <h3 id="note-detail-title"></h3>
       <p id="note-detail-body"></p>
