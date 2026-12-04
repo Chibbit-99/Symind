@@ -79,7 +79,7 @@ test('a stale affected value, source membership change or newly used destination
     await other.update(make('third', '2027-03-12', from));
     await rejectsWithoutWrite(beforeAdd, /The reviewed subject changed/);
     const beforeRemove = await review();
-    await other.update({ kind: 'remove', id: 'third' });
+    await other.removeReviewed((await other.read()).find(task => task.id === 'third')!, mayWrite);
     await rejectsWithoutWrite(beforeRemove, /The reviewed subject changed/);
     const beforeCollision = await review();
     await other.update(make('destination', '2027-03-12', to));
@@ -252,7 +252,8 @@ test('today, upcoming, snoozed, done and subject views keep the original due dat
   assert.equal(tasksForView(done, '2027-03-10').completed[0]?.snoozedUntil, null);
   await assert.rejects(store.update({ kind: 'snooze', id: 'one', today: '2027-03-10', until: '2027-03-11' }), /not completed/);
   assert.equal((await store.update({ kind: 'reopen', id: 'one' })).find(x => x.id === 'one')?.completed, false);
-  assert.deepEqual((await store.update({ kind: 'remove', id: 'one' })).map(x => x.id), ['two']);
+  assert.deepEqual((await store.removeReviewed((await store.read()).find(task => task.id === 'one')!, () => true))
+    .map(x => x.id), ['two']);
   store.close();
 });
 
@@ -311,13 +312,58 @@ test('invalid, stale and removed deadline edits do not overwrite saved records',
     await assert.rejects(a.update({ kind: 'edit', id: first.id, expected: first,
       input: { ...first, subject: 'Conflicting edit' } }), /changed in another tab/);
     assert.deepEqual(await a.read(), saved);
-    await b.update({ kind: 'remove', id: first.id });
+    await b.removeReviewed(saved.find(task => task.id === first.id)!, () => true);
     await assert.rejects(a.update({ kind: 'edit', id: first.id, expected: first,
       input: { ...first, title: 'Do not recreate' } }), /no longer available/);
     assert.deepEqual(await a.read(), []);
   } finally {
     a.close();
     b.close();
+  }
+});
+
+test('single removal requires the exact review and a current guard inside the write transaction', async () => {
+  const factory = new IDBFactory();
+  const first = await openDraftStore(factory);
+  const other = await openDraftStore(factory);
+  try {
+    const makeTarget = make('single-target');
+    await first.update(makeTarget);
+    const records = await first.update(make('leave-alone'));
+    const reviewed = records.find(task => task.id === makeTarget.input.id)!;
+    const mayWrite = () => true;
+    const assertUnchanged = async (expected: typeof reviewed) => {
+      const before = await other.read();
+      await assert.rejects(first.removeReviewed(expected, mayWrite), /Nothing was removed/);
+      assert.deepEqual(await other.read(), before);
+    };
+
+    for (const altered of [
+      { id: 'missing' }, { title: 'Different title' }, { subject: 'Different subject' }, { dueDate: '2027-03-14' },
+      { completed: true }, { snoozedUntil: '2027-03-15' },
+    ]) await assertUnchanged({ ...reviewed, ...altered });
+
+    // The original title is unchanged, but a different browser tab saved other fields.
+    await other.update({ kind: 'edit', id: reviewed.id, expected: reviewed,
+      input: { ...reviewed, subject: 'History', dueDate: '2027-03-14' } });
+    await other.update({ kind: 'snooze', id: reviewed.id, today: '2027-03-10', until: '2027-03-12' });
+    await assertUnchanged(reviewed);
+    const latest = (await other.read()).find(task => task.id === reviewed.id)!;
+
+    let stillCurrent = true;
+    const pendingRemoval = first.removeReviewed(latest, () => stillCurrent);
+    stillCurrent = false;
+    await assert.rejects(pendingRemoval, /review is no longer current/);
+    assert.deepEqual((await other.read()).find(task => task.id === latest.id), latest);
+
+    // Passing exact fresh state removes only that one record.
+    const remaining = records.filter(task => task.id !== reviewed.id);
+    assert.deepEqual(await first.removeReviewed(latest, mayWrite), remaining);
+    await assertUnchanged(latest);
+    assert.deepEqual(await other.read(), remaining);
+  } finally {
+    first.close();
+    other.close();
   }
 });
 
@@ -503,7 +549,7 @@ test('reviewed completed cleanup compares the whole batch before deleting only t
     const afterReopen = await second.read();
     await assert.rejects(first.removeCompleted(reviewed), /Nothing was removed/);
     assert.deepEqual(await first.read(), afterReopen);
-    await second.update({ kind: 'remove', id: 'review-b' });
+    await second.removeReviewed(afterReopen.find(task => task.id === 'review-b')!, () => true);
     await second.update({ kind: 'complete', id: 'completed-later' });
     const latest = await second.read();
     await assert.rejects(first.removeCompleted(reviewed), /Nothing was removed/);
