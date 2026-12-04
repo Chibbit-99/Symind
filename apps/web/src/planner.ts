@@ -485,6 +485,39 @@ function wireNextStudyAction(panel: HTMLElement) {
 }
 
 
+
+function wireManualDeadlineActivity() {
+  const list = document.getElementById('manual-deadline-activity-items');
+  const empty = document.getElementById('manual-deadline-activity-empty');
+  const labels: Record<DraftChange['kind'], string> = {
+    add: 'Add deadline', edit: 'Edit deadline', complete: 'Mark deadline done', reopen: 'Reopen deadline',
+    snooze: 'Snooze deadline', unsnooze: 'Unsnooze deadline', remove: 'Remove deadline',
+  };
+  let generation = 0;
+
+  const clear = () => {
+    generation++;
+    list?.replaceChildren();
+    if (empty) empty.hidden = false;
+  };
+  window.addEventListener('pagehide', clear);
+
+  return {
+    clear,
+    begin(kind: DraftChange['kind']) {
+      const current = generation;
+      return () => {
+        if (current !== generation || !list || !empty) return;
+        const receipt = document.createElement('li');
+        receipt.textContent = labels[kind];
+        list.prepend(receipt);
+        if (list.childElementCount > 10) list.lastElementChild?.remove();
+        empty.hidden = true;
+      };
+    },
+  };
+}
+
 function wireManualDeadlineCalendar(panel: HTMLElement) {
   const open = panel.querySelector<HTMLButtonElement>('#manual-deadline-ics-open');
   const section = panel.querySelector<HTMLElement>('#manual-deadline-ics-steps');
@@ -927,6 +960,7 @@ export function wirePlanner() {
   const agenda = wireWeeklyAgenda(panel);
   const nextAction = wireNextStudyAction(panel);
   const updateDeadlineCalendar = wireManualDeadlineCalendar(panel);
+  const deadlineActivity = wireManualDeadlineActivity();
   let tasks: DraftTask[] = [];
   let agendaTasksReady = false;
   let agendaBlocks: StudyBlock[] | null = null;
@@ -1379,10 +1413,12 @@ export function wirePlanner() {
     editFields.disabled = true;
     snoozeFields.disabled = true;
     status.textContent = '';
+    const recordAcknowledgment = deadlineActivity.begin(change.kind);
     try {
       const result = await store.update(change);
       if (attempt !== session) return;
       tasks = result;
+      recordAcknowledgment();
       if (change.kind === 'add') {
         form.reset();
         defaultDraftDay = localDay(new Date());
@@ -1593,6 +1629,7 @@ export function wirePlanner() {
     panel.hidden = !visible;
     showManualCopy(null);
     updateDeadlineCalendar(null);
+    deadlineActivity.clear();
     clearCopyInspection();
     clearRestore();
     studyHours?.reset();

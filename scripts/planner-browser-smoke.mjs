@@ -3128,6 +3128,146 @@ try {
     await icsContext.close();
   }
 
+
+  const receiptsContext = await browser.newContext({
+    serviceWorkers: 'block', timezoneId: 'UTC', viewport: { width: 320, height: 760 },
+  });
+  try {
+    const receiptPage = await receiptsContext.newPage();
+    receiptPage.setDefaultTimeout(8_000);
+    await receiptPage.goto(origin);
+    await receiptPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    await receiptPage.getByLabel('Owner access token').fill(token);
+    const startup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await receiptPage.waitForResponse(r => r.url() === origin + path && r.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await Promise.all([...startup, receiptPage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+    const form = receiptPage.getByRole('form', { name: 'Add a manual deadline' });
+    const title = form.getByLabel('Title', { exact: true });
+    const submit = form.getByRole('button', { name: 'Add draft', exact: true });
+    const activity = receiptPage.getByRole('region', { name: 'Activity', exact: true });
+    const localActivity = activity.getByRole('region', { name: 'Manual planner activity in this tab', exact: true });
+    const localItems = localActivity.getByRole('listitem');
+    const empty = localActivity.getByText('No individual deadline saves recorded in this tab.', { exact: true });
+    const canvasFilter = activity.getByLabel('Filter scheduled checks', { exact: true });
+    const draftStatus = receiptPage.locator('#draft-status');
+    await receiptPage.getByText('No drafts yet. Add a deadline to get started.', { exact: true }).waitFor();
+    await receiptPage.locator('#study-block-capacity').getByText(/Last loaded count/).waitFor();
+    await receiptPage.locator('#calendar-saved-meta').getByText('No calendar saved in this browser.', { exact: true }).waitFor();
+    await receiptPage.waitForFunction(() => {
+      const preferred = document.querySelector('#study-hours-form fieldset');
+      const canvas = document.getElementById('activity-filter');
+      return preferred instanceof HTMLFieldSetElement && !preferred.disabled &&
+        canvas instanceof HTMLSelectElement && !canvas.disabled;
+    });
+    const requests = [];
+    receiptPage.on('request', request => { if (/^https?:/.test(request.url())) requests.push(request.method()); });
+    await receiptPage.evaluate(() => {
+      const native = IDBDatabase.prototype.transaction;
+      window.manualReceiptTrace = [];
+      window.manualReceiptTestMode = 'observe';
+      IDBDatabase.prototype.transaction = function (stores, mode, options) {
+        const real = native.call(this, stores, mode, options);
+        if (this.name !== 'symind-browser-drafts' || mode !== 'readwrite') {
+          window.manualReceiptTrace.push(mode ?? 'readonly');
+          return real;
+        }
+        const next = window.manualReceiptTestMode;
+        window.manualReceiptTestMode = 'observe';
+        window.manualReceiptTrace.push('readwrite');
+        if (next === 'abort') {
+          queueMicrotask(() => real.abort());
+          return real;
+        }
+        if (next !== 'hold') return real;
+        const held = { objectStore: real.objectStore.bind(real), abort: real.abort.bind(real) };
+        real.oncomplete = () => { window.releaseManualReceipt = () => held.oncomplete?.(); };
+        real.onabort = () => held.onabort?.();
+        return held;
+      };
+    });
+    const txModes = () => receiptPage.evaluate(() => window.manualReceiptTrace);
+    const nav = receiptPage.getByRole('navigation', { name: 'Study desk', exact: true });
+    const openActivity = async () => {
+      await nav.getByRole('link', { name: 'Activity', exact: true }).press('Enter');
+      await receiptPage.waitForURL(url => url.hash === '#activity');
+      await assertFocused(activity);
+      assert.equal(await receiptPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    };
+    await openActivity();
+    await empty.waitFor();
+    assert.equal(await localItems.count(), 0);
+    assert.equal(await canvasFilter.isEnabled(), true);
+    await canvasFilter.selectOption('problems');
+    assert.deepEqual(await txModes(), [], 'Activity navigation/filtering does not access browser storage.');
+
+    const saved = 'Synthetic private receipt source';
+    const add = async (name, wait = true) => {
+      await title.fill(name);
+      await submit.press('Enter');
+      if (wait) await receiptPage.getByRole('button', { name: 'Edit: ' + name, exact: true }).waitFor();
+    };
+    await add(saved);
+    await receiptPage.getByRole('button', { name: 'Mark done: ' + saved, exact: true }).press('Enter');
+    await receiptPage.getByRole('button', { name: 'Reopen: ' + saved, exact: true }).waitFor();
+    await receiptPage.getByRole('button', { name: 'Reopen: ' + saved, exact: true }).press('Enter');
+    await receiptPage.getByRole('button', { name: 'Mark done: ' + saved, exact: true }).waitFor();
+    await openActivity();
+    assert.deepEqual(await localItems.allTextContents(), ['Reopen deadline', 'Mark deadline done', 'Add deadline']);
+    assert.equal(await empty.isVisible(), false);
+    assert.equal(await canvasFilter.inputValue(), 'problems');
+    assert.doesNotMatch(await localActivity.textContent(), /Synthetic private receipt source/);
+    assert.deepEqual(await txModes(), Array(3).fill('readwrite'));
+
+    await receiptPage.evaluate(() => { window.manualReceiptTestMode = 'abort'; });
+    await add('Synthetic aborted write', false);
+    await draftStatus.getByText('Could not finish using browser storage. Try refreshing.', { exact: true }).waitFor();
+    assert.equal(await title.inputValue(), 'Synthetic aborted write');
+    assert.equal(await receiptPage.getByRole('button', { name: 'Edit: Synthetic aborted write', exact: true }).count(), 0);
+    assert.deepEqual(await localItems.allTextContents(), ['Reopen deadline', 'Mark deadline done', 'Add deadline']);
+    assert.deepEqual(await txModes(), Array(4).fill('readwrite'));
+
+    for (let i = 0; i < 10; i++) await add('Synthetic additional receipt ' + i);
+    await openActivity();
+    assert.deepEqual(await localItems.allTextContents(), Array(10).fill('Add deadline'));
+    assert.deepEqual(await txModes(), Array(14).fill('readwrite'));
+
+    const holdAdd = async name => {
+      await receiptPage.evaluate(() => {
+        window.manualReceiptTestMode = 'hold';
+        window.releaseManualReceipt = undefined;
+      });
+      await add(name, false);
+      await receiptPage.waitForFunction(() => typeof window.releaseManualReceipt === 'function');
+    };
+    await holdAdd('Synthetic committed before page exit');
+    await receiptPage.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pagehide')); });
+    await empty.waitFor();
+    await receiptPage.evaluate(() => window.releaseManualReceipt());
+    await receiptPage.getByRole('button', { name: 'Edit: Synthetic committed before page exit', exact: true }).waitFor();
+    assert.equal(await localItems.count(), 0, 'An acknowledgment pending at pagehide must not repopulate Activity.');
+
+    await add('Synthetic fresh explicit save');
+    assert.deepEqual(await localItems.allTextContents(), ['Add deadline']);
+    await holdAdd('Synthetic committed before tab lock');
+    await receiptPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await localActivity.waitFor({ state: 'hidden' });
+    await receiptPage.evaluate(() => window.releaseManualReceipt());
+    assert.equal(await receiptPage.locator('#manual-deadline-activity-items li').count(), 0);
+    assert.deepEqual(await txModes(), Array(17).fill('readwrite'), 'Exactly the attempted saves may touch local storage.');
+    assert.deepEqual(requests, [], 'Manual activity and the planner actions must not make HTTP requests.');
+
+    await receiptPage.reload();
+    await receiptPage.getByRole('button', { name: 'Edit: Synthetic committed before tab lock', exact: true }).waitFor();
+    await empty.waitFor();
+    assert.equal(await localItems.count(), 0, 'The confirmed draft survives reload; the Activity list does not.');
+    console.log('Browser manual deadline activity: 320px keyboard, bounded acknowledgments, real aborted/pending saves, lock, reload and no extra storage/HTTP.');
+  } finally {
+    await receiptsContext.close();
+  }
+
   const copyContext = await browser.newContext({ acceptDownloads: true, serviceWorkers: 'block', timezoneId: 'UTC' });
   try {
     const offOrigin = [];
