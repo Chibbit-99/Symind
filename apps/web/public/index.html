@@ -271,6 +271,27 @@
           </div>
         </section>
         <div id="draft-groups"></div>
+        <section id="manual-deadline-ics" aria-labelledby="manual-deadline-ics-heading">
+          <h3 id="manual-deadline-ics-heading">Export selected manual deadlines</h3>
+          <p id="manual-deadline-ics-help">Choose up to ten saved manual deadlines last loaded in this tab. The file
+            includes private titles and dates in plain text, as all-day markers that do not block time. It does
+            not send, sync or change anything. Importing again can make duplicates.</p>
+          <button id="manual-deadline-ics-open" type="button" aria-describedby="manual-deadline-ics-help" disabled>Choose deadlines for .ics export</button>
+          <div id="manual-deadline-ics-steps" hidden>
+            <fieldset id="manual-deadline-ics-choices">
+              <legend>Saved manual deadlines for this file</legend>
+              <ul id="manual-deadline-ics-list"></ul>
+              <button id="manual-deadline-ics-review" type="button" disabled>Review selected deadlines</button>
+            </fieldset>
+            <div id="manual-deadline-ics-reviewed" hidden>
+              <h4>Titles and dates in this file</h4>
+              <ul id="manual-deadline-ics-summary"></ul>
+              <a id="manual-deadline-ics-download" download="symind-manual-deadlines.ics">Download .ics file</a>
+            </div>
+            <button id="manual-deadline-ics-cancel" type="button">Discard calendar export</button>
+          </div>
+          <p id="manual-deadline-ics-status" role="status"></p>
+        </section>
         <section id="manual-planner-copy" aria-labelledby="manual-planner-copy-heading">
           <h3 id="manual-planner-copy-heading">Copy saved manual planner data</h3>
           <p id="manual-planner-copy-help">Prepare an inspectable JSON copy of saved manual deadlines, study blocks and preferred hours in this browser.

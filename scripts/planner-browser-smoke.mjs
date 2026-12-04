@@ -3010,6 +3010,123 @@ try {
     await searchContext.close();
   }
 
+
+  const icsContext = await browser.newContext({
+    acceptDownloads: true, serviceWorkers: 'block', timezoneId: 'Pacific/Auckland',
+    viewport: { width: 320, height: 760 },
+  });
+  try {
+    const icsPage = await icsContext.newPage();
+    icsPage.setDefaultTimeout(8_000);
+    await icsPage.clock.setFixedTime(new Date('2027-03-10T22:30:00Z'));
+    await icsPage.goto(origin);
+    await icsPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    await icsPage.getByLabel('Owner access token').fill(token);
+    const startup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await icsPage.waitForResponse(r => r.url() === origin + path && r.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await Promise.all([...startup, icsPage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+    const form = icsPage.getByRole('form', { name: 'Add a manual deadline' });
+    const selected = '合🧪'.repeat(32) + ', selected; <literal> \\';
+    const omitted = 'Synthetic unchecked manual deadline';
+    const date = '2027-03-11';
+    for (const title of [selected, omitted]) {
+      await form.getByLabel('Title', { exact: true }).fill(title);
+      await form.getByLabel('Subject (optional)', { exact: true }).fill('Synthetic private subject');
+      await form.locator('input[name=due]').fill(date);
+      await form.getByRole('button', { name: 'Add draft', exact: true }).click();
+      await icsPage.getByRole('button', { name: 'Edit: ' + title, exact: true }).waitFor();
+    }
+    const calendar = icsPage.locator('#calendar-preview');
+    await calendar.getByLabel('Choose a calendar export').setInputFiles({
+      name: 'synthetic-shared.ics', mimeType: 'text/calendar', buffer: calendarFixture('Synthetic imported deadline', '20270311'),
+    });
+    await calendar.locator('#calendar-items').getByText(/Synthetic imported deadline/).waitFor();
+    await calendar.getByRole('button', { name: /save.*browser/i }).click();
+    await calendar.locator('#calendar-saved-items').getByText(/Synthetic imported deadline/).waitFor();
+    await form.getByLabel('Title', { exact: true }).fill('Synthetic unsaved input');
+
+    const exportPanel = icsPage.getByRole('region', { name: 'Export selected manual deadlines', exact: true });
+    const open = exportPanel.getByRole('button', { name: 'Choose deadlines for .ics export', exact: true });
+    const checkbox = exportPanel.getByRole('checkbox', { name: selected + ' · ' + date, exact: true });
+    const review = exportPanel.getByRole('button', { name: 'Review selected deadlines', exact: true });
+    const cancel = exportPanel.getByRole('button', { name: 'Discard calendar export', exact: true });
+    const link = exportPanel.locator('#manual-deadline-ics-download');
+    const requests = [];
+    let downloads = 0;
+    icsPage.on('request', request => { if (/^https?:/.test(request.url())) requests.push(request.method()); });
+    icsPage.on('download', () => { downloads++; });
+    await icsPage.evaluate(() => {
+      const native = IDBDatabase.prototype.transaction;
+      window.manualDeadlineIcsIdb = [];
+      IDBDatabase.prototype.transaction = function (stores, mode, options) {
+        window.manualDeadlineIcsIdb.push(mode ?? 'readonly');
+        return native.call(this, stores, mode, options);
+      };
+      const revoke = URL.revokeObjectURL;
+      window.manualDeadlineIcsRevoked = [];
+      URL.revokeObjectURL = function (url) {
+        window.manualDeadlineIcsRevoked.push(url);
+        return revoke.call(this, url);
+      };
+    });
+    const preview = async () => {
+      await open.press('Enter');
+      const boxes = exportPanel.getByRole('checkbox');
+      assert.equal(await boxes.count(), 2);
+      await assertFocused(boxes.first());
+      assert.equal(await checkbox.isChecked(), false);
+      assert.equal(await review.isDisabled(), true);
+      assert.equal(await link.isVisible(), false);
+      await checkbox.press('Space');
+      await review.press('Enter');
+      await assertFocused(cancel);
+      assert.equal(await exportPanel.locator('#manual-deadline-ics-summary li').textContent(), selected + ' · ' + date);
+      assert.equal(await icsPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      assert.equal(await link.isVisible(), true);
+    };
+    await preview();
+    assert.equal(downloads, 0, 'Neither selection nor review downloads a file.');
+    const canceledUrl = await link.getAttribute('href');
+    await cancel.press('Enter');
+    await assertFocused(open);
+    assert.equal(await link.getAttribute('href'), null);
+    assert.equal(await icsPage.evaluate(url => window.manualDeadlineIcsRevoked.includes(url), canceledUrl), true);
+    await preview();
+    const [file] = await Promise.all([icsPage.waitForEvent('download'), link.press('Enter')]);
+    assert.equal(file.suggestedFilename(), 'symind-manual-deadlines.ics');
+    assert.equal(await file.failure(), null);
+    const bytes = await readFile(await file.path());
+    const physical = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    assert.equal(physical.replaceAll('\r\n', '').includes('\n'), false);
+    assert.ok(physical.split('\r\n').every(l => Buffer.byteLength(l, 'utf8') <= 75));
+    const actual = physical.replaceAll('\r\n ', '');
+    assert.deepEqual(actual.split('\r\n').map(line => line.split(':')[0]), [
+      'BEGIN', 'VERSION', 'PRODID', 'BEGIN', 'UID', 'DTSTAMP', 'DTSTART;VALUE=DATE', 'TRANSP', 'SUMMARY', 'END', 'END', '',
+    ]);
+    assert.ok(actual.includes('DTSTART;VALUE=DATE:20270311\r\nTRANSP:TRANSPARENT\r\n'));
+    assert.ok(actual.includes('SUMMARY:' + selected.replaceAll('\\', '\\\\').replace(/[,;]/g, c => '\\' + c) + '\r\n'));
+    assert.doesNotMatch(actual, /Synthetic unchecked|Synthetic imported|Synthetic private subject|Synthetic unsaved|ATTENDEE|VALARM|TZID/);
+    assert.equal(await form.getByLabel('Title', { exact: true }).inputValue(), 'Synthetic unsaved input');
+    await icsPage.evaluate(() => dispatchEvent(new Event('pagehide')));
+    assert.equal(await link.getAttribute('href'), null);
+    await preview();
+    const lockedUrl = await link.getAttribute('href');
+    await icsPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await exportPanel.waitFor({ state: 'hidden' });
+    assert.equal(await link.getAttribute('href'), null);
+    assert.equal(await exportPanel.locator('#manual-deadline-ics-summary li').count(), 0);
+    assert.equal(await icsPage.evaluate(url => window.manualDeadlineIcsRevoked.includes(url), lockedUrl), true);
+    assert.deepEqual(await icsPage.evaluate(() => window.manualDeadlineIcsIdb), []);
+    assert.deepEqual(requests, []);
+    assert.equal(downloads, 1);
+    console.log('Browser local manual deadline calendar export: empty selection, reviewed file, original date, 320px, cancel/pagehide/lock and zero IDB/HTTP.');
+  } finally {
+    await icsContext.close();
+  }
+
   const copyContext = await browser.newContext({ acceptDownloads: true, serviceWorkers: 'block', timezoneId: 'UTC' });
   try {
     const offOrigin = [];
