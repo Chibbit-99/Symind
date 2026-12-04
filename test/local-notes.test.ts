@@ -116,6 +116,55 @@ test('older and newer pages stay bounded, deterministic and metadata-only in rea
   }), { status: 'invalid' });
 });
 
+test('the trusted browse option uses one bounded last-edited day, exclusive end and tied-time paging', async t => {
+  const fixture = await mkdtemp(join(tmpdir(), 'symind-trial-note-day-'));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const archivePath = join(fixture, 'synthetic.sqlite');
+  // A 23-hour local day across a spring-forward transition.
+  const start = Date.parse('2027-03-14T00:00:00-05:00');
+  const end = Date.parse('2027-03-15T00:00:00-04:00');
+  const range = { start, end };
+  const study = openStudyStore(archivePath);
+  const expected = [];
+  try {
+    study.create({ title: 'Previous day', body: 'Boundary.' }, start - 1);
+    for (let n = 0; n < 64; n++) expected.push(study.create({
+      title: `Synthetic last-edited day ${n}`, body: 'Never in the summary.',
+    }, n === 0 ? start : n === 63 ? end - 1 : start + 500));
+    study.create({ title: 'Next day', body: 'Boundary.' }, end);
+    const edited = study.create({ title: 'Earlier creation', body: 'Edited on the selected day.' }, start - 999_999);
+    expected.push(study.update(edited.id, edited.revision, { title: edited.title, body: edited.body }, end - 2));
+  } finally { study.close(); }
+  expected.sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1));
+  const trusted = { windowToken: {}, documentToken: {}, isMainFrame: true, url: ARCHIVE_PANEL_URL };
+  const host = createArchiveHost({ ...trusted, archivePath, readLivePanel: () => trusted, notesEnabled: true, dialogs: {} });
+  const page = cursor => host.dispatchNotes(trusted, { operation: 'browse', cursor, range });
+  const first = await page(null);
+  assert.equal(first.status, 'complete');
+  assert.equal(first.previous, null);
+  assert.deepEqual(first.notes.map(note => note.id), expected.slice(0, 30).map(note => note.id));
+  assert.deepEqual(Object.keys(first.notes[0]).sort(), ['id', 'title', 'updatedAt']);
+  const second = await page(first.next);
+  const third = await page(second.next);
+  assert.deepEqual(second.notes.map(note => note.id), expected.slice(30, 60).map(note => note.id));
+  assert.deepEqual(third.notes.map(note => note.id), expected.slice(60).map(note => note.id));
+  assert.equal(third.next, null);
+  assert.deepEqual(await page(third.previous), second);
+  assert.deepEqual(await page(second.previous), first);
+  assert.deepEqual(await host.dispatchNotes(trusted, { operation: 'browse', cursor: first.next,
+    range: { start: end, end: end + 86_400_000 } }), { status: 'invalid' });
+  assert.deepEqual(await host.dispatchNotes(trusted, { operation: 'browse', cursor: null,
+    range: { start: end, end: end + 86_400_000 } }).then(result => result.notes.map(note => note.title)), ['Next day']);
+  for (const invalid of [null, {}, [], { ...range, path: archivePath }, { start: -1, end }, {
+    start: '0', end,
+  }, { start, end: start }, { start, end: start + 10 }, { start, end: start + 2 * 86_400_000 },
+  { start, end: Number.MAX_SAFE_INTEGER }]) {
+    assert.equal(parseNotesRequest({ operation: 'browse', cursor: null, range: invalid }), null);
+  }
+  assert.deepEqual(await host.dispatchNotes({ ...trusted, isMainFrame: false },
+    { operation: 'browse', cursor: null, range }), { status: 'denied' });
+});
+
 test('trusted host blocks foreign, disabled and revoked notes access before returning results', async () => {
   const trusted = { windowToken: {}, documentToken: {}, isMainFrame: true, url: ARCHIVE_PANEL_URL };
   let live = trusted;

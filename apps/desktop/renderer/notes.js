@@ -5,6 +5,9 @@
   const title = document.querySelector('#note-title');
   const body = document.querySelector('#note-body');
   const query = document.querySelector('#note-query');
+  const dayForm = document.querySelector('#note-day-form');
+  const noteDay = document.querySelector('#note-day');
+  const clearDay = document.querySelector('#note-day-clear');
   const status = document.querySelector('#notes-status');
   const results = document.querySelector('#notes-results');
   const pages = document.querySelector('#notes-pages');
@@ -34,6 +37,7 @@
   let revision;
   let reviewed;
   let lastFilter;
+  let activeDay;
   let removal;
   let previousPage;
   let nextPage;
@@ -70,6 +74,34 @@
     clearConflict();
   }
 
+  const dayStillCurrent = scope => activeDay === scope && noteDay.value === scope.date;
+  function dayRangeFor(date) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+    if (!match) return null;
+    const year = Number(match[1]);
+    const month = Number(match[2]) - 1;
+    const day = Number(match[3]);
+    if (year < 1970) return null;
+    const midnight = new Date(year, month, day);
+    // A midnight offset change can move the time within this calendar
+    // date. Reject invalid or entirely skipped dates by round trip.
+    if (midnight.getFullYear() !== year || midnight.getMonth() !== month || midnight.getDate() !== day) return null;
+    const start = midnight.getTime();
+    const end = new Date(year, month, day + 1).getTime();
+    if (start < 0 || end > 253_402_300_800_000 || end - start < 43_200_000 || end - start >= 172_800_000) return null;
+    return { start, end };
+  }
+  function invalidateDay() {
+    if (!activeDay) return;
+    const refocus = results.contains(document.activeElement) || pages.contains(document.activeElement);
+    activeDay = undefined;
+    lastFilter = undefined;
+    results.replaceChildren();
+    clearPages();
+    status.textContent = 'Date selection changed. Find notes by date again.';
+    if (refocus) noteDay.focus();
+  }
+
   async function request(input) {
     const result = await bridge.run(input);
     if (result?.status === 'complete' || result?.status === 'conflict') return result;
@@ -77,7 +109,8 @@
       case 'invalid':
         status.textContent = input.operation === 'search'
           ? 'Search using up to 12 words.'
-          : 'Use a non-empty title of up to 160 characters and note text of up to 64 KiB.';
+          : input.operation === 'browse' && input.range ? 'Choose a valid last-edited date and start again.'
+            : 'Use a non-empty title of up to 160 characters and note text of up to 64 KiB.';
         break;
       case 'not_found': status.textContent = 'This note was not found.'; break;
       default: status.textContent = 'The preview could not load or save notes. Please try again.';
@@ -94,29 +127,35 @@
     if (focus) detail.focus();
   }
 
-  function showResults(notes, search) {
+  function showResults(notes, search, scope) {
     const items = notes.map(note => {
       const item = document.createElement('li');
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = note.title;
-      button.addEventListener('click', () => act('Opening note…', async () => {
-        if (editing()) {
-          status.textContent = 'Save or discard this draft before opening another note.';
-          return;
-        }
-        const result = await request({ operation: 'read', id: note.id });
-        if (!result) return;
-        showNote(result.note, true);
-        status.textContent = 'Note opened.';
-      }));
+      button.addEventListener('click', () => {
+        if (!results.contains(button)) return;
+        if (scope && !dayStillCurrent(scope)) { invalidateDay(); return; }
+        void act('Opening note…', async () => {
+          if (editing()) {
+            status.textContent = 'Save or discard this draft before opening another note.';
+            return;
+          }
+          const result = await request({ operation: 'read', id: note.id });
+          if (scope && !dayStillCurrent(scope)) { invalidateDay(); return; }
+          if (!result) return;
+          showNote(result.note, true);
+          status.textContent = 'Note opened.';
+        });
+      });
       item.append(button);
       return item;
     });
     results.replaceChildren(...items);
-    status.textContent = notes.length === 0
-      ? (search ? 'No matching notes.' : 'No trial notes yet.')
-      : `Showing ${notes.length} ${notes.length === 1 ? 'note' : 'notes'}.`;
+    const count = `Showing ${notes.length} ${notes.length === 1 ? 'note' : 'notes'}`;
+    status.textContent = scope ?
+      (notes.length ? `${count} last edited on ${scope.date}.` : `No notes last edited on ${scope.date}.`) :
+      notes.length ? count + '.' : search ? 'No matching notes.' : 'No trial notes yet.';
   }
 
   function clearPages() {
@@ -125,8 +164,8 @@
     pages.hidden = true;
   }
 
-  function showListing(result, input) {
-    showResults(result.notes, input.operation === 'search');
+  function showListing(result, input, scope) {
+    showResults(result.notes, input.operation === 'search', scope);
     if (input.operation !== 'browse') {
       clearPages();
       return;
@@ -139,19 +178,26 @@
     next.disabled = nextPage === null;
     if ((focused === previous && previous.disabled) || (focused === next && next.disabled)) restart.focus();
     if (input.cursor && result.notes.length === 0) {
-      status.textContent = 'No notes on this page. Start from newest to refresh.';
+      status.textContent = scope ?
+        `No notes on this page for ${scope.date}. Start from newest to refresh this date.` :
+        'No notes on this page. Start from newest to refresh.';
     }
   }
 
   async function refreshListing(searchAlso) {
-    if (!lastFilter || (!searchAlso && lastFilter.operation !== 'browse')) return;
-    if (lastFilter.operation === 'browse') {
+    const input = lastFilter;
+    const scope = activeDay;
+    if (!input || (!searchAlso && input.operation !== 'browse')) return;
+    if (scope && !dayStillCurrent(scope)) { invalidateDay(); return; }
+    if (input.operation === 'browse') {
       clearPages();
       results.replaceChildren();
     }
     try {
-      const listing = await bridge.run(lastFilter);
-      if (listing?.status === 'complete') showListing(listing, lastFilter);
+      const listing = await bridge.run(input);
+      if (listing?.status === 'complete' && input === lastFilter && (!scope || dayStillCurrent(scope))) {
+        showListing(listing, input, scope);
+      }
     } catch { /* Committed notes changes stay committed if a refresh fails. */ }
   }
 
@@ -292,24 +338,58 @@
     editTitle.focus();
   });
 
-  function load(input) {
+  function load(input, scope) {
     void act('Loading notes…', async () => {
+      if (activeDay !== scope) {
+        activeDay = scope;
+        lastFilter = undefined;
+        clearPages();
+        results.replaceChildren();
+      }
       const result = await request(input);
+      if (scope && !dayStillCurrent(scope)) { invalidateDay(); return; }
       if (!result) return;
       clearRemoval();
       if (!editing()) detail.hidden = true;
-      lastFilter = input.operation === 'browse' ? { operation: 'browse', cursor: null } : input;
-      showListing(result, input);
+      lastFilter = input.operation === 'browse' ? { ...input, cursor: null } : input;
+      showListing(result, input, scope);
     });
   }
   document.querySelector('#note-search').addEventListener('submit', event => {
     event.preventDefault();
     load({ operation: 'search', query: query.value });
   });
-  const browse = cursor => load({ operation: 'browse', cursor });
+  const browse = (cursor, scope) => {
+    if (scope) {
+      if (!dayStillCurrent(scope)) { invalidateDay(); return; }
+      load({ operation: 'browse', cursor, range: scope.range }, scope);
+    } else load({ operation: 'browse', cursor });
+  };
+  dayForm.addEventListener('submit', event => {
+    event.preventDefault();
+    if (pending) return;
+    const date = noteDay.value;
+    const range = dayRangeFor(date);
+    if (!range) {
+      invalidateDay();
+      status.textContent = 'Choose a valid last-edited date.';
+      noteDay.focus();
+      return;
+    }
+    const scope = { date, range };
+    load({ operation: 'browse', cursor: null, range }, scope);
+  });
+  noteDay.addEventListener('input', () => {
+    if (activeDay && !dayStillCurrent(activeDay)) invalidateDay();
+  });
+  clearDay.addEventListener('click', () => {
+    if (pending) return;
+    noteDay.value = '';
+    browse(null);
+  });
   recent.addEventListener('click', () => browse(null));
-  restart.addEventListener('click', () => browse(null));
-  previous.addEventListener('click', () => { if (previousPage) browse(previousPage); });
-  next.addEventListener('click', () => { if (nextPage) browse(nextPage); });
+  restart.addEventListener('click', () => browse(null, activeDay));
+  previous.addEventListener('click', () => { if (previousPage) browse(previousPage, activeDay); });
+  next.addEventListener('click', () => { if (nextPage) browse(nextPage, activeDay); });
   panel.hidden = false;
 })();
