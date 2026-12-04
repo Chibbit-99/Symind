@@ -10,7 +10,7 @@ type EncodedRequest = { ok: true; bytes: Uint8Array } |
   { ok: false; code: 'invalid-text' | 'invalid-output-limit' | 'invalid-request' | 'too-large' };
 
 const requestLimit = 16 * 1024;
-const replyLimit = 64 * 1024;
+export const BYOK_RESPONSE_BYTE_LIMIT = 64 * 1024;
 const encoder = new TextEncoder();
 // An initial UTF-8 BOM stays visible to the JSON parser and fails closed.
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -86,7 +86,7 @@ export function decodeByokTextEnvelope(
     if (!(bodyBytes instanceof Uint8Array)) return { ok: false, code: 'invalid-envelope' };
     const length: unknown = typedByteLength?.call(bodyBytes);
     if (typeof length !== 'number') return { ok: false, code: 'invalid-envelope' };
-    if (length > replyLimit) return { ok: false, code: 'too-large' };
+    if (length > BYOK_RESPONSE_BYTE_LIMIT) return { ok: false, code: 'too-large' };
     // Use a fixed bounded copy, not overridable length or a resizable view.
     const bounded = new Uint8Array(length);
     bounded.set(bodyBytes);
