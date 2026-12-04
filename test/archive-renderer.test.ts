@@ -7,7 +7,7 @@ const entry = readFileSync(new URL('../apps/desktop/renderer/archive.js', import
 
 function load(run?: (command: string) => Promise<unknown>) {
   const status = { textContent: 'Open this screen in the Symind desktop app to use archive controls.' };
-  const buttons = new Map(['backup', 'export', 'restore-json', 'restore-sqlite'].map(command => {
+  const buttons = new Map(['backup', 'export', 'restore-json', 'restore-sqlite', 'verify-backup'].map(command => {
     let click: () => Promise<void>;
     const attributes = new Map<string, string>();
     return [command, {
@@ -82,5 +82,25 @@ test('recovery status never renders path or raw host errors', async () => {
     await recover?.dispatch();
     assert.match(status.textContent, /archive operation did not finish/);
     assert(!status.textContent.includes(expected));
+  }
+});
+
+test('checking a backup discloses only readability and count, not source or certification', async () => {
+  const privateValue = 'Synthetic path and note text';
+  let result: unknown = { status: 'complete', count: 1, path: privateValue, body: privateValue };
+  const { buttons, status } = load(async command => {
+    assert.equal(command, 'verify-backup');
+    return result;
+  });
+  const verify = buttons.get('verify-backup');
+  await verify?.dispatch();
+  assert.match(status.textContent, /Detached backup is readable: 1 note.*No files were changed/);
+  assert.match(status.textContent, /does not confirm its origin or test search or recovery/);
+  assert(!status.textContent.includes(privateValue));
+  for (const failed of [{ status: 'complete', count: privateValue }, { status: 'failed', error: privateValue }]) {
+    result = failed;
+    await verify?.dispatch();
+    assert.match(status.textContent, /Could not verify.*closed copy separate/);
+    assert(!status.textContent.includes(privateValue));
   }
 });

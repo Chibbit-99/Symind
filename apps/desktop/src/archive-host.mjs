@@ -1,5 +1,5 @@
 import { createArchiveActions } from './archive-actions.mjs';
-import { isArchiveCommand } from './archive-files.mjs';
+import { backupCheck, isArchiveCommand } from './archive-files.mjs';
 import { createArchivePickers } from './archive-pickers.mjs';
 import { parseNotesRequest } from './local-notes.mjs';
 import { runArchiveInWorker, runNotesInWorker } from './archive-storage.mjs';
@@ -66,6 +66,7 @@ export function createArchiveHost({
     async dispatch(sender, ...args) {
       if (!matches(sender) || !live()) return { status: 'denied' };
       if (args.length !== 1 || !isArchiveCommand(args[0])) return { status: 'unsupported' };
+      if (!notesEnabled && args[0] === backupCheck) return { status: 'unsupported' };
       const result = await action(args[0]);
       return live() ? result : { status: 'denied' };
     },

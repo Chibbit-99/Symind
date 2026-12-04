@@ -42,6 +42,8 @@ async function runSmoke() {
     let portableDestinationDialogs = 0;
     let portableSourceDialogs = 0;
     let portableMode = 'unchanged';
+    let backupCheckSource = null;
+    let backupCheckDialogs = 0;
     const portableJson = join(folder, 'disposable-export.json');
     const portableOutput = join(folder, 'disposable-recovered.sqlite');
     const invalidJson = join(folder, 'not-a-notes-export.json');
@@ -58,7 +60,12 @@ async function runSmoke() {
         archivePath, progress,
         dialogs: {
           async selectFolder() { dialogs++; return folder; },
-          async openFile({ extensions }) {
+          async openFile({ extensions, title }) {
+            if (title === 'Check a closed, detached Symind SQLite backup') {
+              assert.deepEqual(extensions, ['sqlite', 'sqlite3', 'db']);
+              backupCheckDialogs++;
+              return backupCheckSource;
+            }
             assert.deepEqual(extensions, ['json']);
             portableSourceDialogs++;
             return portableMode === 'invalid' ? invalidJson : portableJson;
@@ -232,6 +239,25 @@ async function runSmoke() {
       }
       assert.equal(await contents.executeJavaScript("document.getElementById('archive-status').textContent"), expected);
     };
+    progress('checking a detached SQLite backup without writing or selecting a destination');
+    const detachedBackup = join(folder, copyName, 'symind-study.sqlite');
+    const beforeVerify = await Promise.all([readFile(detachedBackup), readFile(archivePath)]);
+    const treeBeforeVerify = (await readdir(folder, { recursive: true })).sort();
+    const badBackup = 'Could not verify a detached Symind SQLite backup. Choose a closed copy separate from the current archive. No files were changed.';
+    assert.deepEqual(await foreign.webContents.executeJavaScript("window.symindArchive.run('verify-backup')"), { status: 'denied' });
+    assert.deepEqual(await contents.executeJavaScript("window.symindArchive.run('verify-backup', '/not/allowed')"), { status: 'unsupported' });
+    assert.equal(backupCheckDialogs, 0);
+    await clickArchive('verify-backup', 'Cancelled. No changes were made.');
+    backupCheckSource = archivePath;
+    await clickArchive('verify-backup', badBackup);
+    backupCheckSource = detachedBackup;
+    await clickArchive('verify-backup', 'Detached backup is readable: 2 notes. No files were changed. This does not confirm its origin or test search or recovery.');
+    assert.equal(backupCheckDialogs, 3);
+    assert.equal(portableDestinationDialogs, 0);
+    assert.equal(dialogs, 1, 'No new backup folder may be requested by verification.');
+    assert.deepEqual((await readdir(folder, { recursive: true })).sort(), treeBeforeVerify);
+    assert.deepEqual(await Promise.all([readFile(detachedBackup), readFile(archivePath)]), beforeVerify);
+
     assert.deepEqual(await contents.executeJavaScript("window.symindArchive.run('validate-restore-json')"), { status: 'unsupported' });
     assert.equal(portableSourceDialogs, 0);
     const currentBeforePortable = await readFile(archivePath);

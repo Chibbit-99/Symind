@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import { MAX_NOTES_EXPORT_BYTES, openStudyStore, validateNotesExport } from './study-store.mjs';
+import { MAX_NOTES_EXPORT_BYTES, openStudyStore, validateNotesExport, verifyStudyBackup } from './study-store.mjs';
 
-const commands = new Set(['backup', 'export', 'restore-sqlite', 'restore-json']);
+export const backupCheck = 'verify-backup';
+const commands = new Set(['backup', 'export', 'restore-sqlite', 'restore-json', backupCheck]);
 // This is a host-to-worker command, never accepted by the renderer bridge.
 export const portablePreflight = 'validate-restore-json';
 export const isPortableDigest = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
@@ -84,8 +85,44 @@ function restoreNew(command, source, target, expectedDigest) {
   } catch (error) { removeFailedOutput(target, error); }
 }
 
+function backupFileIdentity(path) {
+  if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0') ||
+    (process.platform === 'win32' && (!/^[A-Za-z]:[\\/]/.test(path) || path.slice(2).includes(':')))) {
+    throw new Error('Expected a local archive path.');
+  }
+  const file = lstatSync(path, { bigint: true });
+  if (!file.isFile() || file.dev <= 0n || file.ino <= 0n) throw new Error('Could not identify the archive.');
+  return file;
+}
+
+function sameIdentity(left, right) {
+  return left.dev === right.dev && left.ino === right.ino;
+}
+
+function checkDetachedBackup(input) {
+  if (!input || Object.getPrototypeOf(input) !== Object.prototype || Object.keys(input).length !== 2 ||
+    !Object.hasOwn(input, 'selected') || !Object.hasOwn(input, 'archivePath')) {
+    throw new Error('Expected a selected detached backup and configured archive.');
+  }
+  const current = backupFileIdentity(input.archivePath);
+  const selected = backupFileIdentity(input.selected);
+  if (sameIdentity(current, selected)) throw new Error('The current archive is not a detached backup.');
+  // For closed, stable copies: this is not atomic against malicious path swaps.
+  const count = verifyStudyBackup(input.selected, { dev: selected.dev, ino: selected.ino });
+  const afterward = backupFileIdentity(input.selected);
+  if (!sameIdentity(current, backupFileIdentity(input.archivePath)) || !sameIdentity(selected, afterward) ||
+    selected.size !== afterward.size || selected.mtimeNs !== afterward.mtimeNs || selected.ctimeNs !== afterward.ctimeNs) {
+    throw new Error('An archive changed during verification.');
+  }
+  return { count };
+}
+
 // Runs only in a trusted local host, never in the web app or renderer.
 export function archiveFileOperation(command, input, output) {
+  if (command === backupCheck) {
+    if (output !== undefined) throw new Error('Verification does not write to a destination.');
+    return checkDetachedBackup(input);
+  }
   if (typeof input !== 'string' || !isAbsolute(input)) throw new Error('Expected an absolute local path.');
   if (command === portablePreflight && output === undefined) {
     const source = readExport(input);
