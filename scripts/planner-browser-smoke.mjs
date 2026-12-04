@@ -965,6 +965,16 @@ try {
   const goalReview = goalsPanel.getByRole('region', { name: 'Review weekday schedule', exact: true });
   const reviewCancel = goalReview.getByRole('button', { name: 'Cancel review', exact: true });
   const reviewConfirm = page.locator('#school-goal #goal-review-confirm');
+  const canvasHistoryLink = goalsPanel.getByRole('link', { name: 'View Canvas check history', exact: true });
+  const canvasScheduleLink = activity.getByRole('link', { name: 'Back to Canvas schedule', exact: true });
+  const historyFilter = activity.getByLabel('Filter scheduled checks', { exact: true });
+  const followCanvasLink = async (link, hash, target) => {
+    assert.equal(await link.getAttribute('href'), hash);
+    await link.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForURL(url => url.hash === hash);
+    await assertFocused(target);
+  };
   const goalTime = goalsPanel.getByLabel('Check time');
   const goalZone = goalsPanel.getByLabel('Time zone (for example, Australia/Sydney)');
   const reviewSchedule = async action => {
@@ -1023,6 +1033,56 @@ try {
   await reviewSchedule('Resume weekday schedule');
   await goalReview.getByText('Monday to Friday at 07:45 in America/New_York. School holidays are not skipped.',
     { exact: true }).waitFor();
+
+  // Switching between the existing private panes is native navigation,
+  // not a request to refresh the source or write in the planner.
+  const priorHistoryViewport = page.viewportSize();
+  const historyRequests = [];
+  const observeHistory = request => historyRequests.push(request.method());
+  const historyProbe = await page.evaluateHandle(() => {
+    const open = IDBFactory.prototype.open;
+    const transaction = IDBDatabase.prototype.transaction;
+    let count = 0;
+    IDBFactory.prototype.open = function (...args) { count++; return open.apply(this, args); };
+    IDBDatabase.prototype.transaction = function (...args) { count++; return transaction.apply(this, args); };
+    return {
+      count: () => count,
+      restore: () => {
+        IDBFactory.prototype.open = open;
+        IDBDatabase.prototype.transaction = transaction;
+      },
+    };
+  });
+  page.on('request', observeHistory);
+  try {
+    await page.setViewportSize({ width: 320, height: 780 });
+    await followCanvasLink(canvasHistoryLink, '#activity', activity);
+    await page.keyboard.press('Tab');
+    await assertFocused(activity.getByRole('button', { name: 'Refresh activity', exact: true }));
+    await activity.getByText('No deadline changes', { exact: true }).waitFor();
+    await historyFilter.selectOption('problems');
+    assert.equal(await activity.getByText('No deadline changes', { exact: true }).count(), 0);
+    await followCanvasLink(canvasScheduleLink, '#school-goal', goalsPanel);
+    assert.equal(await goalReview.getByRole('button', { name: 'Resume weekday schedule', exact: true }).isVisible(), true);
+    assert.equal(await goalTime.inputValue(), create.localTime);
+    assert.equal(await goalZone.inputValue(), create.timeZone);
+    await followCanvasLink(canvasHistoryLink, '#activity', activity);
+    assert.equal(await historyFilter.inputValue(), 'problems');
+    assert.equal(await activity.getByText('No deadline changes', { exact: true }).count(), 0);
+    await assertNarrowOwnerReflow(page, [activity]);
+    await historyFilter.selectOption('all');
+    await activity.getByText('No deadline changes', { exact: true }).waitFor();
+    await followCanvasLink(canvasScheduleLink, '#school-goal', goalsPanel);
+    assert.equal(await goalReview.isVisible(), true);
+    assert.equal(await historyProbe.evaluate(probe => probe.count()), 0);
+    assert.deepEqual(historyRequests, []);
+    assert.deepEqual(scheduleWrites, []);
+  } finally {
+    page.off('request', observeHistory);
+    await historyProbe.evaluate(probe => probe.restore());
+    await historyProbe.dispose();
+    await page.setViewportSize(priorHistoryViewport);
+  }
   await reviewCancel.press('Enter');
   assert.equal(await goalTime.inputValue(), create.localTime);
   assert.equal(await goalZone.inputValue(), create.timeZone);
@@ -1141,6 +1201,8 @@ try {
   await assertOwnerPresentationCleared(page);
   assert.equal(await goalReview.isVisible(), false);
   assert.equal(await reviewConfirm.textContent(), 'Confirm schedule');
+  assert.equal(await canvasHistoryLink.count(), 0);
+  assert.equal(await canvasScheduleLink.count(), 0);
   await reviewConfirm.dispatchEvent('click');
   assert.deepEqual(scheduleWrites, [create, { action: 'pause' }, create, update]);
   page.off('request', recordScheduleWrite);
@@ -1196,7 +1258,16 @@ try {
   assert.equal(refreshedActivity.status(), 200);
   assert.deepEqual(await refreshedActivity.json(), retainedActivity);
   await activity.getByText('No deadline changes', { exact: true }).waitFor();
+  page.on('request', observeHistory);
+  try {
+    await followCanvasLink(canvasHistoryLink, '#activity', activity);
+    await activity.getByText('No deadline changes', { exact: true }).waitFor();
+    await followCanvasLink(canvasScheduleLink, '#school-goal', goalsPanel);
+    await goalsPanel.getByText('Save an approved Canvas feed first.', { exact: false }).waitFor();
+    assert.deepEqual(historyRequests, []);
+  } finally { page.off('request', observeHistory); }
   console.log('Browser Today: disconnect explanation, cancel without POST, and retained Inbox and refreshed Activity passed.');
+  console.log('Browser Canvas History: keyboard fragments and focus, preserved review/filter, paused and disconnected history, lock visibility and zero I/O passed.');
   assert.deepEqual(await (await context.request.get(origin + canvasApi)).json(),
     { available: true, saved: false, ready: false });
   console.log('Browser Canvas: guarded local save, reload, status redaction and disconnect passed.');
