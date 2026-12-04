@@ -1,52 +1,25 @@
 (() => {
   const bridge = globalThis.symindNotesPreview;
   if (typeof bridge?.run !== 'function') return;
-  const panel = document.querySelector('#notes-preview');
-  const title = document.querySelector('#note-title');
-  const body = document.querySelector('#note-body');
-  const query = document.querySelector('#note-query');
-  const searchInDay = document.querySelector('#note-search-in-day');
-  const dayForm = document.querySelector('#note-day-form');
-  const noteDay = document.querySelector('#note-day');
-  const clearDay = document.querySelector('#note-day-clear');
-  const status = document.querySelector('#notes-status');
-  const results = document.querySelector('#notes-results');
-  const pages = document.querySelector('#notes-pages');
-  const previous = document.querySelector('#notes-previous');
-  const next = document.querySelector('#notes-next');
-  const restart = document.querySelector('#notes-restart');
-  const detail = document.querySelector('#note-detail');
-  const detailTitle = document.querySelector('#note-detail-title');
-  const detailBody = document.querySelector('#note-detail-body');
-  const searchSteps = document.querySelector('#note-search-steps');
-  const searchPrevious = document.querySelector('#note-search-previous');
-  const searchNext = document.querySelector('#note-search-next');
-  const searchPosition = document.querySelector('#note-search-position');
-  const findOpen = document.querySelector('#note-find-open');
-  const findForm = document.querySelector('#note-find-form');
-  const findInput = document.querySelector('#note-find-input');
-  const findStatus = document.querySelector('#note-find-status');
-  const findPrevious = document.querySelector('#note-find-previous');
-  const findNext = document.querySelector('#note-find-next');
-  const findClose = document.querySelector('#note-find-close');
-  const close = document.querySelector('#note-close');
-  const edit = document.querySelector('#note-edit');
-  const remove = document.querySelector('#note-remove');
-  const removeReview = document.querySelector('#note-remove-review');
-  const removeTitle = document.querySelector('#note-remove-title');
-  const removeCancel = document.querySelector('#note-remove-cancel');
-  const removeConfirm = document.querySelector('#note-remove-confirm');
-  const recent = document.querySelector('#note-list');
-  const editForm = document.querySelector('#note-edit-form');
-  const editTitle = document.querySelector('#note-edit-title');
-  const editBody = document.querySelector('#note-edit-body');
-  const editSave = document.querySelector('#note-edit-save');
-  const conflict = document.querySelector('#note-conflict');
-  const review = document.querySelector('#note-review');
-  const latest = document.querySelector('#note-latest');
-  const latestTitle = document.querySelector('#note-latest-title');
-  const latestBody = document.querySelector('#note-latest-body');
-  const useLatest = document.querySelector('#note-use-latest');
+  const get = id => document.getElementById(id);
+  const controls = (prefix, ids) => ids.split(' ').map(id => get(prefix + '-' + id));
+  const [panel, status, results, pages, previous, next, restart] =
+    controls('notes', 'preview status results pages previous next restart');
+  const [title, body, query, searchInDay, dayForm, noteDay, clearDay, recent] =
+    controls('note', 'title body query search-in-day day-form day day-clear list');
+  const [detail, detailTitle, detailBody, close, edit, remove] =
+    controls('note', 'detail detail-title detail-body close edit remove');
+  const [searchSteps, searchPrevious, searchNext, searchPosition] =
+    controls('note-search', 'steps previous next position');
+  const [findOpen, findForm, findInput, findStatus, findPrevious, findNext, findClose] =
+    controls('note-find', 'open form input status previous next close');
+  const [removeReview, removeTitle, removeCancel, removeConfirm] =
+    controls('note-remove', 'review title cancel confirm');
+  const [editForm, editTitle, editBody, editSave] = controls('note-edit', 'form title body save');
+  const [conflict, review, latest, latestTitle, latestBody, useLatest] =
+    controls('note', 'conflict review latest latest-title latest-body use-latest');
+  const say = text => { status.textContent = text; };
+
   let pending = false;
   let selected;
   let noteOpener;
@@ -60,22 +33,27 @@
   let nextPage;
 
   const openingSearchResult = 'Opening another search result…';
+  const loadError = 'The preview could not load or save notes. Please try again.';
   const maxMatches = 256;
   let findStops = [];
   let findIndex = 0;
   let findText = '';
   let findCapped = false;
-  const readingNote = () => !!selected && !detail.hidden && !panel.hidden;
+  const readingNote = () => selected && !detail.hidden && !panel.hidden;
 
-  function resetFind(restoreFocus = false) {
+  function startFind(text) {
     findStops = [];
     findIndex = 0;
-    findText = '';
+    findText = text;
     findCapped = false;
-    findInput.value = '';
-    findStatus.textContent = '';
     findPrevious.disabled = true;
     findNext.disabled = true;
+  }
+
+  function resetFind(restoreFocus = false) {
+    startFind('');
+    findInput.value = '';
+    findStatus.textContent = '';
     findForm.hidden = true;
     findOpen.setAttribute('aria-expanded', 'false');
     detailBody.textContent = readingNote() ? selected.body : '';
@@ -98,12 +76,7 @@
 
   function collectMatches() {
     if (!readingNote() || findForm.hidden) return;
-    findStops = [];
-    findIndex = 0;
-    findText = findInput.value;
-    findCapped = false;
-    findPrevious.disabled = true;
-    findNext.disabled = true;
+    startFind(findInput.value);
     detailBody.textContent = selected.body;
     if (!findText) { findStatus.textContent = ''; return; }
     if (findText.length > 160) { findStatus.textContent = 'Use up to 160 characters.'; return; }
@@ -181,35 +154,41 @@
     detail.hidden = true;
     resetFind();
   }
-  function clearRemovedDetail() {
-    clearReader();
+  function clearResults() {
+    searchView = undefined;
     results.replaceChildren();
     clearPages();
+    drawSearchSteps();
   }
+
+  function clearRemovedDetail() {
+    clearReader();
+    clearResults();
+  }
+  function showEditor(open) {
+    editForm.hidden = !open;
+    for (const button of [edit, remove, close]) button.hidden = open;
+    drawSearchSteps();
+  }
+
   function finishEditing() {
     editForm.reset();
-    editForm.hidden = true;
-    edit.hidden = false;
-    remove.hidden = false;
-    close.hidden = false;
     clearConflict();
-    drawSearchSteps();
+    showEditor(false);
   }
 
   const dayStillCurrent = scope => activeDay === scope && noteDay.value === scope.date &&
     (!scope.search || searchInDay.checked);
-  const searchStillCurrent = view => !!view && lastFilter === view.filter && activeDay === view.scope &&
-    view.filter.query === query.value && searchInDay.checked === Boolean(view.scope) &&
-    (!view.scope || dayStillCurrent(view.scope));
+  const searchChanged = () => searchView.query !== query.value || searchInDay.checked !== !!activeDay;
 
-  function currentSearchIndex(view = searchView) {
-    if (!searchStillCurrent(view) || !readingNote() || editing() || removal || !findForm.hidden) return -1;
-    return view.entries.findIndex(entry => entry.id === selected.id && entry.button === noteOpener &&
-      results.contains(entry.button));
+  function searchIndex() {
+    if (!searchView || searchChanged() || (activeDay && !dayStillCurrent(activeDay)) ||
+        !readingNote() || editing() || removal || !findForm.hidden || !results.contains(noteOpener)) return -1;
+    return searchView.entries.findIndex(({ button }) => button === noteOpener);
   }
 
   function drawSearchSteps() {
-    const index = currentSearchIndex();
+    const index = searchIndex();
     searchSteps.hidden = index < 0;
     searchPosition.textContent = index < 0 ? '' : `Result ${index + 1} of ${searchView.entries.length} in this search.`;
     searchPrevious.disabled = index <= 0;
@@ -220,41 +199,21 @@
     }
   }
 
-  function invalidateSearchView() {
-    if (!searchView) return;
-    searchView = undefined;
-    drawSearchSteps();
-    if (status.textContent === openingSearchResult) {
-      status.textContent = 'Search changed. Run Search again to move between results.';
-    }
-  }
-
-  async function moveSearchResult(direction, button) {
-    if (pending) return;
+  function stepSearch(direction, control) {
     const view = searchView;
-    const index = currentSearchIndex(view);
-    const target = index < 0 ? undefined : view.entries[index + direction];
-    if (!target || !results.contains(target.button)) { drawSearchSteps(); return; }
-    const wasReading = selected;
-    const heldFocus = document.activeElement === button;
-    await act(openingSearchResult, async () => {
-      let reply;
-      try { reply = await bridge.run({ operation: 'read', id: target.id }); }
-      catch { /* Report only if this search and reader are still current. */ }
-      if (searchView !== view || selected !== wasReading || currentSearchIndex(view) !== index ||
-          !results.contains(target.button)) return;
-      if (reply?.status !== 'complete' || reply.note?.id !== target.id) {
-        status.textContent = reply?.status === 'not_found' ? 'This note was not found.' :
-          'The preview could not load this search result. Please try again.';
-        return;
-      }
-      showNote(reply.note, heldFocus && document.activeElement === button, target.button);
-      status.textContent = 'Note opened.';
-    });
+    const index = searchIndex();
+    const target = index < 0 ? null : view.entries[index + direction];
+    if (pending || !target) return;
+    const note = selected;
+    const focused = document.activeElement === control;
+    const current = () => searchView === view && selected === note && searchIndex() === index &&
+      results.contains(target.button);
+    openResult(target.id, target.button, activeDay, current, () => focused && document.activeElement === control);
   }
 
-  searchPrevious.addEventListener('click', () => void moveSearchResult(-1, searchPrevious));
-  searchNext.addEventListener('click', () => void moveSearchResult(1, searchNext));
+  for (const [button, direction] of [[searchPrevious, -1], [searchNext, 1]]) {
+    button.addEventListener('click', () => stepSearch(direction, button));
+  }
 
   function dayRangeFor(date) {
     const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
@@ -264,8 +223,7 @@
     const day = Number(match[3]);
     if (year < 1970) return null;
     const midnight = new Date(year, month, day);
-    // A midnight offset change can move the time within this calendar
-    // date. Reject invalid or entirely skipped dates by round trip.
+    // Reject invalid or skipped civil dates by round trip.
     if (midnight.getFullYear() !== year || midnight.getMonth() !== month || midnight.getDate() !== day) return null;
     const start = midnight.getTime();
     const end = new Date(year, month, day + 1).getTime();
@@ -274,20 +232,21 @@
   }
   function invalidateDay() {
     if (!activeDay) return;
-    const refocus = results.contains(document.activeElement) || pages.contains(document.activeElement);
-    const searchedDay = activeDay.search;
+    const focused = document.activeElement;
+    const refocus = results.contains(focused) || pages.contains(focused);
+    const { search } = activeDay;
     activeDay = undefined;
     lastFilter = undefined;
-    searchView = undefined;
-    results.replaceChildren();
-    drawSearchSteps();
-    clearPages();
-    status.textContent = searchedDay ? 'Date search scope changed. Search again.' : 'Date selection changed. Find notes by date again.';
-    if (refocus) (searchedDay && !searchInDay.checked ? query : noteDay).focus();
+    clearResults();
+    say(search ? 'Date search scope changed. Search again.' : 'Date selection changed. Find notes by date again.');
+    if (refocus) (search && !searchInDay.checked ? query : noteDay).focus();
   }
 
-  async function request(input) {
-    const result = await bridge.run(input);
+  async function request(input, current = () => true) {
+    let result;
+    try { result = await bridge.run(input); }
+    catch (error) { if (current()) throw error; }
+    if (!current()) return null;
     if (result?.status === 'complete' || result?.status === 'conflict') return result;
     switch (result?.status) {
       case 'invalid':
@@ -296,8 +255,8 @@
           : input.operation === 'browse' && input.range ? 'Choose a valid last-edited date and start again.'
             : 'Use a non-empty title of up to 160 characters and note text of up to 64 KiB.';
         break;
-      case 'not_found': status.textContent = 'This note was not found.'; break;
-      default: status.textContent = 'The preview could not load or save notes. Please try again.';
+      case 'not_found': say('This note was not found.'); break;
+      default: say(loadError);
     }
     return null;
   }
@@ -312,6 +271,23 @@
     if (focus) detail.focus();
   }
 
+  function openResult(id, button, scope, stillCurrent, focus = () => true) {
+    if (!results.contains(button) || (stillCurrent && !stillCurrent())) return;
+    if (scope && !dayStillCurrent(scope)) { invalidateDay(); return; }
+    void act(stillCurrent ? openingSearchResult : 'Opening note…', async () => {
+      if (editing()) {
+        say('Save or discard this draft before opening another note.');
+        return;
+      }
+      const result = await request({ operation: 'read', id }, stillCurrent);
+      if (stillCurrent && !stillCurrent()) return;
+      if (scope && !dayStillCurrent(scope)) { invalidateDay(); return; }
+      if (result?.note?.id !== id) return;
+      showNote(result.note, focus(), button);
+      say('Note opened.');
+    });
+  }
+
   function showResults(notes, search, scope) {
     const entries = [];
     const items = notes.map(note => {
@@ -319,39 +295,21 @@
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = note.title;
-      button.addEventListener('click', () => {
-        if (!results.contains(button)) return;
-        if (scope && !dayStillCurrent(scope)) { invalidateDay(); return; }
-        void act('Opening note…', async () => {
-          if (editing()) {
-            status.textContent = 'Save or discard this draft before opening another note.';
-            return;
-          }
-          const result = await request({ operation: 'read', id: note.id });
-          if (scope && !dayStillCurrent(scope)) { invalidateDay(); return; }
-          if (!result) return;
-          showNote(result.note, true, button);
-          status.textContent = 'Note opened.';
-        });
-      });
+      button.addEventListener('click', () => openResult(note.id, button, scope));
       entries.push({ id: note.id, button });
       item.append(button);
       return item;
     });
     results.replaceChildren(...items);
-    searchView = search ? { entries, filter: lastFilter, scope } : undefined;
+    searchView = search ? { entries, query: lastFilter.query } : undefined;
     drawSearchSteps();
-    const noteLabel = notes.length === 1 ? 'note' : 'notes';
-    if (scope && search) {
-      status.textContent = notes.length ? `Showing ${notes.length} matching ${noteLabel} last edited on ${scope.date}.` :
-        `No matching notes last edited on ${scope.date}.`;
-    } else if (scope) {
-      status.textContent = notes.length ? `Showing ${notes.length} ${noteLabel} last edited on ${scope.date}.` :
-        `No notes last edited on ${scope.date}.`;
-    } else {
-      status.textContent = notes.length ? `Showing ${notes.length} ${noteLabel}.` :
-        search ? 'No matching notes.' : 'No trial notes yet.';
-    }
+    const count = notes.length;
+    const noun = count === 1 ? 'note' : 'notes';
+    const date = scope ? ` last edited on ${scope.date}` : '';
+    const matching = scope && search ? 'matching ' : '';
+    if (count) say(`Showing ${count} ${matching}${noun}${date}.`);
+    else if (search || scope) say(`No ${search ? 'matching ' : ''}notes${date}.`);
+    else say('No trial notes yet.');
   }
 
   function clearPages() {
@@ -385,10 +343,7 @@
     const scope = activeDay;
     if (!input || (!searchAlso && input.operation !== 'browse')) return;
     if (scope && !dayStillCurrent(scope)) { invalidateDay(); return; }
-    if (input.operation === 'browse') {
-      clearPages();
-      results.replaceChildren();
-    }
+    if (input.operation === 'browse') clearResults();
     try {
       const listing = await bridge.run(input);
       if (listing?.status === 'complete' && input === lastFilter && (!scope || dayStillCurrent(scope))) {
@@ -402,9 +357,9 @@
     pending = true;
     panel.setAttribute('aria-busy', 'true');
     drawSearchSteps();
-    status.textContent = message;
+    say(message);
     try { await callback(); }
-    catch { status.textContent = 'The preview could not load or save notes. Please try again.'; }
+    catch { say(loadError); }
     finally {
       panel.removeAttribute('aria-busy');
       pending = false;
@@ -412,7 +367,7 @@
     }
   }
 
-  document.querySelector('#note-create').addEventListener('submit', event => {
+  get('note-create').addEventListener('submit', event => {
     event.preventDefault();
     const draft = { operation: 'create', title: title.value, body: body.value };
     void act('Saving note…', async () => {
@@ -422,7 +377,7 @@
       if (title.value === draft.title && body.value === draft.body) event.target.reset();
       if (!editing()) showNote(result.note, false);
       await refreshListing(false);
-      status.textContent = 'Trial note saved.';
+      say('Trial note saved.');
     });
   });
 
@@ -430,7 +385,7 @@
     if (pending || editing() || close.hidden || !readingNote()) return;
     const returnFocus = noteOpener?.isConnected && results.contains(noteOpener) && !noteOpener.disabled ? noteOpener : recent;
     clearReader();
-    status.textContent = 'Trial note closed.';
+    say('Trial note closed.');
     returnFocus.focus();
   });
 
@@ -440,11 +395,7 @@
     revision = selected.revision;
     editTitle.value = selected.title;
     editBody.value = selected.body;
-    edit.hidden = true;
-    remove.hidden = true;
-    close.hidden = true;
-    editForm.hidden = false;
-    drawSearchSteps();
+    showEditor(true);
     editTitle.focus();
   });
 
@@ -454,14 +405,14 @@
     removeTitle.textContent = selected.title;
     removeReview.hidden = false;
     drawSearchSteps();
-    status.textContent = 'Review the saved trial note before removing it.';
+    say('Review the saved trial note before removing it.');
     removeCancel.focus();
   });
 
   removeCancel.addEventListener('click', () => {
     if (pending || !removal || removeReview.hidden) return;
     clearRemoval();
-    status.textContent = 'Removal canceled. No note was removed.';
+    say('Removal canceled. No note was removed.');
     remove.focus();
   });
 
@@ -475,25 +426,25 @@
       const result = await bridge.run({ operation: 'remove', id: expected.id, revision: expected.revision });
       if (result?.status === 'conflict') {
         clearRemovedDetail();
-        status.textContent = 'The trial note changed or is no longer available. Nothing was removed. Open it before reviewing removal again.';
+        say('The trial note changed or is no longer available. Nothing was removed. Open it before reviewing removal again.');
         return;
       }
       if (result?.status !== 'complete') {
-        status.textContent = 'The preview did not confirm removal. Reopen the trial note to check.';
+        say('The preview did not confirm removal. Reopen the trial note to check.');
         return;
       }
       clearRemovedDetail();
       await refreshListing(true);
-      status.textContent = 'Reviewed trial note removed.';
+      say('Reviewed trial note removed.');
     });
   });
 
-  document.querySelector('#note-edit-cancel').addEventListener('click', () => {
+  get('note-edit-cancel').addEventListener('click', () => {
     if (pending) return;
     if (reviewed) showNote(reviewed, false);
     finishEditing();
     edit.focus();
-    status.textContent = 'Draft discarded.';
+    say('Draft discarded.');
   });
 
   editForm.addEventListener('submit', event => {
@@ -511,7 +462,7 @@
           clearConflict();
           conflict.hidden = false;
           editSave.disabled = true;
-          status.textContent = 'Could not save: review the latest version first.';
+          say('Could not save: review the latest version first.');
           review.focus();
           return;
         }
@@ -519,7 +470,7 @@
         finishEditing();
         edit.focus();
         await refreshListing(true);
-        status.textContent = 'Changes saved.';
+        say('Changes saved.');
       } finally {
         editTitle.readOnly = false;
         editBody.readOnly = false;
@@ -534,7 +485,7 @@
     latestTitle.textContent = reviewed.title;
     latestBody.textContent = reviewed.body;
     latest.hidden = false;
-    status.textContent = 'Latest saved version shown below your draft. Your draft is unchanged.';
+    say('Latest saved version shown below your draft. Your draft is unchanged.');
     useLatest.focus();
   }));
 
@@ -543,7 +494,7 @@
     revision = reviewed.revision;
     showNote(reviewed, false);
     clearConflict();
-    status.textContent = 'Latest revision selected. Your draft is unchanged. Save when ready.';
+    say('Latest revision selected. Your draft is unchanged. Save when ready.');
     editTitle.focus();
   });
 
@@ -552,10 +503,7 @@
       if (activeDay !== scope) {
         activeDay = scope;
         lastFilter = undefined;
-        searchView = undefined;
-        clearPages();
-        results.replaceChildren();
-        drawSearchSteps();
+        clearResults();
       }
       const result = await request(input);
       if (scope && !dayStillCurrent(scope)) { invalidateDay(); return; }
@@ -566,7 +514,7 @@
       showListing(result, input, scope);
     });
   }
-  document.querySelector('#note-search').addEventListener('submit', event => {
+  get('note-search').addEventListener('submit', event => {
     event.preventDefault();
     if (pending) return;
     if (!searchInDay.checked) { load({ operation: 'search', query: query.value }); return; }
@@ -574,18 +522,22 @@
     const range = dayRangeFor(date);
     if (!range) {
       invalidateDay();
-      status.textContent = 'Choose a valid last-edited date to limit text search.';
+      say('Choose a valid last-edited date to limit text search.');
       noteDay.focus();
       return;
     }
     load({ operation: 'search', query: query.value, range }, { date, range, search: true });
   });
-  query.addEventListener('input', () => {
-    if (searchView && !searchStillCurrent(searchView)) invalidateSearchView();
-  });
+  const checkSearchInput = () => {
+    if (!searchView || !searchChanged()) return;
+    searchView = undefined;
+    drawSearchSteps();
+    if (status.textContent === openingSearchResult) say('Search changed. Run Search again to move between results.');
+  };
+  query.addEventListener('input', checkSearchInput);
   searchInDay.addEventListener('change', () => {
     if (activeDay?.search && !dayStillCurrent(activeDay)) invalidateDay();
-    else if (searchView && !searchStillCurrent(searchView)) invalidateSearchView();
+    else checkSearchInput();
   });
   const browse = (cursor, scope) => {
     if (scope) {
@@ -600,7 +552,7 @@
     const range = dayRangeFor(date);
     if (!range) {
       invalidateDay();
-      status.textContent = 'Choose a valid last-edited date.';
+      say('Choose a valid last-edited date.');
       noteDay.focus();
       return;
     }
