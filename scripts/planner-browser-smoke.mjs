@@ -3399,6 +3399,186 @@ try {
     await bootstrapRace.close();
   }
 
+  const recallContext = await browser.newContext({
+    serviceWorkers: 'block', timezoneId: 'UTC', viewport: { width: 320, height: 780 },
+  });
+  try {
+    const outside = [];
+    await recallContext.route('**/*', route => {
+      const requestOrigin = new URL(route.request().url()).origin;
+      if (requestOrigin === origin) return route.continue();
+      outside.push(requestOrigin);
+      return route.abort();
+    });
+    const recallPage = await recallContext.newPage();
+    recallPage.setDefaultTimeout(8_000);
+    await recallPage.goto(origin);
+    await recallPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    const startup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await recallPage.waitForResponse(candidate =>
+        candidate.url() === origin + path && candidate.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await recallPage.getByLabel('Owner access token').fill(token);
+    await Promise.all([...startup, recallPage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+    const review = recallPage.getByRole('region', { name: 'Quick review', exact: true });
+    const input = review.getByLabel('Review pairs', { exact: true });
+    const hints = review.getByLabel('Optional hints', { exact: true });
+    const mode = review.getByRole('checkbox', { name: 'Try all prompts before feedback', exact: true });
+    const keep = review.locator('#quick-review-keep-missed');
+    const start = review.getByRole('button', { name: 'Start review', exact: true });
+    const prompt = review.locator('#quick-review-prompt');
+    const card = review.locator('#quick-review-card');
+    const hint = review.locator('#quick-review-hint');
+    const answer = review.locator('#quick-review-answer');
+    const status = review.getByRole('status');
+    const next = review.getByRole('button', { name: 'Next recall prompt', exact: true });
+    const finish = review.getByRole('button', { name: 'Finish recall pass', exact: true });
+    const feedback = review.getByRole('button', { name: 'Start feedback', exact: true });
+    const revealHint = review.getByRole('button', { name: 'Reveal hint', exact: true });
+    const reveal = review.getByRole('button', { name: 'Reveal answer', exact: true });
+    const missed = review.getByRole('button', { name: 'Needs practice', exact: true });
+    const got = review.getByRole('button', { name: 'Got it', exact: true });
+    const retry = review.getByRole('button', { name: 'Retry missed cards', exact: true });
+    const title = 'Synthetic recall <prompt> '.padEnd(240, 'W');
+    const second = 'Synthetic second recall prompt';
+    const secretAnswer = '<b>Synthetic feedback answer one</b>';
+    const secretHint = '<em>Synthetic feedback hint one</em>';
+    const assertNoFeedback = async () => {
+      assert.equal(await reveal.isVisible(), false);
+      assert.equal(await revealHint.isVisible(), false);
+      assert.equal(await got.isVisible(), false);
+      assert.equal(await missed.isVisible(), false);
+      assert.equal(await retry.isVisible(), false);
+      assert.equal(await review.getByRole('textbox').count(), 0);
+      assert.equal(await hint.textContent(), '');
+      assert.equal(await answer.textContent(), '');
+      assert.doesNotMatch(await review.innerHTML(), /Synthetic feedback (?:answer|hint)/);
+    };
+    await start.waitFor();
+    const requests = [];
+    const observe = request => requests.push(request.method());
+    recallPage.on('request', observe);
+    await recallPage.evaluate(() => {
+      const open = IDBFactory.prototype.open, transaction = IDBDatabase.prototype.transaction;
+      window.recallTrace = { calls: [], restore() {
+        IDBFactory.prototype.open = open;
+        IDBDatabase.prototype.transaction = transaction;
+      } };
+      IDBFactory.prototype.open = function (...args) {
+        window.recallTrace.calls.push('open');
+        return open.apply(this, args);
+      };
+      IDBDatabase.prototype.transaction = function (...args) {
+        window.recallTrace.calls.push('transaction');
+        return transaction.apply(this, args);
+      };
+    });
+    try {
+      assert.equal(await mode.isChecked(), false);
+      await input.fill(`${title} | ${secretAnswer}\n${second} | Synthetic feedback answer two`);
+      await hints.fill(secretHint + '\nSynthetic feedback hint two');
+      await mode.check();
+      await keep.check();
+      await start.press('Enter');
+      await assertFocused(prompt);
+      assert.equal(await prompt.textContent(), title);
+      assert.equal(await prompt.locator('prompt').count(), 0);
+      assert.equal(await status.textContent(), 'Recall prompt 1 of 2.');
+      assert.equal(await input.inputValue(), '');
+      assert.equal(await hints.inputValue(), '');
+      assert.equal(await feedback.isVisible(), false);
+      await assertNoFeedback();
+      for (const id of ['feedback', 'reveal-hint', 'reveal', 'got', 'needs', 'retry']) {
+        await recallPage.locator('#quick-review-' + id).dispatchEvent('click');
+      }
+      await assertNoFeedback();
+      assert.equal(await status.textContent(), 'Recall prompt 1 of 2.');
+      await assertNarrowOwnerReflow(recallPage, [review, card, prompt]);
+      await recallPage.keyboard.press('Tab');
+      await assertFocused(next);
+      await recallPage.keyboard.press('Enter');
+      await assertFocused(prompt);
+      assert.equal(await prompt.textContent(), second);
+      assert.equal(await status.textContent(), 'Recall prompt 2 of 2.');
+      await assertNoFeedback();
+      await recallPage.keyboard.press('Tab');
+      await assertFocused(finish);
+      await recallPage.keyboard.press('Enter');
+      await assertFocused(feedback);
+      assert.equal(await status.textContent(), 'Recall pass complete. Start feedback when ready.');
+      assert.equal(await prompt.textContent(), '');
+      assert.equal(await card.isVisible(), false);
+      await assertNoFeedback();
+      await recallPage.locator('#quick-review-recall-next').dispatchEvent('click');
+      assert.equal(await status.textContent(), 'Recall pass complete. Start feedback when ready.');
+
+      await recallPage.keyboard.press('Enter');
+      await assertFocused(prompt);
+      assert.equal(await prompt.textContent(), title);
+      assert.equal(await status.textContent(), 'Card 1 of 2.');
+      assert.equal(await answer.textContent(), '');
+      assert.equal(await hint.textContent(), '');
+      await recallPage.keyboard.press('Tab');
+      await assertFocused(revealHint);
+      await recallPage.keyboard.press('Enter');
+      assert.equal(await hint.textContent(), secretHint);
+      assert.equal(await hint.locator('em').count(), 0);
+      assert.equal(await answer.textContent(), '');
+      await reveal.press('Enter');
+      assert.equal(await answer.textContent(), secretAnswer);
+      assert.equal(await answer.locator('b').count(), 0);
+      await missed.press('Enter');
+      assert.equal(await prompt.textContent(), second);
+      assert.equal(await answer.textContent(), '');
+      assert.equal(await hint.textContent(), '');
+      await reveal.press('Enter');
+      await got.press('Enter');
+      await status.getByText('Review complete. Got it: 1. Needs practice: 1.', { exact: true }).waitFor();
+      await retry.press('Enter');
+      assert.equal(await status.textContent(), 'Card 1 of 1.');
+      assert.equal(await prompt.textContent(), title);
+      assert.equal(await next.isVisible(), false);
+      assert.equal(await feedback.isVisible(), false);
+      assert.equal(await answer.textContent(), '');
+      await review.getByRole('button', { name: 'Clear review', exact: true }).press('Enter');
+      await assertFocused(input);
+      assert.equal(await mode.isChecked(), false);
+
+      await mode.check();
+      await input.fill('Synthetic prompt before page exit | Synthetic feedback answer on exit');
+      await start.press('Enter');
+      await finish.press('Enter');
+      await feedback.waitFor();
+      await recallPage.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+      assert.equal(await feedback.isVisible(), false);
+      assert.equal(await mode.isChecked(), false);
+      assert.equal(await prompt.textContent(), '');
+      assert.doesNotMatch(await review.innerHTML(), /Synthetic feedback answer on exit/);
+
+      await mode.check();
+      await input.fill('Synthetic prompt before lock | Synthetic feedback answer before lock');
+      await start.press('Enter');
+      await finish.press('Enter');
+      await feedback.waitFor();
+      await recallPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+      await recallPage.locator('#quick-review-feedback').dispatchEvent('click');
+      await assertOwnerPresentationCleared(recallPage);
+      assert.equal(await recallPage.locator('#quick-review-recall-first').isChecked(), false);
+      assert.doesNotMatch(await recallPage.locator('#quick-review').innerHTML(), /Synthetic feedback answer before lock/);
+      assert.deepEqual(await recallPage.evaluate(() => window.recallTrace.calls), []);
+      assert.deepEqual(requests, []);
+    } finally {
+      recallPage.off('request', observe);
+      await recallPage.evaluate(() => { window.recallTrace.restore(); delete window.recallTrace; });
+    }
+    assert.deepEqual(outside, []);
+    console.log('Browser Quick Review recall-first: 320px keyboard, explicit feedback, hidden answers, retry and lifecycle, zero IDB/HTTP.');
+  } finally {
+    await recallContext.close();
+  }
+
   const localLockContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
   try {
     const outside = [];
