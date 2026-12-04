@@ -1340,6 +1340,7 @@ try {
 
     const offlinePage = await offline.newPage();
     offlinePage.setDefaultTimeout(8_000);
+    await offlinePage.clock.install();
 
     const requireRootController = async (phase, documentResponse) => {
       const response = {
@@ -1455,7 +1456,7 @@ try {
       await offlinePage.evaluate(() => {
         const native = window.fetch;
         const transaction = IDBDatabase.prototype.transaction;
-        const probe = { calls: [], operations: 0, hold: false, release: null,
+        const probe = { calls: [], signals: [], operations: 0, hold: false, release: null,
           restore() { window.fetch = native; IDBDatabase.prototype.transaction = transaction; } };
         window.healthRecheckProbe = probe;
         IDBDatabase.prototype.transaction = function (...args) {
@@ -1465,6 +1466,7 @@ try {
         window.fetch = async (input, init) => {
           if (input !== '/api/health') return native(input, init);
           probe.calls.push([init?.credentials, init?.cache, init?.mode, init?.redirect]);
+          probe.signals.push(init?.signal);
           const held = probe.hold;
           probe.hold = false;
           const reply = await native(input, init);
@@ -1498,6 +1500,27 @@ try {
         });
         await offlinePage.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
         assert.deepEqual(healthRequests, ['GET', 'GET'], 'Connectivity changes do not retry health.');
+
+        await offlinePage.evaluate(() => {
+          window.healthRecheckProbe.hold = true;
+          window.healthRecheckProbe.release = null;
+        });
+        await checkWorker.press('Enter');
+        await offlinePage.waitForFunction(() => typeof window.healthRecheckProbe.release === 'function');
+        assert.equal(await checkWorker.getAttribute('aria-disabled'), 'true');
+        await offlinePage.clock.fastForward(8_000);
+        await offlinePage.getByText('Worker unavailable', { exact: true }).waitFor();
+        assert.equal(await checkWorker.getAttribute('aria-disabled'), null);
+        await assertFocused(checkWorker);
+        assert.equal(await offlinePage.evaluate(() => window.healthRecheckProbe.signals[2].aborted), true);
+        await offlinePage.evaluate(async () => {
+          window.healthRecheckProbe.release();
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        });
+        await offlinePage.getByText('Worker unavailable', { exact: true }).waitFor();
+        await offlinePage.clock.fastForward(8_000);
+        assert.deepEqual(healthRequests, ['GET', 'GET', 'GET'], 'A deadline and late successful response must not retry health.');
+
         await checkWorker.press('Enter');
         await offlinePage.getByText('Worker connected', { exact: true }).waitFor();
         await assertFocused(offlinePage.locator('#service-status'));
@@ -1506,14 +1529,14 @@ try {
         assert.equal(await draftRows.getByText(editedOfflineDraft + ' · Due 2024-08-11', { exact: true }).count(), 1);
         assert.deepEqual(await offlinePage.evaluate(() => ({
           calls: window.healthRecheckProbe.calls, operations: window.healthRecheckProbe.operations,
-        })), { calls: Array(3).fill(['omit', 'no-store', 'same-origin', 'error']), operations: 0 });
-        assert.deepEqual(healthRequests, ['GET', 'GET', 'GET']);
-        assert.deepEqual(offlineRequests, healthRequests, 'Exactly three explicit public health GETs; no session, owner or other calls.');
+        })), { calls: Array(4).fill(['omit', 'no-store', 'same-origin', 'error']), operations: 0 });
+        assert.deepEqual(healthRequests, ['GET', 'GET', 'GET', 'GET']);
+        assert.deepEqual(offlineRequests, healthRequests, 'Exactly four explicit public health GETs; no session, owner or other calls.');
       } finally {
         await offlinePage.evaluate(() => window.healthRecheckProbe.restore());
         await offlinePage.unroute(api, handleHealth);
       }
-      console.log('Browser public Worker recheck: failed/real recovered health, stale response rejected, no credentials/I/O beyond exact public GETs, draft saved and dirty inputs kept.');
+      console.log('Browser public Worker recheck: failed/real recovered health, deadline and stale responses rejected, no credentials/I/O beyond exact public GETs, draft saved and dirty inputs kept.');
 
     } finally {
       offlinePage.off('request', observeOfflineWork);
