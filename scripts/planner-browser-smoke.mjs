@@ -3116,8 +3116,9 @@ try {
     const lockedUrl = await link.getAttribute('href');
     await icsPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
     await exportPanel.waitFor({ state: 'hidden' });
-    assert.equal(await link.getAttribute('href'), null);
-    assert.equal(await exportPanel.locator('#manual-deadline-ics-summary li').count(), 0);
+    // Inspect the cleared DOM after the region has left the accessibility tree.
+    assert.equal(await icsPage.locator('#manual-deadline-ics-download').getAttribute('href'), null);
+    assert.equal(await icsPage.locator('#manual-deadline-ics-summary li').count(), 0);
     assert.equal(await icsPage.evaluate(url => window.manualDeadlineIcsRevoked.includes(url), lockedUrl), true);
     assert.deepEqual(await icsPage.evaluate(() => window.manualDeadlineIcsIdb), []);
     assert.deepEqual(requests, []);
