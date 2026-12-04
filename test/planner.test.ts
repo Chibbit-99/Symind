@@ -87,6 +87,68 @@ test('a stale affected value, source membership change or newly used destination
   } finally { first.close(); other.close(); }
 });
 
+test('copying one reviewed block keeps the original and unrelated data and uses a new ID and same clock times', async () => {
+  const factory = new IDBFactory();
+  const first = await openDraftStore(factory);
+  const other = await openDraftStore(factory);
+  const source = { id: 'copy-source', day: '2027-03-11', start: '15:00', end: '16:00', title: 'Practice' };
+  const neighbor = { id: 'neighbor', day: '2027-03-12', start: '15:30', end: '16:30', title: 'Different block' };
+  const copy = { source, id: 'new-copy', day: '2027-03-12' };
+  try {
+    await first.updateStudyBlocks({ kind: 'add', block: source });
+    await first.update(make('separate-deadline'));
+    await other.updateStudyBlocks({ kind: 'add', block: neighbor });
+    const before = await other.readStudyBlocks();
+    const deadline = await other.read();
+    for (const invalid of [source.day, '', '2027-02-29']) {
+      await assert.rejects(first.copyStudyBlock({ ...copy, day: invalid }, () => true), /different valid date/);
+    }
+    await assert.rejects(first.copyStudyBlock({ ...copy, id: source.id }, () => true), /ID already exists/);
+    await assert.rejects(first.copyStudyBlock({ ...copy, id: 'invalid id' }, () => true), /title and a valid date/);
+    await assert.rejects(first.copyStudyBlock(copy, () => false), /review is no longer current/);
+    assert.deepEqual(await other.readStudyBlocks(), before);
+
+    const copied = { ...source, day: copy.day, id: copy.id };
+    const result = await first.copyStudyBlock(copy, () => true);
+    assert.deepEqual(result, [...before, copied]);
+    assert.deepEqual(overlappingStudyBlocks(copied, result), [neighbor]);
+    assert.deepEqual(await other.read(), deadline);
+    await assert.rejects(first.copyStudyBlock({ ...copy, id: 'other-copy' }, () => true), /already exists on that date/);
+    const reopened = await openDraftStore(factory);
+    try { assert.deepEqual(await reopened.readStudyBlocks(), result); }
+    finally { reopened.close(); }
+  } finally { first.close(); other.close(); }
+});
+
+test('a changed or deleted source, late identical target, or full store aborts the reviewed block copy', async () => {
+  const factory = new IDBFactory();
+  const first = await openDraftStore(factory);
+  const other = await openDraftStore(factory);
+  const source = { id: 'stale-source', day: '2027-03-11', start: '15:00', end: '16:00', title: 'Practice' };
+  const changed = { ...source, title: 'Newer title', end: '16:30' };
+  const reviewed = { source, id: 'new-copy', day: '2027-03-12' };
+  const refuses = async (copy: typeof reviewed, message: RegExp) => {
+    const before = await other.readStudyBlocks();
+    await assert.rejects(first.copyStudyBlock(copy, () => true), message);
+    assert.deepEqual(await other.readStudyBlocks(), before);
+  };
+  try {
+    await first.updateStudyBlocks({ kind: 'add', block: source });
+    await other.updateStudyBlocks({ kind: 'edit', id: source.id, expected: source, input: changed });
+    await refuses(reviewed, /reviewed study block changed/);
+    await other.updateStudyBlocks({ kind: 'remove', id: source.id });
+    await refuses({ ...reviewed, source: changed }, /no longer available/);
+
+    await other.updateStudyBlocks({ kind: 'add', block: source });
+    await other.updateStudyBlocks({ kind: 'add', block: { ...source, day: reviewed.day, id: 'late-collision' } });
+    await refuses(reviewed, /already exists on that date/);
+    for (let i = 0; i < MAX_STUDY_BLOCKS - 2; i++) {
+      await other.updateStudyBlocks({ kind: 'add', block: { ...source, id: `fill-${i}` } });
+    }
+    await refuses({ ...reviewed, day: '2027-03-13' }, /study block list is full/);
+  } finally { first.close(); other.close(); }
+});
+
 test('date-only input is strict and day arithmetic survives month and year boundaries', () => {
   assert.equal(isLocalDay('2027-02-29'), false);
   assert.equal(isLocalDay('2028-02-29'), true);

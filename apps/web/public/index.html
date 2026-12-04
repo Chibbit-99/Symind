@@ -363,6 +363,19 @@
               <button id="study-block-edit-cancel" type="button">Cancel block edit</button>
             </fieldset>
           </form>
+          <form id="study-block-copy-form" aria-label="Copy a study block to another date"
+            aria-describedby="study-block-copy-help" hidden>
+            <fieldset disabled>
+              <legend>Copy to another date</legend>
+              <p id="study-block-copy-source"></p>
+              <p id="study-block-copy-help">Keep the original and add one block with the same local clock times.
+                This does not check calendar availability.</p>
+              <label for="study-block-copy-date">Copy date</label>
+              <input id="study-block-copy-date" required type="date" min="1000-01-01" max="9999-12-31">
+              <button type="submit">Copy study block</button>
+              <button id="study-block-copy-cancel" type="button">Cancel copy</button>
+            </fieldset>
+          </form>
           <p id="study-block-status" role="status"></p>
           <div id="study-block-list"></div>
         </section>

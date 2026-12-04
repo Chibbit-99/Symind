@@ -23,7 +23,7 @@ async function assertOwnerPresentationCleared(page) {
   }
   for (const item of ['draft-groups', 'subjects-summary', 'subjects-status', 'weekly-agenda-days', 'weekly-preferred-status',
     'next-study-status', 'study-block-list', 'study-slot-status', 'draft-capacity', 'study-block-capacity',
-    'subject-rename-scope', 'subject-rename-items',
+    'subject-rename-scope', 'subject-rename-items', 'study-block-copy-source',
     'deadline-prep-status', 'deadline-prep-results',
     'calendar-saved-items', 'calendar-saved-meta', 'saved-calendar-agenda-status', 'saved-calendar-agenda-imported',
     'saved-calendar-agenda-items', 'weekly-saved-file-status', 'draft-cleanup-scope', 'draft-cleanup-items', 'manual-planner-copy-status',
@@ -1538,6 +1538,174 @@ try {
     console.log('Browser study block edits: explicit save, cancel, overlap/estimate updates, reload and privacy passed.');
   } finally {
     await blockEditContext.close();
+  }
+
+  const blockCopyContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  try {
+    const outside = [];
+    await blockCopyContext.route('**/*', route => {
+      const requestOrigin = new URL(route.request().url()).origin;
+      if (requestOrigin === origin) return route.continue();
+      outside.push(requestOrigin);
+      return route.abort();
+    });
+    const copyPage = await blockCopyContext.newPage();
+    copyPage.setDefaultTimeout(8_000);
+    await copyPage.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
+    await copyPage.goto(origin);
+    await copyPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    const startup = () => [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await copyPage.waitForResponse(candidate =>
+        candidate.url() === origin + path && candidate.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await copyPage.getByLabel('Owner access token').fill(token);
+    await Promise.all([...startup(), copyPage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+    const other = await blockCopyContext.newPage();
+    await other.goto(origin);
+    await other.getByText('Signed in as the owner.', { exact: true }).waitFor();
+    await copyPage.bringToFront();
+
+    const blockTitle = 'Synthetic block <copy>';
+    const sourceDay = '2027-03-11';
+    const targetDay = '2027-03-12';
+    const clock = '15:00–16:00';
+    const copyButton = day => copyPage.getByRole('button', {
+      name: `Copy to another date: ${blockTitle} · ${day} · ${clock}`, exact: true,
+    });
+    const sourceCopy = copyButton(sourceDay);
+    const copiedCopy = copyButton(targetDay);
+    const confirmForm = copyPage.getByRole('form', { name: 'Copy a study block to another date', exact: true });
+    const copyDate = confirmForm.getByLabel('Copy date', { exact: true });
+    const confirm = confirmForm.getByRole('button', { name: 'Copy study block', exact: true });
+    const cancel = confirmForm.getByRole('button', { name: 'Cancel copy', exact: true });
+    const form = copyPage.getByRole('form', { name: 'Add a study block', exact: true });
+    const title = form.getByLabel('Block title', { exact: true });
+    const start = form.getByLabel('Block start', { exact: true });
+    const end = form.getByLabel('Block end', { exact: true });
+    const add = form.getByRole('button', { name: 'Add study block', exact: true });
+    const edit = copyPage.getByRole('form', { name: 'Edit a study block', exact: true });
+    const editTitle = edit.getByLabel('Block title', { exact: true });
+    const read = () => other.evaluate(() => new Promise((resolve, reject) => {
+      const open = indexedDB.open('symind-browser-drafts', 1);
+      open.onerror = () => reject(new Error('Synthetic study blocks unavailable.'));
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction('planner', 'readonly');
+        const request = tx.objectStore('planner').get('study-blocks');
+        tx.oncomplete = () => { db.close(); resolve(request.result ?? []); };
+        tx.onabort = () => { db.close(); reject(new Error('Synthetic study block read aborted.')); };
+      };
+    }));
+    const seed = async (label, date, from, to) => {
+      await title.fill(label);
+      await form.getByLabel('Block date').fill(date);
+      await start.fill(from);
+      await end.fill(to);
+      await add.press('Enter');
+      await copyPage.getByRole('button', { name: `Edit study block: ${label} · ${date} · ${from}–${to}`, exact: true }).waitFor();
+      assert.equal(await title.inputValue(), '');
+    };
+    const requests = [];
+    const observe = request => requests.push(request.method());
+    await add.waitFor();
+    copyPage.on('request', observe);
+    try {
+      await seed(blockTitle, sourceDay, '15:00', '16:00');
+      await seed('Synthetic neighbor block', targetDay, '15:30', '16:30');
+      const before = await read();
+      const original = before.find(block => block.title === blockTitle);
+      assert(original);
+      await title.fill('Synthetic unsubmitted Add block');
+      await start.fill('10:00');
+
+      await copyPage.getByRole('button', { name: `Edit study block: ${blockTitle} · ${sourceDay} · ${clock}`, exact: true }).press('Enter');
+      await editTitle.fill('Synthetic unsubmitted Edit block');
+      await sourceCopy.press('Enter');
+      await copyPage.getByText('Save or cancel the open study block edit before copying.', { exact: true }).waitFor();
+      await assertFocused(editTitle);
+      assert.equal(await editTitle.inputValue(), 'Synthetic unsubmitted Edit block');
+      await edit.getByRole('button', { name: 'Cancel block edit', exact: true }).press('Enter');
+      await sourceCopy.press('Enter');
+      await assertFocused(copyDate);
+      assert.equal(await copyDate.inputValue(), '');
+      const reviewed = confirmForm.locator('#study-block-copy-source');
+      assert.equal(await reviewed.textContent(), `${blockTitle} · ${sourceDay} · ${clock}`);
+      assert.equal(await reviewed.locator('copy').count(), 0);
+      await copyDate.fill(sourceDay);
+      await confirm.press('Enter');
+      await copyPage.getByText('Choose a different valid date. Nothing was copied.', { exact: true }).waitFor();
+      await cancel.press('Enter');
+      await assertFocused(sourceCopy);
+      assert.equal(await title.inputValue(), 'Synthetic unsubmitted Add block');
+      assert.deepEqual(await read(), before);
+
+      await sourceCopy.press('Enter');
+      await copyDate.fill(targetDay);
+      await confirm.press('Enter');
+      await copyPage.getByText('Study block copied with an overlap. The original is unchanged.', { exact: true }).waitFor();
+      await assertFocused(copiedCopy);
+      assert.equal(await title.inputValue(), 'Synthetic unsubmitted Add block');
+      assert.equal(await start.inputValue(), '10:00');
+      assert.equal(await copyPage.locator('#study-block-list .study-block-warning').count(), 2);
+      const after = await read();
+      const copied = after.find(block => block.title === blockTitle && block.day === targetDay);
+      assert(copied && copied.id !== original.id);
+      assert.deepEqual(after, [...before, { ...original, id: copied.id, day: targetDay }]);
+      await sourceCopy.press('Enter');
+      await copyDate.fill(targetDay);
+      await confirm.press('Enter');
+      await copyPage.getByText('This study block already exists on that date. Nothing was copied.', { exact: true }).waitFor();
+      assert.deepEqual(await read(), after);
+      await cancel.press('Enter');
+
+      await sourceCopy.press('Enter');
+      await copyDate.fill('2027-03-13');
+      const newerTitle = 'Synthetic newer source in another tab';
+      await other.evaluate(({ id, title }) => new Promise((resolve, reject) => {
+        const open = indexedDB.open('symind-browser-drafts', 1);
+        open.onerror = () => reject(new Error('Synthetic second tab could not open study blocks.'));
+        open.onsuccess = () => {
+          const db = open.result;
+          const tx = db.transaction('planner', 'readwrite');
+          const table = tx.objectStore('planner');
+          const get = table.get('study-blocks');
+          get.onsuccess = () => table.put(get.result.map(block => block.id === id ? { ...block, title } : block), 'study-blocks');
+          tx.oncomplete = () => { db.close(); resolve(undefined); };
+          tx.onabort = () => { db.close(); reject(new Error('Synthetic source edit aborted.')); };
+        };
+      }), { id: original.id, title: newerTitle });
+      await confirm.press('Enter');
+      await copyPage.getByText('The reviewed study block changed or is no longer available. Nothing was copied. Reload and review again.',
+        { exact: true }).waitFor();
+      assert.deepEqual(await read(), after.map(block => block.id === original.id ? { ...block, title: newerTitle } : block));
+      assert.deepEqual(requests, []);
+    } finally {
+      copyPage.off('request', observe);
+    }
+
+    await Promise.all([...startup(), copyPage.reload()]);
+    await copiedCopy.waitFor();
+    const persisted = await read();
+    await copiedCopy.press('Enter');
+    await copyDate.fill('2027-03-13');
+    requests.length = 0;
+    copyPage.on('request', observe);
+    try {
+      await copyPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+      await assertOwnerPresentationCleared(copyPage);
+      assert.equal(await copyPage.locator('#study-block-copy-date').inputValue(), '');
+      await copyPage.locator('#study-block-copy-form').dispatchEvent('submit');
+      assert.deepEqual(await read(), persisted);
+      assert.deepEqual(requests, []);
+    } finally {
+      copyPage.off('request', observe);
+    }
+    assert.deepEqual(outside, []);
+    console.log('Browser study block copy: explicit date, original/unsaved inputs kept, overlap, stale/duplicate guards, reload and lock.');
+  } finally {
+    await blockCopyContext.close();
   }
 
   const editContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });

@@ -24,6 +24,8 @@ export type StudyBlockChange =
   | { kind: 'add'; block: StudyBlock }
   | { kind: 'remove'; id: string }
   | { kind: 'edit'; id: string; expected: StudyBlockDetails; input: StudyBlockDetails };
+export type ReviewedStudyBlockCopy = { source: StudyBlock; day: string; id: string };
+type StudyBlockMutation = StudyBlockChange | ({ kind: 'copy'; mayWrite: () => boolean } & ReviewedStudyBlockCopy);
 const wallTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
 export function validateStudyHours({ start, end }: StudyHours): StudyHours {
@@ -56,6 +58,22 @@ function validateStudyBlock(block: StudyBlock): StudyBlock {
 
 function sameBlockDetails(a: StudyBlockDetails, b: StudyBlockDetails): boolean {
   return a.title === b.title && a.day === b.day && a.start === b.start && a.end === b.end;
+}
+
+function copyReviewedStudyBlock(blocks: StudyBlock[], { source, day, id }: ReviewedStudyBlockCopy): StudyBlock[] {
+  const matches = blocks.filter(block => block.id === source.id);
+  const [current] = matches;
+  if (matches.length !== 1 || !current || !sameBlockDetails(current, source)) {
+    throw new Error('The reviewed study block changed or is no longer available. Nothing was copied. Reload and review again.');
+  }
+  if (!isLocalDay(day) || day === current.day) throw new Error('Choose a different valid date. Nothing was copied.');
+  const copy = validateStudyBlock({ ...current, day, id });
+  if (blocks.some(block => block.id === copy.id)) throw new Error('The copy ID already exists. Nothing was copied.');
+  if (blocks.some(block => sameBlockDetails(block, copy))) {
+    throw new Error('This study block already exists on that date. Nothing was copied.');
+  }
+  if (blocks.length >= MAX_STUDY_BLOCKS) throw new Error('This browser’s study block list is full. Nothing was copied.');
+  return [...blocks, copy];
 }
 
 function applyStudyBlockChange(blocks: StudyBlock[], change: StudyBlockChange): StudyBlock[] {
@@ -334,6 +352,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
   restoreManualCopy: (bytes: Uint8Array) => Promise<ManualPlannerRestore>;
   readStudyBlocks: () => Promise<StudyBlock[]>;
   updateStudyBlocks: (change: StudyBlockChange) => Promise<StudyBlock[]>;
+  copyStudyBlock: (review: ReviewedStudyBlockCopy, mayWrite: () => boolean) => Promise<StudyBlock[]>;
   readStudyHours: () => Promise<StudyHours | null>;
   writeStudyHours: (value: StudyHours | null) => Promise<void>;
   update: (change: DraftChange) => Promise<DraftTask[]>;
@@ -376,7 +395,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
           };
         });
       }
-      function accessStudyBlocks(change?: StudyBlockChange): Promise<StudyBlock[]> {
+      function accessStudyBlocks(change?: StudyBlockMutation): Promise<StudyBlock[]> {
         return new Promise((finish, fail) => {
           const tx = db.transaction('planner', change ? 'readwrite' : 'readonly');
           const table = tx.objectStore('planner');
@@ -387,7 +406,11 @@ export function openDraftStore(factory: IDBFactory): Promise<{
           request.onsuccess = () => {
             const current: StudyBlock[] = request.result ?? [];
             try {
-              output = change ? applyStudyBlockChange(current, change) : current;
+              if (change?.kind === 'copy' && !change.mayWrite()) {
+                throw new Error('The copy review is no longer current. Nothing was copied.');
+              }
+              output = change?.kind === 'copy' ? copyReviewedStudyBlock(current, change) :
+                change ? applyStudyBlockChange(current, change) : current;
               if (change && output !== current) table.put(output, studyBlocksKey);
             } catch (error) {
               fail(error);
@@ -470,6 +493,8 @@ export function openDraftStore(factory: IDBFactory): Promise<{
           });
         },
         readStudyBlocks: () => accessStudyBlocks(), updateStudyBlocks: change => accessStudyBlocks(change),
+        copyStudyBlock: ({ source, day, id }, mayWrite) =>
+          accessStudyBlocks({ kind: 'copy', source: { ...source }, day, id, mayWrite }),
         readStudyHours, writeStudyHours, close: () => db.close(),
       });
     };
