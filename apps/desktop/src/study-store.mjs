@@ -102,6 +102,21 @@ export function parseNotePageCursor(input) {
   return { direction: input.direction, updatedAt: input.updatedAt, id: input.id };
 }
 
+// Dates are converted to half-open device-local days by the preview. The
+// storage host enforces a short, safe interval independently of the renderer.
+export function parseNoteDayRange(input) {
+  const day = 86_400_000;
+  if (!input || typeof input !== 'object' || Object.getPrototypeOf(input) !== Object.prototype ||
+      Object.keys(input).length !== 2 || !Object.hasOwn(input, 'start') || !Object.hasOwn(input, 'end') ||
+      !Number.isSafeInteger(input.start) || !Number.isSafeInteger(input.end) ||
+      input.start < 0 || input.end > 253_402_300_800_000 ||
+      input.end - input.start < day / 2 || input.end - input.start >= day * 2) return undefined;
+  return { start: input.start, end: input.end };
+}
+
+export const cursorInNoteDay = (cursor, range) =>
+  cursor === null || (cursor.updatedAt >= range.start && cursor.updatedAt < range.end);
+
 // The caller selects the private device-local path. This module has no network,
 // cloud credentials, import-from-D1 path, or file-backed archive in the Worker.
 export function openStudyStore(filename, { readOnly = false } = {}) {
@@ -258,6 +273,20 @@ function studyStore(db) {
     SELECT id, title, updated_at AS updatedAt FROM notes
     WHERE (updated_at, id) > (?, ?) ORDER BY updated_at ASC, id ASC LIMIT ?
   `);
+  const dayStart = db.prepare(`
+    SELECT id, title, updated_at AS updatedAt FROM notes
+    WHERE updated_at >= ? AND updated_at < ? ORDER BY updated_at DESC, id DESC LIMIT ?
+  `);
+  const dayOlder = db.prepare(`
+    SELECT id, title, updated_at AS updatedAt FROM notes
+    WHERE updated_at >= ? AND updated_at < ? AND (updated_at, id) < (?, ?)
+    ORDER BY updated_at DESC, id DESC LIMIT ?
+  `);
+  const dayNewer = db.prepare(`
+    SELECT id, title, updated_at AS updatedAt FROM notes
+    WHERE updated_at >= ? AND updated_at < ? AND (updated_at, id) > (?, ?)
+    ORDER BY updated_at ASC, id ASC LIMIT ?
+  `);
   const search = db.prepare(`
     SELECT n.id, n.title, n.updated_at AS updatedAt FROM note_search
     JOIN notes n ON n.rowid = note_search.rowid
@@ -301,14 +330,24 @@ function studyStore(db) {
     },
     read,
     list: () => recent.all().map(row => ({ ...row })),
-    browseRecent(input) {
+    browseRecent(input, dayRange = null) {
       const cursor = parseNotePageCursor(input);
-      if (cursor === undefined) throw new Error('Invalid notes page cursor.');
+      const range = dayRange === null ? null : parseNoteDayRange(dayRange);
+      if (cursor === undefined || range === undefined || (range && !cursorInNoteDay(cursor, range))) {
+        throw new Error('Invalid notes page cursor or day.');
+      }
       const newer = cursor?.direction === 'newer';
       const limit = NOTE_PAGE_SIZE + 1;
-      const rows = cursor === null
-        ? pageStart.all(limit)
-        : (newer ? pageNewer : pageOlder).all(cursor.updatedAt, cursor.id, limit);
+      let rows;
+      if (range) {
+        rows = cursor === null
+          ? dayStart.all(range.start, range.end, limit)
+          : (newer ? dayNewer : dayOlder).all(range.start, range.end, cursor.updatedAt, cursor.id, limit);
+      } else {
+        rows = cursor === null
+          ? pageStart.all(limit)
+          : (newer ? pageNewer : pageOlder).all(cursor.updatedAt, cursor.id, limit);
+      }
       const extra = rows.length > NOTE_PAGE_SIZE;
       const notes = rows.slice(0, NOTE_PAGE_SIZE).map(row => ({ ...row }));
       if (newer) notes.reverse();

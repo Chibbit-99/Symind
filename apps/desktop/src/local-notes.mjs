@@ -1,4 +1,4 @@
-import { NOTE_PAGE_SIZE, openStudyStore, parseNotePageCursor } from './study-store.mjs';
+import { cursorInNoteDay, NOTE_PAGE_SIZE, openStudyStore, parseNoteDayRange, parseNotePageCursor } from './study-store.mjs';
 
 const maxBytes = 64 * 1024;
 const idPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -14,9 +14,13 @@ export function parseNotesRequest(input) {
     case 'list':
       return keysAre(input, 'operation') ? { operation: 'list' } : null;
     case 'browse': {
-      if (!keysAre(input, 'operation', 'cursor')) return null;
+      const hasRange = keysAre(input, 'operation', 'cursor', 'range');
+      if (!hasRange && !keysAre(input, 'operation', 'cursor')) return null;
       const cursor = parseNotePageCursor(input.cursor);
-      return cursor === undefined ? null : { operation: 'browse', cursor };
+      if (cursor === undefined) return null;
+      if (!hasRange) return { operation: 'browse', cursor };
+      const range = parseNoteDayRange(input.range);
+      return range && cursorInNoteDay(cursor, range) ? { operation: 'browse', cursor, range } : null;
     }
     case 'search':
       return keysAre(input, 'operation', 'query') && textOf(input.query, 160) &&
@@ -62,7 +66,7 @@ export function runLocalNotes(archivePath, request) {
       case 'list':
         return { status: 'complete', notes: store.list().slice(0, NOTE_RESULT_LIMIT).map(summary) };
       case 'browse': {
-        const page = store.browseRecent(input.cursor);
+        const page = store.browseRecent(input.cursor, input.range ?? null);
         return { status: 'complete', notes: page.notes.map(summary), previous: page.previous, next: page.next };
       }
       case 'search':

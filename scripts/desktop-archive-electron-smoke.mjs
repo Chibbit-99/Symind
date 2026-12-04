@@ -1,7 +1,7 @@
 // Entry point for the pinned external runtime, not part of the default web build.
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync } from 'node:fs';
-import { readdir, rm } from 'node:fs/promises';
+import { readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -415,8 +415,69 @@ async function runSmoke() {
       await expectNotesStatus('Showing 30 notes.');
       assert.deepEqual(await visibleTitles(), topTitles);
       assert.equal(await inNotes("document.activeElement.id"), 'notes-restart');
+
+      progress('finding trial notes by the device last-edited date');
+      const selectedDate = '2027-03-14';
+      const [dayStart, dayEnd] = await inNotes('[new Date(2027, 2, 14).getTime(), new Date(2027, 2, 15).getTime()]');
+      const dated = openStudyStore(archivePath);
+      try {
+        dated.create({ title: 'Synthetic note before selected date', body: 'Outside the date.' }, dayStart - 1);
+        for (let i = 1; i <= 34; i++) dated.create({
+          title: `Synthetic dated note ${i}`, body: 'Visible only after opening the dated note.',
+        }, dayStart + i - 1);
+        dated.create({ title: 'Synthetic note after selected date', body: 'Outside the date.' }, dayEnd);
+      } finally { dated.close(); }
+      const archiveBefore = await readFile(archivePath);
+      await inNotes(`document.querySelector('#note-day').value = ${JSON.stringify(selectedDate)}; undefined;`);
+      await enterOn('#note-day-submit');
+      await expectNotesStatus(`Showing 30 notes last edited on ${selectedDate}.`);
+      const datedTop = await visibleTitles();
+      assert.equal(datedTop.length, 30);
+      assert.equal(datedTop[0], 'Synthetic dated note 34');
+      assert.equal(datedTop.at(-1), 'Synthetic dated note 5');
+      assert.equal(await inNotes("document.querySelector('#notes-results').textContent.includes('Visible only after opening')"), false);
+      await enterOn('#notes-next');
+      await expectNotesStatus(`Showing 4 notes last edited on ${selectedDate}.`);
+      assert.deepEqual(await visibleTitles(), ['Synthetic dated note 4', 'Synthetic dated note 3', 'Synthetic dated note 2', 'Synthetic dated note 1']);
+      await enterOn('#notes-previous');
+      await expectNotesStatus(`Showing 30 notes last edited on ${selectedDate}.`);
+      assert.deepEqual(await visibleTitles(), datedTop);
+      assert.deepEqual(await inNotes(`[
+        document.querySelector('#note-edit-form').hidden,
+        document.querySelector('#note-edit-body').value,
+        document.querySelector('#note-title').value,
+      ]`), [false, unsavedEdit, unsavedCreate]);
+
+      // Deliberately leave the old page visible while silently changing the
+      // date to exercise the action-time guard, not just the input listener.
+      await inNotes(`(() => {
+        const stale = document.querySelector('#notes-results button');
+        document.querySelector('#note-day').value = '2027-03-15';
+        document.querySelector('#notes-next').click();
+        stale.click();
+      })()`);
+      await expectNotesStatus('Date selection changed. Find notes by date again.');
+      assert.deepEqual(await visibleTitles(), []);
+      assert.equal(await inNotes("document.querySelector('#notes-pages').hidden"), true);
+      await enterOn('#note-day-submit');
+      await expectNotesStatus('Showing 1 note last edited on 2027-03-15.');
+      assert.deepEqual(await visibleTitles(), ['Synthetic note after selected date']);
+
       await inNotes("document.querySelector('#note-edit-cancel').click()");
       await expectNotesStatus('Draft discarded.');
+      await enterOn('#notes-results li:first-child button');
+      await expectNotesStatus('Note opened.');
+      assert.equal(await inNotes("document.querySelector('#note-detail-body').textContent"), 'Outside the date.');
+      await enterOn('#note-day-clear');
+      await expectNotesStatus('Showing 30 notes.');
+      assert.equal(await inNotes("document.querySelector('#note-day').value"), '');
+      assert.equal(await inNotes("document.querySelector('#note-title').value"), unsavedCreate);
+      await inNotes(`document.querySelector('#note-query').value = ${JSON.stringify(updatedTitle)}; undefined;`);
+      await enterOn('#note-query');
+      await expectNotesStatus('Showing 1 note.');
+      assert.deepEqual(await visibleTitles(), [updatedTitle]);
+      assert.deepEqual(await readFile(archivePath), archiveBefore);
+      console.log('Desktop trial notes by date: real keyboard/SQLite, date boundaries, guarded paging, drafts, existing search and unchanged archive bytes.');
     } finally {
       try {
         await inNotes('window.notesCompositionProbe?.controller.abort(); delete window.notesCompositionProbe;');
