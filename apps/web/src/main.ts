@@ -6,6 +6,7 @@ import { wireCanvasConnection } from './canvas.ts';
 import { wireFocusTimer } from './focus-timer.ts';
 import { wireQuickReview } from './quick-review.ts';
 import { wirePlanner } from './planner.ts';
+import { wirePracticeTarget } from './practice-target.ts';
 import { wireCalendarPreview } from './calendar.ts';
 import { isHealth } from '../../../packages/shared/src/contracts.ts';
 
@@ -57,6 +58,7 @@ const planner = wirePlanner();
 const showCalendar = wireCalendarPreview(planner.prepareCalendarDeadline, planner.showSavedFileDeadlineCounts);
 const showFocusTimer = wireFocusTimer();
 const showQuickReview = wireQuickReview();
+const showPracticeTarget = wirePracticeTarget();
 const showCanvas = wireCanvasConnection();
 const showGoals = wireGoals();
 const showInbox = wireInbox();
@@ -108,6 +110,7 @@ async function ownerAccess() {
     showCalendar(signedIn);
     showFocusTimer(signedIn);
     showQuickReview(signedIn);
+    showPracticeTarget(signedIn);
     showCanvas(signedIn);
     showGoals(signedIn);
     showInbox(signedIn);
