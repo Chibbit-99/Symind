@@ -2,7 +2,27 @@
 
 Symind's individual build and acceptance lanes produce separate checksum receipts. This optional local verifier checks that a prepared, disposable handoff directory contains exactly the five intended files at the selected version, and that they match a reviewed checksum receipt. It does not build, launch, extract, sign, upload or publish anything.
 
-Only use a directory you control, after its writers are finished. Copy or rename the already-reviewed bytes into that temporary directory with these **local handoff names** (not a production packaging decision):
+## What currently exists
+
+At the 2026-12-04 audit of [`cd94b58`](https://github.com/Chibbit-99/Symind/commit/cd94b5884d77a9b1e2c8e8e3c951017e258b9f07), GitHub listed no Releases, tag refs or stored Actions artifacts. The linked jobs are evidence of completed checks, not download links.
+
+| Required release role | Verified evidence at the audit | Why it is not a release asset |
+| --- | --- | --- |
+| Windows x64 installer | [#126 Windows job](https://github.com/Chibbit-99/Symind/actions/runs/47295847064/job/144915107382): unsigned Inno `symind-synthetic-acceptance-<version>.exe`, versions `0.0.1` and `0.0.2`; current-user install, upgrade, launch, SQLite recovery, removal and exact installed app files. | Both receipts say `testOnly: true`. Installed native dialogs and physical desktop acceptance were not verified. |
+| Linux x64 AppImage | [#126 Ubuntu job](https://github.com/Chibbit-99/Symind/actions/runs/47295847064/job/144915106843): `SymindSynthetic-<version>-x86_64.AppImage`, versions `0.0.1` and `0.0.2`; actual read-only FUSE-mounted launch and extract-and-run each reopened and recovered the same disposable archive. | Both receipts say `testOnly: true`; these were hosted Ubuntu fixtures, not production or physical desktop packages. |
+| Linux amd64 Debian package | [#126 Ubuntu job](https://github.com/Chibbit-99/Symind/actions/runs/47295847064/job/144915106843): `symind-synthetic-acceptance_<version>_amd64.deb`, versions `0.0.1` and `0.0.2`; isolated dpkg install, upgrade, launch, recovery, purge and exact installed app files. The [separate Debian 13 check](desktop-debian-package-acceptance.md) verified package-manager operations on its own exact pair. | Both Ubuntu receipts say `testOnly: true`. The separate Debian 13 check did not launch the application or recover an archive. |
+| Self-deployment Worker ZIP | [Local ZIP CI](https://github.com/Chibbit-99/Symind/actions/runs/47295846913/job/144915106083) verified extraction, real Worker routes and static assets, local D1 migrations, and synthetic upgrade/checkpoint recovery. See the [ZIP guide](worker-zip.md). | The archive has no embedded app release version. Wrangler's tool version is not the artifact version. Local CI neither verifies hosted setup nor deploys it. |
+| Unpackable Chrome extension ZIP | [Local ZIP CI](https://github.com/Chibbit-99/Symind/actions/runs/47295846913/job/144915106083) verified an exact extraction with the Manifest V3 files at the archive root. The [extension manifest at the audit](https://github.com/Chibbit-99/Symind/blob/cd94b5884d77a9b1e2c8e8e3c951017e258b9f07/apps/extension/manifest.json) declares `0.1.0`. | Static ZIP and synthetic selection checks do not prove installation or an actual toolbar click with a temporary `activeTab` grant. That [clean-profile manual test](extension-zip.md#test-with-a-fresh-chrome-profile) remains separate and unverified. |
+
+The desktop fixtures, local Worker ZIP and extension ZIP were temporary outputs. Their logs, filenames and versions are not a retained, mutually versioned five-file release candidate.
+
+## Rehearse without building or publishing
+
+Start only with files you already have and independently reviewed receipts for the exact bytes. For each of the five roles, record the source commit and acceptance job or operator result, platform, original name, internal version if present, byte count, SHA-256 and whether the source receipt is test-only. A version in a handoff filename is a label, not evidence of an internal version. If any role or receipt is missing, stop and record the gap rather than rebuilding under this procedure.
+
+Keep known fixtures in a disposable rehearsal only; do not rename `testOnly: true` packages into production release assets. To treat a bundle as a real candidate, separately review the role-specific package and runtime evidence, verify a deliberately chosen version and record owner approval to publish. A checksum rehearsal grants neither that approval nor permission to deploy the Worker or publish the extension to the Chrome Web Store.
+
+Only use a directory you control, after its writers are finished. For an eligible candidate, copy the already-reviewed bytes into that temporary directory with these **local handoff names** (not a production packaging decision):
 
 - `symind-1.2.3-windows-x64.exe`
 - `symind-1.2.3-linux-x64.AppImage`
