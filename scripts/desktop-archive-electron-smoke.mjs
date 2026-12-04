@@ -276,19 +276,33 @@ async function runSmoke() {
         status: document.getElementById('notes-status').textContent,
         results: document.getElementById('notes-results').textContent };
     })()`);
+    function reportCompositionState(path, state, expectedValue, before) {
+      const counts = ['compositionstart', 'compositionupdate', 'compositionend']
+        .map(name => state.events.filter(([eventName]) => eventName === name).length);
+      const firstIsStart = state.events[0]?.[0] === 'compositionstart';
+      const lastIsEnd = state.events.at(-1)?.[0] === 'compositionend';
+      console.log(`Chromium composition ${path}: focus=${state.focused}, value=${state.value === expectedValue}, ` +
+        `events=${counts.join('/')}, trusted=${state.events.every(([, trusted]) => trusted)}, ` +
+        `first-start=${firstIsStart}, last-end=${lastIsEnd}, submits=${state.submits}, busy=${state.busy}, ` +
+        `status-unchanged=${state.status === before.status}, results-unchanged=${state.results === before.results}.`);
+    }
     async function composeWithoutSubmission(field, candidate, committed) {
       await beginCompositionProbe(field);
       const before = await compositionState();
+      console.log(`Chromium composition initial focus: ${before.focused}.`);
       assert.equal(before.focused, true);
       await debuggerClient.sendCommand('Input.imeSetComposition', {
         text: candidate, selectionStart: candidate.length, selectionEnd: candidate.length,
       });
-      assert.deepEqual(await compositionState(), {
+      const candidateState = await compositionState();
+      reportCompositionState('candidate', candidateState, candidate, before);
+      assert.deepEqual(candidateState, {
         ...before, value: candidate,
         events: [['compositionstart', true], ['compositionupdate', true]],
       });
       await debuggerClient.sendCommand('Input.insertText', { text: committed });
       const after = await compositionState();
+      reportCompositionState('commit', after, committed, before);
       assert.equal(after.field, field);
       assert.equal(after.focused, true);
       assert.equal(after.value, committed);
@@ -307,7 +321,9 @@ async function runSmoke() {
       });
       await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...key, type: 'keyUp' });
       await expectNotesStatus(expected);
-      assert.equal((await compositionState()).submits, 1);
+      const { submits } = await compositionState();
+      console.log(`Chromium composition explicit Enter: submits=${submits}.`);
+      assert.equal(submits, 1);
     }
 
     debuggerClient.attach('1.3');
@@ -317,9 +333,12 @@ async function runSmoke() {
       const initialCount = readArchive(store => store.list().length);
       progress('checking Chromium composition in the trial note title');
       await composeWithoutSubmission('note-title', 'てんもんがく', firstTitle);
-      assert.equal(readArchive(store => store.list().length), initialCount);
+      const unchangedCount = readArchive(store => store.list().length) === initialCount;
+      console.log(`Chromium composition create check: SQLite count unchanged=${unchangedCount}.`);
+      assert(unchangedCount);
       await deliberateEnter('Trial note saved.');
       const [imeNote] = readArchive(store => store.search(firstTitle));
+      console.log(`Chromium composition create check: saved SQLite title matches=${imeNote?.title === firstTitle}.`);
       assert.equal(imeNote?.title, firstTitle);
       assert.equal(readArchive(store => store.list().length), initialCount + 1);
 
