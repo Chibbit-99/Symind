@@ -54,9 +54,11 @@ export function createArchiveHost({
     archivePath,
     chooseSource: guardDialog(pickers.chooseSource),
     chooseDestination: guardDialog(pickers.chooseDestination),
-    runOnStorage(command, input, output) {
+    async runOnStorage(command, input, output) {
       requireLivePanel();
-      return runOnStorage(command, input, output);
+      const result = await runOnStorage(command, input, output);
+      requireLivePanel();
+      return result;
     },
   });
 

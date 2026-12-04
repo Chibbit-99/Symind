@@ -1,7 +1,7 @@
 // Entry point for the pinned external runtime, not part of the default web build.
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync } from 'node:fs';
-import { readFile, readdir, rm } from 'node:fs/promises';
+import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -39,12 +39,32 @@ async function runSmoke() {
     finally { original.close(); }
 
     let dialogs = 0;
+    let portableDestinationDialogs = 0;
+    let portableSourceDialogs = 0;
+    let portableMode = 'unchanged';
+    const portableJson = join(folder, 'disposable-export.json');
+    const portableOutput = join(folder, 'disposable-recovered.sqlite');
+    const invalidJson = join(folder, 'not-a-notes-export.json');
     preview = await openArchiveWindow({
       archivePath, progress,
       dialogs: {
         async selectFolder() { dialogs++; return folder; },
-        async openFile() { throw new Error('Unexpected dialog.'); },
-        async saveFile() { throw new Error('Unexpected dialog.'); },
+        async openFile({ extensions }) {
+          assert.deepEqual(extensions, ['json']);
+          portableSourceDialogs++;
+          return portableMode === 'invalid' ? invalidJson : portableJson;
+        },
+        async saveFile({ suggestedName }) {
+          portableDestinationDialogs++;
+          if (suggestedName === 'symind-notes.json') return portableJson;
+          assert.equal(suggestedName, 'symind-recovered.sqlite');
+          if (portableMode === 'cancel') return null;
+          if (portableMode === 'changed') {
+            // Same JSON meaning, different bytes while the destination dialog is open.
+            await writeFile(portableJson, (await readFile(portableJson, 'utf8')) + '\n');
+          }
+          return portableOutput;
+        },
       },
     });
     const { window } = preview;
@@ -178,6 +198,50 @@ async function runSmoke() {
       assert.equal(copy.read(saved[0].id).body, draft);
     }
     finally { copy.close(); }
+
+    progress('checking portable JSON prevalidation in the trusted disposable window');
+    const clickArchive = async (command, expected) => {
+      await contents.executeJavaScript(`document.querySelector('[data-command="${command}"]').click()`);
+      for (let step = 0; step < 60; step++) {
+        if (await contents.executeJavaScript("document.getElementById('archive-status').textContent") === expected) return;
+        await wait(100);
+      }
+      assert.equal(await contents.executeJavaScript("document.getElementById('archive-status').textContent"), expected);
+    };
+    assert.deepEqual(await contents.executeJavaScript("window.symindArchive.run('validate-restore-json')"), { status: 'unsupported' });
+    assert.equal(portableSourceDialogs, 0);
+    const currentBeforePortable = await readFile(archivePath);
+    await clickArchive('export', 'Notes export saved.');
+    const exported = await readFile(portableJson, 'utf8');
+    assert.equal(portableDestinationDialogs, 1);
+
+    await writeFile(invalidJson, '{"title":"not a Symind export"}');
+    portableMode = 'invalid';
+    await clickArchive('restore-json', 'Choose a valid Symind notes JSON export of at most 16 MiB. No new archive was created.');
+    assert.equal(portableDestinationDialogs, 1, 'An invalid source must not open a destination dialog.');
+    portableMode = 'cancel';
+    await clickArchive('restore-json', 'Cancelled. No changes were made.');
+    portableMode = 'changed';
+    await clickArchive('restore-json', 'The selected JSON changed or could not be read again. Choose it again. No new archive was created.');
+    assert.equal((await readdir(folder)).includes('disposable-recovered.sqlite'), false);
+    assert.equal(await readFile(portableJson, 'utf8'), exported + '\n');
+
+    await writeFile(portableJson, exported);
+    portableMode = 'unchanged';
+    await clickArchive('restore-json', 'Recovered 2 notes to a separate archive. Your current archive is unchanged.');
+    assert.equal(portableSourceDialogs, 4);
+    assert.equal(portableDestinationDialogs, 4);
+    const recoveredPortable = openStudyStore(portableOutput, { readOnly: true });
+    try {
+      assert.deepEqual(recoveredPortable.read(note.id), note);
+      const recoveredEdit = recoveredPortable.read(createdId);
+      assert.equal(recoveredEdit.revision, 3);
+      assert.equal(recoveredEdit.body, draft);
+      assert.deepEqual(recoveredPortable.search('momentum').map(row => row.id), [createdId]);
+    } finally { recoveredPortable.close(); }
+    assert.deepEqual(await readFile(archivePath), currentBeforePortable);
+    assert.equal(await readFile(portableJson, 'utf8'), exported);
+    console.log('Portable JSON: real trusted Electron button, IPC, worker and SQLite; disposable injected selectors, not native chooser acceptance.');
 
     progress('reviewing trial note removal with drafts and a newer revision');
     const unsavedCreate = 'Synthetic unsaved new title';

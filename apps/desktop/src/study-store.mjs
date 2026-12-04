@@ -244,6 +244,11 @@ function readNotesExport(text) {
   }
 }
 
+// Reuse the recovery decoder without opening an output database.
+export function validateNotesExport(text) {
+  readNotesExport(text);
+}
+
 function studyStore(db) {
   const get = db.prepare('SELECT id, title, body, created_at AS createdAt, updated_at AS updatedAt, revision FROM notes WHERE id = ?');
   const portableRows = db.prepare(`

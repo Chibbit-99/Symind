@@ -1,10 +1,11 @@
 import { strict as assert } from 'node:assert';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, open, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { ARCHIVE_PANEL_URL, createArchiveHost } from '../apps/desktop/src/archive-host.mjs';
-import { openStudyStore } from '../apps/desktop/src/study-store.mjs';
+import { MAX_NOTES_EXPORT_BYTES, openStudyStore } from '../apps/desktop/src/study-store.mjs';
+import { runArchiveInWorker } from '../apps/desktop/src/archive-storage.mjs';
 
 function panelFixture() {
   const windowToken = Object.freeze({});
@@ -47,6 +48,7 @@ test('archive host rejects untrusted frames and renderer-supplied paths before s
   assert.deepEqual(await host.dispatch(sender, { command: 'backup', target: '/untrusted/file' }), { status: 'unsupported' });
   assert.deepEqual(await host.dispatch(sender), { status: 'unsupported' });
   assert.deepEqual(await host.dispatch(sender, 'read'), { status: 'unsupported' });
+  assert.deepEqual(await host.dispatch(sender, 'validate-restore-json'), { status: 'unsupported' });
 
   fixture.activate({ ...sender, documentToken: Object.freeze({}) });
   assert.deepEqual(await host.dispatch(sender, 'backup'), { status: 'denied' });
@@ -142,6 +144,112 @@ test('archive host uses the local storage worker; existing files and private pat
   }
   restored = join(folder, 'nonexistent-subfolder', 'no.sqlite');
   assert.deepEqual(await host.dispatch(sender, 'restore-json'), { status: 'failed' });
+});
+
+test('portable recovery validates before a destination is chosen and restores only the validated bytes', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'symind-portable-preflight-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const primary = join(folder, 'current.sqlite');
+  const portable = join(folder, 'reviewed.json');
+  const oversized = join(folder, 'too-large.json');
+  const output = join(folder, 'separate.sqlite');
+  const archive = openStudyStore(primary);
+  let note;
+  let exported;
+  try {
+    const old = archive.create({ title: 'Synthetic weather note', body: 'Wind and rain.' }, 100);
+    note = archive.update(old.id, old.revision, { title: old.title, body: 'Wind and rain patterns.' }, 200);
+    assert(note);
+    exported = archive.exportNotes();
+  } finally { archive.close(); }
+  const untouched = await readFile(primary);
+  const large = await open(oversized, 'wx');
+  try { await large.truncate(MAX_NOTES_EXPORT_BYTES + 1); }
+  finally { await large.close(); }
+  let source = portable;
+  let targetCalls = 0;
+  let choice: 'cancel' | 'change' | 'valid' = 'valid';
+  const fixture = panelFixture();
+  const host = createArchiveHost({
+    ...fixture, archivePath: primary,
+    dialogs: {
+      selectFolder: () => null,
+      openFile: () => source,
+      async saveFile() {
+        targetCalls++;
+        if (choice === 'cancel') return null;
+        if (choice === 'change') await writeFile(portable, exported + '\n');
+        return output;
+      },
+    },
+  });
+  const recover = () => host.dispatch(fixture.sender, 'restore-json');
+  for (const malformed of [Buffer.from('{"not":"an export"}'), Buffer.from([0xc3, 0x28])]) {
+    await writeFile(portable, malformed);
+    assert.deepEqual(await recover(), { status: 'invalid_export' });
+  }
+  source = oversized;
+  assert.deepEqual(await recover(), { status: 'invalid_export' });
+  assert.equal(targetCalls, 0);
+
+  source = portable;
+  await writeFile(portable, exported);
+  choice = 'cancel';
+  assert.deepEqual(await recover(), { status: 'cancelled' });
+  choice = 'change';
+  assert.deepEqual(await recover(), { status: 'source_changed' });
+  assert.equal(await readFile(portable, 'utf8'), exported + '\n');
+  assert.deepEqual((await readdir(folder)).sort(), ['current.sqlite', 'reviewed.json', 'too-large.json']);
+  assert.deepEqual(await readFile(primary), untouched);
+
+  await writeFile(portable, exported);
+  choice = 'valid';
+  assert.deepEqual(await recover(), { status: 'complete', count: 1 });
+  const recovered = openStudyStore(output, { readOnly: true });
+  try {
+    assert.deepEqual(recovered.read(note.id), note);
+    assert.deepEqual(recovered.search('patterns').map(row => row.id), [note.id]);
+  } finally { recovered.close(); }
+  const recoveredBytes = await readFile(output);
+  assert.deepEqual(await recover(), { status: 'destination_exists' });
+  assert.deepEqual(await readFile(output), recoveredBytes);
+  assert.equal(targetCalls, 4);
+  assert.deepEqual(await readFile(primary), untouched);
+  assert.equal(await readFile(portable, 'utf8'), exported);
+});
+
+test('portable validation finishing after document revocation cannot start destination selection', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'symind-portable-revocation-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const primary = join(folder, 'current.sqlite');
+  const source = join(folder, 'portable.json');
+  const archive = openStudyStore(primary);
+  try { await writeFile(source, archive.exportNotes()); }
+  finally { archive.close(); }
+
+  const checked = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const fixture = panelFixture();
+  let targets = 0;
+  const host = createArchiveHost({
+    ...fixture, archivePath: primary,
+    dialogs: { selectFolder: () => null, openFile: () => source,
+      saveFile: () => { targets++; return join(folder, 'should-not-exist.sqlite'); } },
+    async runOnStorage(command, input, output) {
+      const result = await runArchiveInWorker(command, input, output);
+      checked.resolve();
+      await release.promise;
+      return result;
+    },
+  });
+  const pending = host.dispatch(fixture.sender, 'restore-json');
+  try {
+    await Promise.race([checked.promise, pending.then(() => { throw new Error('Expected real preflight to remain held.'); })]);
+    fixture.activate({ ...fixture.sender, url: ARCHIVE_PANEL_URL + '#revoked' });
+  } finally { release.resolve(); }
+  assert.deepEqual(await pending, { status: 'denied' });
+  assert.equal(targets, 0);
+  assert.deepEqual((await readdir(folder)).sort(), ['current.sqlite', 'portable.json']);
 });
 
 test('archive host does not send storage outcomes to a panel revoked mid-operation', async () => {

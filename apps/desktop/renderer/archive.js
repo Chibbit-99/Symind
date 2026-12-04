@@ -18,6 +18,8 @@
     switch (result?.status) {
       case 'cancelled': return 'Cancelled. No changes were made.';
       case 'destination_exists': return 'That file or folder already exists. Choose a new destination. Nothing was replaced.';
+      case 'invalid_export': return 'Choose a valid Symind notes JSON export of at most 16 MiB. No new archive was created.';
+      case 'source_changed': return 'The selected JSON changed or could not be read again. Choose it again. No new archive was created.';
       case 'busy': return 'Another archive operation is already running.';
       case 'complete': {
         if (!label.recovery) return label.done;
