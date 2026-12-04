@@ -4,6 +4,8 @@ import { MAX_CALENDAR_ITEMS } from '../../../packages/shared/src/calendar.ts';
 export type ImportedItem = Pick<CalendarItem, 'kind' | 'title' | 'when' | 'sourceUrl'>;
 export type SavedCalendar = { importedAt: number; items: ImportedItem[]; skipped: number };
 type Removal = { kind: 'removed' } | { kind: 'changed'; current: SavedCalendar | null };
+type SaveResult = { kind: 'saved'; current: SavedCalendar } | { kind: 'changed'; current: SavedCalendar | null } |
+  { kind: 'stale' };
 
 function sameSnapshot(expected: SavedCalendar, current: SavedCalendar): boolean {
   if (expected.importedAt !== current.importedAt || expected.skipped !== current.skipped ||
@@ -58,12 +60,31 @@ export function calendarStorage(factory: IDBFactory) {
       const request = table.get('snapshot');
       return () => request.result ?? null;
     }),
-    save: (preview: CalendarPreview, now = Date.now()) => {
+    save: (preview: CalendarPreview, expected: SavedCalendar | null, mayWrite: () => boolean, now = Date.now()) => {
       if (preview.items.length === 0) return Promise.reject(new Error('No supported calendar items to save.'));
-      const next = snapshot(preview, now);
-      return transact('readwrite', table => {
-        table.put(next, 'snapshot');
-        return () => next;
+      if (preview.items.length > MAX_CALENDAR_ITEMS || (expected && expected.items.length > MAX_CALENDAR_ITEMS)) {
+        return Promise.reject(new Error('Calendar limits were exceeded.'));
+      }
+      const next = structuredClone(snapshot(preview, now));
+      const reviewed = structuredClone(expected);
+      return transact<SaveResult>('readwrite', (table, tx) => {
+        // Compare the shown copy (including absence) and save under a single
+        // transaction. A coincident import timestamp is not proof of equality.
+        let result: SaveResult = { kind: 'stale' };
+        const request = table.get('snapshot');
+        request.onsuccess = () => {
+          try {
+            if (!mayWrite()) return;
+            const current: SavedCalendar | null = request.result ?? null;
+            if (reviewed ? !current || !sameSnapshot(reviewed, current) : current !== null) {
+              result = { kind: 'changed', current };
+              return;
+            }
+            table.put(next, 'snapshot');
+            result = { kind: 'saved', current: next };
+          } catch { tx.abort(); }
+        };
+        return () => result;
       });
     },
     remove: (expected: SavedCalendar) => transact<Removal>('readwrite', (table, tx) => {
