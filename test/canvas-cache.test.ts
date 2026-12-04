@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import type { Statement } from '../apps/worker/src/auth.ts';
-import { readCanvasWorkingSet, saveCanvasObservation } from '../apps/worker/src/canvas-cache.ts';
+import { projectCanvasObservation, readCanvasWorkingSet, saveCanvasObservation } from '../apps/worker/src/canvas-cache.ts';
 import { setCanvasConfig } from '../apps/worker/src/canvas-config.ts';
 import type { CanvasRecord } from '../apps/worker/src/canvas-snapshot.ts';
 
@@ -37,6 +37,44 @@ function fixture() {
   };
   return { sql, db };
 }
+
+test('shared Canvas observation keeps bounded source data, not connector diagnostics or authority', () => {
+  const now = Date.parse('2027-03-10T12:00:00Z');
+  const source = {
+    attempted_at: null,
+    succeeded_at: null,
+    diagnostic: null,
+    records_json: null,
+    encrypted_config: 'synthetic-config-not-copied',
+    permissions: ['synthetic-field-not-copied'],
+  };
+  const waiting = {
+    sourceId: 'canvas-pilot', attemptedAt: null, lastSuccess: null, outcome: 'waiting', records: [],
+  };
+  assert.deepEqual(projectCanvasObservation(source, now, 'UTC'), waiting);
+  const record = (index: number): CanvasRecord => ({
+    uid: `fixture-${index}`, title: `Synthetic record ${index}`, kind: 'deadline',
+    when: { kind: 'date', value: '2027-03-11' }, sourceUrl: null,
+  });
+  const projected = projectCanvasObservation({
+    ...source, attempted_at: now, succeeded_at: now,
+    records_json: JSON.stringify(Array.from({ length: 67 }, (_, i) => record(i))),
+  }, now, 'UTC');
+  assert.deepEqual(Object.keys(projected).sort(), ['attemptedAt', 'lastSuccess', 'outcome', 'records', 'sourceId']);
+  assert.equal(projected.outcome, 'available');
+  assert.equal(projected.lastSuccess, now);
+  assert.equal(projected.records.length, 64);
+  for (const [diagnostic, outcome] of [['rate_limited', 'failed'], ['too_large', 'capacity']] as const) {
+    assert.deepEqual(projectCanvasObservation({
+      ...source, attempted_at: now + 1, succeeded_at: now, diagnostic, records_json: JSON.stringify([record(0)]),
+    }, now + 1, 'UTC'), {
+      ...waiting, attemptedAt: now + 1, lastSuccess: now, outcome, records: [record(0)],
+    });
+  }
+  assert.deepEqual(projectCanvasObservation({
+    ...source, attempted_at: now + 2, diagnostic: 'unavailable',
+  }, now + 2, 'UTC'), { ...waiting, attemptedAt: now + 2, outcome: 'failed' });
+});
 
 test('keeps the last good normalized records when a refresh fails, marks them stale and recovers', async () => {
   const { db, sql } = fixture();

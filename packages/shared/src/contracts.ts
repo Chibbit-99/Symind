@@ -18,6 +18,15 @@ export type InboxEntry = {
 
 export type InboxPage = { entries: InboxEntry[]; nextBefore: string | null };
 
+// A read adapter reports observations, not account authorization, scheduling decisions, or provider credentials.
+export type ConnectorReadObservation<SourceId extends string, Entry> = {
+  sourceId: SourceId;
+  attemptedAt: number | null;
+  lastSuccess: number | null;
+  outcome: 'waiting' | 'available' | 'failed' | 'capacity';
+  records: Entry[];
+};
+
 export type CanvasToday = {
   state: 'disconnected' | 'waiting' | 'current' | 'failed' | 'capacity' | 'overdue' | 'paused';
   lastSuccess: number | null;

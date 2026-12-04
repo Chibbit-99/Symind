@@ -1,10 +1,9 @@
 import type { CanvasToday } from '../../../packages/shared/src/contracts.ts';
 import type { SessionDb } from './auth.ts';
-import { projectCanvasRecords } from './canvas-cache.ts';
+import { projectCanvasObservation } from './canvas-cache.ts';
 import { CANVAS_CONNECTION_ID, canvasOrigin } from './canvas-config.ts';
 import type { CanvasEnv } from './canvas-config.ts';
 import { canvasSource } from './canvas-snapshot.ts';
-import type { CanvasRecord } from './canvas-snapshot.ts';
 import { SCHOOL_DAY_GOAL_ID } from './school-day-goal.ts';
 
 const quarterHour = 15 * 60_000;
@@ -37,16 +36,16 @@ export async function canvasToday(db: SessionDb, env: CanvasEnv, now: number): P
 
   const timeZone = row.time_zone ?? 'UTC';
   const nextCheckAt = row.next_run_at;
-  const lastSuccess = row.succeeded_at;
-  const failed = Boolean(row.diagnostic) ||
-    (row.latest_failed_at !== null && row.latest_failed_at >= (row.attempted_at ?? 0));
+  const observation = projectCanvasObservation(row, now, timeZone);
+  const { lastSuccess } = observation;
+  const failed = observation.outcome === 'failed' ||
+    (row.latest_failed_at !== null && row.latest_failed_at >= (observation.attemptedAt ?? 0));
   // Leave one full Cron interval after the first eligible tick for dispatch and completion.
   const overdue = nextCheckAt !== null && now >= Math.ceil(nextCheckAt / quarterHour) * quarterHour + quarterHour;
-  const state = row.diagnostic === 'too_large' ? 'capacity' : failed ? 'failed' : overdue ? 'overdue' :
+  const state = observation.outcome === 'capacity' ? 'capacity' : failed ? 'failed' : overdue ? 'overdue' :
     lastSuccess === null ? 'waiting' : nextCheckAt === null ? 'paused' : 'current';
 
-  const records = JSON.parse(row.records_json ?? '[]') as CanvasRecord[];
-  const deadlines = projectCanvasRecords(records, now, timeZone).flatMap(({ kind, when, title, sourceUrl }) =>
+  const deadlines = observation.records.flatMap(({ kind, when, title, sourceUrl }) =>
     kind === 'deadline' && when.kind !== 'floating' ?
       [{ title, due: { kind: when.kind, value: when.value }, sourceUrl: canvasSource(sourceUrl, origin)?.href ?? null }] : []);
   return { state, lastSuccess, nextCheckAt, timeZone, deadlines };
