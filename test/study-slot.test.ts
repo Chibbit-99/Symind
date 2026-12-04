@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { findStudySlot, previewManualStudyWeek, previewPrepSessions } from '../apps/web/src/study-slot.ts';
+import { findStudySlot, manualWeekIsCurrent, previewManualStudyWeek, previewPrepSessions } from '../apps/web/src/study-slot.ts';
 import type { DraftTask, StudyBlock } from '../apps/web/src/planner-store.ts';
 
 const hours = { start: '09:00', end: '11:00' };
@@ -178,4 +178,16 @@ test('manual week rejects stale/duplicate/unselected inputs without adding days 
     [null, { kind: 'slot', day: '2028-01-05', start: '09:00', end: '09:30' }]);
   assert.deepEqual(previewManualStudyWeek(tasks, ['active'], hours, [], 30, now)?.map(item => item.slot),
     [{ kind: 'slot', day: '2027-12-31', start: '09:01', end: '09:31' }]);
+});
+
+test('weekly review requires unchanged slots and rejects an elapsed session or moved local date', () => {
+  const now = at('2027-03-10', '09:00:00');
+  const tasks = [deadline('verify', '2027-03-11')];
+  const plan = previewManualStudyWeek(tasks, ['verify'], hours, [], 30, now);
+  assert(plan);
+  assert.equal(manualWeekIsCurrent(plan, hours, [], 30, now), true);
+  assert.equal(manualWeekIsCurrent(plan, hours, [], 30, at('2027-03-10', '09:00:00.001')), false);
+  assert.equal(manualWeekIsCurrent(plan, hours, [], 30, at('2027-03-11', '08:30:00')), false);
+  assert.equal(manualWeekIsCurrent(plan, hours, [block('09:00', '09:05', '2027-03-10')], 30, now), false);
+  assert.equal(manualWeekIsCurrent(plan, hours, [], 31, now), false);
 });
