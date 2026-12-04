@@ -1,8 +1,11 @@
 import { Worker } from 'node:worker_threads';
+import { isPortableDigest, portablePreflight } from './archive-files.mjs';
 
 function storageError(status) {
   const error = new Error('Local archive storage operation failed.');
   if (status === 'destination_exists') error.code = 'EEXIST';
+  if (status === 'invalid_export') error.code = 'INVALID_PORTABLE_EXPORT';
+  if (status === 'source_changed') error.code = 'PORTABLE_SOURCE_CHANGED';
   return error;
 }
 
@@ -18,7 +21,10 @@ export function runArchiveInWorker(command, input, output) {
     worker.once('message', result => {
       switch (result?.status) {
         case 'complete': {
-          if (command === 'restore-json' || command === 'restore-sqlite') {
+          if (command === portablePreflight) {
+            if (!isPortableDigest(result.digest)) { reject(storageError()); return; }
+            resolve({ digest: result.digest });
+          } else if (command === 'restore-json' || command === 'restore-sqlite') {
             if (!Number.isSafeInteger(result.count) || result.count < 0) {
               reject(storageError());
               return;
@@ -30,7 +36,9 @@ export function runArchiveInWorker(command, input, output) {
           return;
         }
         case 'destination_exists':
-          reject(storageError('destination_exists'));
+        case 'invalid_export':
+        case 'source_changed':
+          reject(storageError(result.status));
           return;
         default:
           reject(storageError());
