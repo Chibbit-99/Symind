@@ -1436,6 +1436,85 @@ try {
       await offlinePage.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
       assert.equal(await offlineHelp.isVisible(), false);
       assert.deepEqual(offlineRequests, [], 'Offline edits and browser connectivity changes must not send requests.');
+      const checkWorker = offlinePage.getByRole('button', { name: 'Recheck Worker status', exact: true });
+      await checkWorker.waitFor();
+      const dirty = offlineDraftForm.getByLabel('Title', { exact: true });
+      await dirty.fill('Synthetic unsaved draft during Worker recheck');
+      assert.ok((await offline.cookies([origin])).some(cookie => cookie.httpOnly), 'Fixture has an owner cookie to omit.');
+      const api = origin + '/api/health';
+      const healthRequests = [];
+      let failHealth = true;
+      const handleHealth = async route => {
+        const request = route.request();
+        healthRequests.push(request.method());
+        assert.equal((await request.allHeaders()).cookie, undefined, 'Public rechecks must omit the owner cookie.');
+        assert.equal((await request.allHeaders()).authorization, undefined);
+        return failHealth ? route.fulfill({ status: 503, json: {} }) : route.continue();
+      };
+      await offlinePage.route(api, handleHealth);
+      await offlinePage.evaluate(() => {
+        const native = window.fetch;
+        const transaction = IDBDatabase.prototype.transaction;
+        const probe = { calls: [], operations: 0, hold: false, release: null,
+          restore() { window.fetch = native; IDBDatabase.prototype.transaction = transaction; } };
+        window.healthRecheckProbe = probe;
+        IDBDatabase.prototype.transaction = function (...args) {
+          probe.operations++;
+          return transaction.apply(this, args);
+        };
+        window.fetch = async (input, init) => {
+          if (input !== '/api/health') return native(input, init);
+          probe.calls.push([init?.credentials, init?.cache, init?.mode, init?.redirect]);
+          const held = probe.hold;
+          probe.hold = false;
+          const reply = await native(input, init);
+          if (!held) return reply;
+          // Capture a real healthy response before taking the browser offline.
+          // The controlled delivery ignores AbortSignal to exercise the UI fence.
+          const body = await reply.text();
+          const response = new Response(body, { status: reply.status, headers: reply.headers });
+          return new Promise(resolve => { probe.release = () => resolve(response); });
+        };
+      });
+      try {
+        await checkWorker.press('Enter');
+        await offlinePage.getByText('Worker unavailable', { exact: true }).waitFor();
+        await assertFocused(checkWorker);
+        failHealth = false;
+        await offlinePage.evaluate(() => { window.healthRecheckProbe.hold = true; });
+        await checkWorker.press('Enter');
+        await offlinePage.waitForFunction(() => typeof window.healthRecheckProbe.release === 'function');
+        assert.equal(await checkWorker.getAttribute('aria-disabled'), 'true');
+        await checkWorker.dispatchEvent('click');
+        assert.deepEqual(healthRequests, ['GET', 'GET']);
+        await offline.setOffline(true);
+        await offlinePage.getByText('Browser offline', { exact: true }).waitFor();
+        assert.equal(await checkWorker.isVisible(), false);
+        await offline.setOffline(false);
+        await offlinePage.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
+        await offlinePage.evaluate(async () => {
+          window.healthRecheckProbe.release();
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        });
+        await offlinePage.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
+        assert.deepEqual(healthRequests, ['GET', 'GET'], 'Connectivity changes do not retry health.');
+        await checkWorker.press('Enter');
+        await offlinePage.getByText('Worker connected', { exact: true }).waitFor();
+        await assertFocused(offlinePage.locator('#service-status'));
+        assert.equal(await checkWorker.isVisible(), false);
+        assert.equal(await dirty.inputValue(), 'Synthetic unsaved draft during Worker recheck');
+        assert.equal(await draftRows.getByText(editedOfflineDraft + ' · Due 2024-08-11', { exact: true }).count(), 1);
+        assert.deepEqual(await offlinePage.evaluate(() => ({
+          calls: window.healthRecheckProbe.calls, operations: window.healthRecheckProbe.operations,
+        })), { calls: Array(3).fill(['omit', 'no-store', 'same-origin', 'error']), operations: 0 });
+        assert.deepEqual(healthRequests, ['GET', 'GET', 'GET']);
+        assert.deepEqual(offlineRequests, healthRequests, 'Exactly three explicit public health GETs; no session, owner or other calls.');
+      } finally {
+        await offlinePage.evaluate(() => window.healthRecheckProbe.restore());
+        await offlinePage.unroute(api, handleHealth);
+      }
+      console.log('Browser public Worker recheck: failed/real recovered health, stale response rejected, no credentials/I/O beyond exact public GETs, draft saved and dirty inputs kept.');
+
     } finally {
       offlinePage.off('request', observeOfflineWork);
     }
@@ -4401,6 +4480,13 @@ try {
     });
     const attempts = [];
     let behavior = 'real';
+    let healthUnavailable = false;
+    const coldHealth = [];
+    await limitPage.route(origin + '/api/health', async route => {
+      assert.equal((await route.request().allHeaders()).cookie, undefined);
+      coldHealth.push(route.request().method());
+      return healthUnavailable ? route.fulfill({ status: 503, json: {} }) : route.continue();
+    });
     const holdBusy = Promise.withResolvers();
     const holdStale = Promise.withResolvers();
     await limitPage.route(limiterUrl, async route => {
@@ -4451,6 +4537,7 @@ try {
       await draftForm.getByLabel('Due date', { exact: true }).fill('2027-03-15');
       await draftForm.getByRole('button', { name: 'Add draft', exact: true }).click();
       await limitPage.locator('#draft-groups').getByText(limitedDraft + ' · Due 2027-03-15', { exact: true }).waitFor();
+      await limitPage.getByText('Worker connected', { exact: true }).waitFor();
       assert.deepEqual(attempts, ['real']);
 
       const ownerTraffic = [];
@@ -4461,6 +4548,8 @@ try {
       limitPage.on('request', observeOwner);
       try {
         behavior = 'limited';
+        healthUnavailable = true;
+        const previousHealthChecks = coldHealth.length;
         assert.equal((await limitPage.reload())?.status(), 200);
         await limitPage.getByText(limitedText, { exact: true }).waitFor();
         await retrySession.waitFor();
@@ -4471,6 +4560,15 @@ try {
           document.dispatchEvent(new Event('visibilitychange'));
         });
         assert.deepEqual(ownerTraffic, ['GET ' + limiterPath]);
+        await limitPage.getByText('Worker unavailable', { exact: true }).waitFor();
+        assert.deepEqual(coldHealth.slice(previousHealthChecks), ['GET']);
+        healthUnavailable = false;
+        await limitPage.getByRole('button', { name: 'Recheck Worker status', exact: true }).press('Enter');
+        await limitPage.getByText('Worker connected', { exact: true }).waitFor();
+        await assertColdPrivate();
+        assert.equal(await retrySession.isVisible(), true);
+        assert.deepEqual(coldHealth.slice(previousHealthChecks), ['GET', 'GET']);
+        assert.deepEqual(ownerTraffic, ['GET ' + limiterPath], 'Healthy public Worker must not retry or unlock an unavailable private session.');
 
         behavior = 'busy';
         const second = limitPage.waitForRequest(limiterUrl);
