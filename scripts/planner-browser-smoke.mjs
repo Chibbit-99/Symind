@@ -365,6 +365,7 @@ try {
   ]);
   const subjects = page.getByRole('region', { name: 'Subjects', exact: true });
   const subjectList = subjects.locator('#subjects-summary');
+  const subjectsNewDeadline = subjects.getByRole('button', { name: 'Go to the new deadline form', exact: true });
   const subjectRow = label => subjectList.getByRole('listitem').filter({
     has: page.getByRole('heading', { name: label, exact: true }),
   });
@@ -388,6 +389,7 @@ try {
   await agendaDeadline.waitFor({ state: 'detached' });
   await subjectRow('Subject: Literature').getByText(counts(0, 0, 0, 1), { exact: true }).waitFor();
   assert.equal(await subjectRow('Subject: Literature').locator('time').count(), 0);
+  assert.equal(await subjectsNewDeadline.isVisible(), false, 'Completed-only is not an empty planner.');
   page.once('dialog', dialog => dialog.accept());
   await page.getByRole('button', { name: `Remove: ${weeklyTitle}` }).click();
   await page.getByText('Draft removed from this browser.').waitFor();
@@ -498,6 +500,7 @@ try {
 
   await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
   await assertOwnerPresentationCleared(page);
+  assert.equal(await page.locator('#subjects-new-deadline').evaluate(button => button.hidden), true);
   assert.equal(await page.locator('#draft-subject-filter').inputValue(), '');
   await ownerToken.fill(token);
   const subjectRecovery = [canvasApi, goalApi, inboxApi, todayApi, activityApi].map(path =>
@@ -521,7 +524,55 @@ try {
   const desktopViewport = page.viewportSize();
   await page.setViewportSize({ width: 320, height: 780 });
   try {
+    await subjectsNewDeadline.waitFor();
+    const emptyTitle = weeklyDraft.getByLabel('Title', { exact: true });
+    const emptySubject = weeklyDraft.getByLabel('Subject (optional)', { exact: true });
+    const emptyDue = weeklyDraft.getByLabel('Due date', { exact: true });
+    const before = [await emptyTitle.inputValue(), await emptySubject.inputValue(), await emptyDue.inputValue()];
+    await emptyTitle.fill('Synthetic unsaved title before opening Subjects');
+    await emptySubject.fill('Synthetic unsaved subject');
+    await emptyDue.fill('2027-03-14');
+    const requests = [];
+    const observe = request => requests.push(request.method());
+    const browserStorage = await page.evaluateHandle(() => {
+      const tx = IDBDatabase.prototype.transaction;
+      const open = IDBFactory.prototype.open;
+      let count = 0;
+      IDBDatabase.prototype.transaction = function (...args) { count++; return tx.apply(this, args); };
+      IDBFactory.prototype.open = function (...args) { count++; return open.apply(this, args); };
+      return {
+        count: () => count,
+        restore: () => {
+          IDBDatabase.prototype.transaction = tx;
+          IDBFactory.prototype.open = open;
+        },
+      };
+    });
+    page.on('request', observe);
+    try {
+      await page.getByRole('link', { name: 'Subjects', exact: true }).press('Enter');
+      await assertFocused(subjects);
+      await page.keyboard.press('Tab');
+      await assertFocused(subjectsNewDeadline);
+      await page.keyboard.press('Enter');
+      await assertFocused(emptyTitle);
+      assert.equal(await emptyTitle.inputValue(), 'Synthetic unsaved title before opening Subjects');
+      assert.equal(await emptySubject.inputValue(), 'Synthetic unsaved subject');
+      assert.equal(await emptyDue.inputValue(), '2027-03-14');
+      assert.equal(await subjectList.getByRole('listitem').count(), 0);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      assert.equal(await browserStorage.evaluate(probe => probe.count()), 0);
+      assert.deepEqual(requests, []);
+    } finally {
+      page.off('request', observe);
+      await browserStorage.evaluate(probe => probe.restore());
+      await browserStorage.dispose();
+    }
+    await emptyTitle.fill(before[0]);
+    await emptySubject.fill(before[1]);
+    await emptyDue.fill(before[2]);
     await addLocalDraft(longestTitle, longestSubject);
+    await subjectsNewDeadline.waitFor({ state: 'hidden' });
     const heading = subjects.getByRole('heading', { name: 'Subject: ' + longestSubject, exact: true });
     const manualLine = 'Manual deadline: ' + longestTitle + ' · ' + longestSubject;
     const row = agenda.getByText(manualLine, { exact: true });
