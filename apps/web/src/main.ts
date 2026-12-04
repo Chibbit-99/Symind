@@ -70,21 +70,28 @@ async function ownerAccess() {
   const form = document.querySelector<HTMLFormElement>('#owner-login');
   const input = document.querySelector<HTMLInputElement>('#owner-token');
   const logout = document.querySelector<HTMLButtonElement>('#owner-logout');
+  const lock = document.querySelector<HTMLButtonElement>('#owner-lock');
+  const lockHelp = document.getElementById('owner-lock-help');
   const submit = form?.querySelector('button');
-  if (!status || !form || !input || !logout || !submit) return;
+  if (!status || !form || !input || !logout || !lock || !lockHelp || !submit) return;
 
-  type View = 'signed-in' | 'signed-out' | 'signing-out' | 'locked';
+  type View = 'signed-in' | 'signed-out' | 'signing-out' | 'locked' | 'local-locked';
   let view: View = 'signed-out';
   // An initial session probe must never override an explicit owner action.
   let explicitAction = false;
   const unconfirmed = 'This tab is locked. Sign-out could not be confirmed. ' +
     'Reloading or using another tab may still show signed-in data. Retry sign-out or sign in again here.';
+  const localLockNotice = 'This tab is locked locally. You are not signed out, other tabs are unchanged, and reloading may reopen private views. ' +
+    'Sign in here to reopen this tab, or choose Sign out to end the session.';
 
   const show = (next: View, message: string) => {
     view = next;
     const signedIn = next === 'signed-in';
     status.textContent = message;
     form.hidden = signedIn || next === 'signing-out';
+    lock.hidden = !signedIn;
+    lockHelp.hidden = !signedIn;
+    lock.disabled = !signedIn || submit.disabled;
     logout.hidden = next === 'signed-out';
     logout.disabled = next === 'signing-out' || submit.disabled;
     logout.textContent = next === 'locked' ? 'Retry sign-out' : 'Sign out';
@@ -104,7 +111,7 @@ async function ownerAccess() {
     event.preventDefault();
     if (form.hidden || submit.disabled) return;
     explicitAction = true;
-    const wasLocked = view === 'locked';
+    const previousView = view;
     const handoff = heading !== null && form.contains(document.activeElement);
     if (handoff) heading.focus();
     submit.disabled = true;
@@ -112,7 +119,8 @@ async function ownerAccess() {
     const token = input.value.trim();
     input.value = '';
     const signInFailed = (message: string) => {
-      if (wasLocked) show('locked', message + ' ' + unconfirmed);
+      if (previousView === 'locked') show('locked', message + ' ' + unconfirmed);
+      else if (previousView === 'local-locked') show('local-locked', message + ' ' + localLockNotice);
       else show('signed-out', message);
       if (handoff && document.activeElement === heading) input.focus();
     };
@@ -129,8 +137,18 @@ async function ownerAccess() {
     finally {
       submit.disabled = false;
       logout.disabled = false;
+      lock.disabled = view !== 'signed-in';
     }
   });
+  lock.addEventListener('click', () => {
+    if (view !== 'signed-in' || lock.hidden || lock.disabled) return;
+    explicitAction = true;
+    const handoff = document.activeElement === lock;
+    input.value = '';
+    show('local-locked', localLockNotice);
+    if (handoff) input.focus();
+  });
+
   logout.addEventListener('click', async () => {
     if (logout.disabled || logout.hidden) return;
     explicitAction = true;
