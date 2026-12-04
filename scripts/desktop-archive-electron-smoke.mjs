@@ -253,7 +253,7 @@ async function runSmoke() {
       try { return callback(store); }
       finally { store.close(); }
     };
-    const beginCompositionProbe = async field => inNotes(`
+    const beginCompositionProbe = async field => inNotes(`(() => {
       window.notesCompositionProbe?.controller.abort();
       const controller = new AbortController();
       const field = document.getElementById(${JSON.stringify(field)});
@@ -267,8 +267,7 @@ async function runSmoke() {
           { signal: controller.signal });
       }
       field.form.addEventListener('submit', () => probe.submits++, { signal: controller.signal });
-      undefined;
-    `);
+    })()`);
     const compositionState = () => inNotes(`(() => {
       const { field, events, submits } = window.notesCompositionProbe;
       return { field: field.id, focused: document.activeElement === field, value: field.value, events, submits,
