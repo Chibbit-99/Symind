@@ -146,7 +146,8 @@ test('only an exact reviewed revision can remove a trial note and its local sear
   t.after(() => rm(fixture, { recursive: true, force: true }));
   const path = join(fixture, 'synthetic.sqlite');
   const seed = openStudyStore(path);
-  let original, bystander;
+  let original: ReturnType<typeof seed.create>;
+  let bystander: ReturnType<typeof seed.create>;
   try {
     original = seed.create({ title: 'Synthetic thermodynamics', body: 'Synthetic archive query: 藻類生態。' });
     bystander = seed.create({ title: 'Unrelated local note', body: 'A second record survives.' });
