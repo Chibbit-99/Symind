@@ -2338,6 +2338,7 @@ try {
     const body = reviewPage.locator('#quick-review-card');
     const startReview = panel.getByRole('button', { name: 'Start review' });
     const reveal = panel.getByRole('button', { name: 'Reveal answer' });
+    const scoring = panel.locator('#quick-review-scoring');
     const got = reviewPage.locator('#quick-review-got');
     const needs = panel.getByRole('button', { name: 'Needs practice' });
     const keepMissed = panel.locator('#quick-review-keep-missed');
@@ -2349,6 +2350,27 @@ try {
     const observe = request => requests.push(request.method() + ' ' + new URL(request.url()).pathname);
     reviewPage.on('request', observe);
 
+    async function assertScoringHidden() {
+      assert.equal(await scoring.evaluate(el => getComputedStyle(el).display), 'none');
+      assert.equal(await scoring.isVisible(), false);
+      assert.equal(await got.isVisible(), false);
+      assert.equal(await panel.getByRole('button', { name: 'Got it', exact: true }).count(), 0);
+      assert.equal(await needs.count(), 0);
+      assert.equal(await got.isDisabled(), true);
+      assert.equal(await answer.textContent(), '');
+    }
+
+    async function revealAndTabToScoring() {
+      await assertFocused(reveal);
+      await reviewPage.keyboard.press('Enter');
+      await assertFocused(answer);
+      assert.equal(await scoring.isVisible(), true);
+      assert.equal(await got.isEnabled(), true);
+      assert.equal(await needs.isEnabled(), true);
+      await reviewPage.keyboard.press('Tab');
+      await assertFocused(got);
+    }
+
     const reviewViewport = reviewPage.viewportSize();
     const longPrompt = 'W'.repeat(240);
     const longAnswer = '<i>' + 'M'.repeat(233) + '</i>';
@@ -2357,11 +2379,14 @@ try {
       await input.fill(longPrompt + ' | ' + longAnswer);
       await startReview.click();
       assert.equal(await prompt.textContent(), longPrompt);
-      assert.equal(await answer.textContent(), '');
-      await reveal.click();
+      await assertScoringHidden();
+      assert.doesNotMatch(await body.innerHTML(), /MMMMM/);
+      await assertFocused(prompt);
+      await reviewPage.keyboard.press('Tab');
+      await revealAndTabToScoring();
       assert.equal(await answer.textContent(), longAnswer);
       assert.equal(await answer.locator('i').count(), 0);
-      await assertNarrowOwnerReflow(reviewPage, [reviewPage.locator('#planner'), panel, body, prompt, answer]);
+      await assertNarrowOwnerReflow(reviewPage, [reviewPage.locator('#planner'), panel, body, prompt, answer, scoring]);
       await panel.getByRole('button', { name: 'Clear review', exact: true }).click();
       assert.equal(await input.inputValue(), '');
       assert.equal(await answer.textContent(), '');
@@ -2380,17 +2405,19 @@ try {
     assert.equal(await input.inputValue(), '');
     assert.equal(await prompt.textContent(), 'Synthetic first');
     assert.equal(await status.textContent(), 'Card 1 of 2.');
-    assert.equal(await got.isDisabled(), true);
-    assert.equal(await answer.textContent(), '');
+    await assertScoringHidden();
     assert.doesNotMatch(await body.innerHTML(), /Literal first answer|Literal second answer/);
     await got.dispatchEvent('click');
     assert.equal(await status.textContent(), 'Card 1 of 2.');
-    await reveal.click();
+    await assertFocused(prompt);
+    await reviewPage.keyboard.press('Tab');
+    await revealAndTabToScoring();
     assert.equal(await answer.textContent(), '<b>Literal first answer</b>');
     assert.equal(await answer.locator('b').count(), 0);
-    await got.click();
+    await reviewPage.keyboard.press('Enter');
     assert.equal(await status.textContent(), 'Card 2 of 2.');
-    assert.equal(await answer.textContent(), '');
+    await assertFocused(prompt);
+    await assertScoringHidden();
     assert.doesNotMatch(await body.innerHTML(), /Literal first answer|Literal second answer/);
     await got.dispatchEvent('click');
     assert.equal(await status.textContent(), 'Card 2 of 2.');
@@ -2469,17 +2496,17 @@ try {
     await assertFocused(prompt);
     assert.equal(await status.textContent(), 'Card 1 of 2.');
     assert.equal(await prompt.textContent(), 'Synthetic first');
-    assert.equal(await answer.textContent(), '');
+    await assertScoringHidden();
     assert.equal(await hint.textContent(), '');
     assert.doesNotMatch(await body.innerHTML(), /Literal first answer|Literal second answer|Literal third answer|retry cue/);
     await revealHint.press('Enter');
     assert.equal(await hint.textContent(), 'Synthetic first retry cue');
-    assert.equal(await answer.textContent(), '');
+    await assertScoringHidden();
     await reveal.click();
     assert.equal(await answer.textContent(), '<b>Literal first answer</b>');
     await needs.click();
     assert.equal(await prompt.textContent(), 'Synthetic third');
-    assert.equal(await answer.textContent(), '');
+    await assertScoringHidden();
     await reveal.click();
     assert.equal(await answer.textContent(), 'Literal third answer');
     await needs.click();
