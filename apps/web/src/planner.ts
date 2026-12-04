@@ -65,6 +65,11 @@ function wireStudyHours(panel: HTMLElement, receive: (hours: StudyHours | null) 
 
   return {
     saving: () => saving,
+    restoreReady: () => db !== null && !fieldset.disabled && !saving,
+    dirty: () => start.value !== (saved?.start ?? '') || end.value !== (saved?.end ?? '') ||
+      start.validity.badInput || end.validity.badInput,
+    lockRestore(locked: boolean) { fieldset.disabled = locked || !db || saving; },
+    acceptRestore(value: StudyHours | null) { draw(value); receive(value); },
     reset() {
       session++;
       db = null;
@@ -116,6 +121,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   let busy = false;
   let session = 0;
   let initialDay = '';
+  let restoring = false;
   let editing: StudyBlock | null = null;
   const closeEdit = () => {
     editing = null;
@@ -129,7 +135,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     (match ?? title).focus();
   };
   const openEdit = (block: StudyBlock) => {
-    if (panel.hidden || busy || !db) return;
+    if (panel.hidden || busy || restoring || !db) return;
     if (editing) {
       if (editing.id !== block.id) status.textContent = 'Save or cancel the open study block edit first.';
       editTitle.focus();
@@ -194,7 +200,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   };
 
   const apply = async (change: StudyBlockChange) => {
-    if (!db || busy || panel.hidden) return;
+    if (!db || busy || restoring || panel.hidden) return;
     const attempt = session;
     busy = true;
     fieldset.disabled = true;
@@ -260,6 +266,14 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
 
   return {
     saving: () => busy,
+    restoreReady: () => db !== null && !fieldset.disabled && !busy && !restoring,
+    dirty: () => editing !== null || title.value !== '' || day.value !== initialDay || start.value !== '' ||
+      end.value !== '' || [day, start, end].some(input => input.validity.badInput),
+    lockRestore(locked: boolean) {
+      restoring = locked;
+      fieldset.disabled = locked || !db || busy;
+    },
+    acceptRestore(blocks: StudyBlock[]) { draw(blocks); receive(blocks); },
     prepare(slot: Pick<StudyBlock, 'day' | 'start' | 'end'>): 'prepared' | 'dirty' | 'unavailable' {
       if (!db || busy || panel.hidden || fieldset.disabled) return 'unavailable';
       // Preserve all manual/prepared values, including partially typed native inputs.
@@ -276,6 +290,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       session++;
       db = null;
       busy = false;
+      restoring = false;
       initialDay = '';
       fieldset.disabled = true;
       closeEdit();
@@ -498,6 +513,91 @@ function wirePlannerCopyInspection(panel: HTMLElement) {
     clear();
     status.textContent = 'File preview cleared.';
     if (restoreFocus) chooser.focus();
+  });
+  window.addEventListener('pagehide', clear);
+  return clear;
+}
+
+type ConfirmLocalRestore = (bytes: Uint8Array) => Promise<'blocked' | 'occupied' | 'restored' | 'failed' | 'stale'>;
+
+function wireManualPlannerRestore(panel: HTMLElement, restore: ConfirmLocalRestore) {
+  const chooser = panel.querySelector<HTMLInputElement>('#manual-planner-restore-file');
+  const review = panel.querySelector<HTMLElement>('#manual-planner-restore-review');
+  const cancel = panel.querySelector<HTMLButtonElement>('#manual-planner-restore-cancel');
+  const confirm = panel.querySelector<HTMLButtonElement>('#manual-planner-restore-confirm');
+  const status = panel.querySelector<HTMLElement>('#manual-planner-restore-status');
+  if (!chooser || !review || !cancel || !confirm || !status) return () => {};
+
+  let generation = 0;
+  let bytesToRestore: Uint8Array | undefined;
+  let sending = false;
+  const clear = () => {
+    generation++;
+    bytesToRestore = undefined;
+    sending = false;
+    chooser.disabled = false;
+    chooser.value = '';
+    review.hidden = true;
+    status.textContent = '';
+  };
+
+  chooser.addEventListener('change', async () => {
+    const file = chooser.files?.[0];
+    if (sending) return;
+    clear();
+    if (!file || panel.hidden) return;
+    const attempt = generation;
+    status.textContent = 'Reading the selected copy on this browser…';
+    try {
+      if (file.size > MAX_MANUAL_PLANNER_COPY_BYTES) throw new Error('Invalid restore file');
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (attempt !== generation || panel.hidden) return;
+      const copy = inspectManualPlannerCopy(bytes);
+      if (!copy.deadlineCount && !copy.blockCount && !copy.preferredStudyHours) {
+        status.textContent = 'This copy contains no saved manual planner records to restore.';
+        return;
+      }
+      bytesToRestore = bytes;
+      review.hidden = false;
+      status.textContent = `Review: ${copy.deadlineCount} deadline(s), ${copy.blockCount} study block(s), and ` +
+        (copy.preferredStudyHours ? 'saved preferred hours. ' : 'no saved preferred hours. ') +
+        'Nothing is restored unless you confirm.';
+      if (document.activeElement === chooser) cancel.focus();
+    } catch {
+      if (attempt === generation && !panel.hidden) {
+        status.textContent = 'Could not verify this copy. Choose an original, unedited export of 512 KiB or less.';
+      }
+    }
+  });
+  cancel.addEventListener('click', () => {
+    if (review.hidden || panel.hidden || sending) return;
+    const moveFocus = document.activeElement === cancel;
+    clear();
+    status.textContent = 'Restore canceled. Nothing was saved.';
+    if (moveFocus) chooser.focus();
+  });
+  confirm.addEventListener('click', async () => {
+    if (!bytesToRestore || review.hidden || panel.hidden || sending) return;
+    const reviewed = bytesToRestore;
+    const attempt = generation;
+    sending = true;
+    chooser.disabled = true;
+    review.hidden = true;
+    status.textContent = 'Checking that this browser planner is empty…';
+    const outcome = await restore(reviewed);
+    if (panel.hidden || attempt !== generation) return;
+    if (outcome === 'blocked') {
+      sending = false;
+      chooser.disabled = false;
+      review.hidden = false;
+      status.textContent = 'Finish or cancel open planner edits, or wait for pending work, then confirm again. Nothing was restored.';
+      cancel.focus();
+      return;
+    }
+    clear();
+    if (outcome === 'restored') status.textContent = 'Reviewed manual planner copy restored in this browser only.';
+    else if (outcome === 'occupied') status.textContent = 'This browser planner already has saved data. Nothing was restored.';
+    else if (outcome === 'failed') status.textContent = 'Could not finish local restore. Nothing was restored.';
   });
   window.addEventListener('pagehide', clear);
   return clear;
@@ -1007,12 +1107,46 @@ export function wirePlanner() {
     return 'prepared';
   };
 
+  const clearRestore = wireManualPlannerRestore(panel, async bytes => {
+    if (panel.hidden) return 'stale';
+    if (!store || opening || busy || !agendaTasksReady || fieldset.disabled || !studyHours?.restoreReady() ||
+      !studyBlocks?.restoreReady() || editing || snoozing !== null || cleanupReview ||
+      titleInput.value !== '' || subjectInput.value !== '' || due.value !== defaultDraftDay || due.validity.badInput ||
+      studyHours.dirty() || studyBlocks.dirty()) return 'blocked';
+    const attempt = session;
+    busy = true;
+    fieldset.disabled = true;
+    studyHours.lockRestore(true);
+    studyBlocks.lockRestore(true);
+    updateCleanupControls();
+    try {
+      const result = await store.restoreManualCopy(bytes);
+      if (attempt !== session) return 'stale';
+      if (result.kind !== 'restored') return result.kind === 'occupied' ? 'occupied' : 'failed';
+      tasks = result.copy.deadlines;
+      studyHours.acceptRestore(result.copy.preferredStudyHours);
+      studyBlocks.acceptRestore(result.copy.studyBlocks);
+      draw();
+      return 'restored';
+    } catch { return attempt === session ? 'failed' : 'stale'; }
+    finally {
+      if (attempt === session) {
+        busy = false;
+        fieldset.disabled = false;
+        studyHours.lockRestore(false);
+        studyBlocks.lockRestore(false);
+        updateCleanupControls();
+      }
+    }
+  });
+
   const show = (visible: boolean) => {
     if (visible === !panel.hidden) return;
     const attempt = ++session;
     panel.hidden = !visible;
     showManualCopy(null);
     clearCopyInspection();
+    clearRestore();
     studyHours?.reset();
     studyBlocks?.reset();
     slot?.reset(visible);

@@ -236,6 +236,19 @@
             <p id="manual-planner-inspect-more-blocks"></p>
           </div>
         </section>
+        <section id="manual-planner-restore" aria-labelledby="manual-planner-restore-heading">
+          <h3 id="manual-planner-restore-heading">Restore into a fresh browser planner</h3>
+          <p id="manual-planner-restore-help">Use an original, unedited Symind manual planner copy.
+            Restoring saves its manual deadlines, blocks and hours in this browser profile only. It will refuse if any manual planner key
+            already exists here, even an empty saved list. It never merges or overwrites data. Nothing is uploaded.</p>
+          <label for="manual-planner-restore-file">Choose a manual planner copy to restore</label>
+          <input id="manual-planner-restore-file" type="file" accept="application/json,.json" aria-describedby="manual-planner-restore-help">
+          <p id="manual-planner-restore-status" role="status"></p>
+          <div id="manual-planner-restore-review" class="draft-controls" hidden>
+            <button id="manual-planner-restore-cancel" type="button">Cancel restore</button>
+            <button id="manual-planner-restore-confirm" type="button" aria-describedby="manual-planner-restore-help">Restore reviewed copy in this browser</button>
+          </div>
+        </section>
         <form id="study-hours-form" aria-label="Preferred study hours" aria-describedby="study-hours-help">
           <fieldset disabled>
             <legend>Preferred study hours</legend>

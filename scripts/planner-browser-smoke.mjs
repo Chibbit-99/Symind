@@ -28,6 +28,7 @@ async function assertOwnerPresentationCleared(page) {
     'saved-calendar-agenda-items', 'weekly-saved-file-status', 'draft-cleanup-scope', 'draft-cleanup-items', 'manual-planner-copy-status',
     'manual-planner-inspect-status', 'manual-planner-inspect-hours', 'manual-planner-inspect-deadlines',
     'manual-planner-inspect-blocks', 'manual-planner-inspect-more-deadlines', 'manual-planner-inspect-more-blocks',
+    'manual-planner-restore-status',
     'calendar-items', 'canvas-status', 'goal-status', 'today-canvas-deadlines', 'today-canvas-freshness',
     'inbox-items', 'activity-items', 'focus-status', 'quick-review-prompt', 'quick-review-answer', 'quick-review-status']) {
     assert.equal(await page.locator('#' + item).textContent(), '', 'Owner content must be cleared: ' + item);
@@ -2095,6 +2096,141 @@ try {
     } finally {
       await inspectContext.close();
     }
+
+    const withRestoreTarget = async check => {
+      const targetContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+      try {
+        const outside = [];
+        await targetContext.route('**/*', route => {
+          const candidate = new URL(route.request().url()).origin;
+          if (candidate === origin) return route.continue();
+          outside.push(candidate);
+          return route.abort();
+        });
+        const target = await targetContext.newPage();
+        target.setDefaultTimeout(8_000);
+        await target.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
+        await target.goto(origin);
+        await target.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+        await target.getByLabel('Owner access token').fill(token);
+        const readyWorkers = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+          const response = await target.waitForResponse(candidate =>
+            candidate.url() === origin + path && candidate.request().method() === 'GET');
+          assert.equal(response.status(), 200);
+          assert.equal(await response.finished(), null);
+        });
+        await Promise.all([...readyWorkers, target.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+        await target.getByText('Manual deadlines in this browser: 0 of 200 saved, including completed and snoozed. Last loaded count.',
+          { exact: true }).waitFor();
+        await target.waitForFunction(() => document.querySelector('#study-hours-form fieldset:enabled') !== null &&
+          document.querySelector('#study-block-form fieldset:enabled') !== null);
+        const restore = target.getByRole('region', { name: 'Restore into a fresh browser planner', exact: true });
+        const chooser = restore.getByLabel('Choose a manual planner copy to restore', { exact: true });
+        const cancel = restore.getByRole('button', { name: 'Cancel restore', exact: true });
+        const confirm = restore.getByRole('button', { name: 'Restore reviewed copy in this browser', exact: true });
+        const status = restore.getByRole('status');
+        const pick = async (buffer = downloadedBytes) => {
+          await chooser.focus();
+          await chooser.setInputFiles({ name: 'synthetic-owned-manual-copy.json', mimeType: 'application/json', buffer });
+        };
+        const form = target.getByRole('form', { name: 'Add a manual deadline', exact: true });
+        await check({ targetContext, target, chooser, cancel, confirm, status, pick, form });
+        assert.deepEqual(outside, []);
+      } finally { await targetContext.close(); }
+    };
+
+    await withRestoreTarget(async ({ target, chooser, cancel, confirm, status, pick, form }) => {
+      const calls = [];
+      const observe = request => calls.push(request.method());
+      target.on('request', observe);
+      await target.evaluate(() => {
+        const native = IDBDatabase.prototype.transaction;
+        window.manualRestoreTransactions = [];
+        IDBDatabase.prototype.transaction = function (names, mode, options) {
+          const real = native.call(this, names, mode, options);
+          if (this.name === 'symind-browser-drafts') window.manualRestoreTransactions.push(real.mode);
+          return real;
+        };
+      });
+      await pick();
+      await status.getByText('Review: 1 deadline(s), 0 study block(s), and saved preferred hours. Nothing is restored unless you confirm.',
+        { exact: true }).waitFor();
+      await assertFocused(cancel);
+      assert.deepEqual(await target.evaluate(() => window.manualRestoreTransactions), []);
+      await cancel.press('Enter');
+      await status.getByText('Restore canceled. Nothing was saved.', { exact: true }).waitFor();
+      await assertFocused(chooser);
+      await pick();
+      await confirm.waitFor();
+      await pick(Buffer.from('{"kind":"not-the-reviewed-copy"}'));
+      await status.getByText('Could not verify this copy. Choose an original, unedited export of 512 KiB or less.',
+        { exact: true }).waitFor();
+      assert.equal(await confirm.isVisible(), false);
+      assert.deepEqual(await target.evaluate(() => window.manualRestoreTransactions), []);
+      const titleInput = form.getByLabel('Title', { exact: true });
+      await titleInput.fill('Synthetic unfinished draft');
+      await pick();
+      await confirm.press('Enter');
+      await status.getByText('Finish or cancel open planner edits, or wait for pending work, then confirm again. Nothing was restored.',
+        { exact: true }).waitFor();
+      assert.deepEqual(await target.evaluate(() => window.manualRestoreTransactions), []);
+      assert.equal(await titleInput.inputValue(), 'Synthetic unfinished draft');
+      await titleInput.fill('');
+      await confirm.press('Enter');
+      await status.getByText('Reviewed manual planner copy restored in this browser only.', { exact: true }).waitFor();
+      await target.getByRole('button', { name: 'Reopen: ' + label, exact: true }).waitFor();
+      const hours = target.getByRole('form', { name: 'Preferred study hours', exact: true });
+      assert.equal(await hours.getByLabel('Start time', { exact: true }).inputValue(), '14:00');
+      assert.equal(await hours.getByLabel('End time', { exact: true }).inputValue(), '16:00');
+      assert.deepEqual(await target.evaluate(() => window.manualRestoreTransactions), ['readwrite']);
+      assert.deepEqual(calls, [], 'Selecting, canceling, blocking and confirming a restore stay local.');
+      target.off('request', observe);
+      await target.reload();
+      await target.getByRole('button', { name: 'Reopen: ' + label, exact: true }).waitFor();
+      await target.waitForFunction(() => document.querySelector('#study-hours-form fieldset:enabled') !== null);
+      assert.equal(await hours.getByLabel('Start time', { exact: true }).inputValue(), '14:00');
+    });
+
+    await withRestoreTarget(async ({ targetContext, target, confirm, status, pick, form }) => {
+      await pick();
+      await target.getByRole('button', { name: 'Cancel restore', exact: true }).waitFor();
+      const other = await targetContext.newPage();
+      try {
+        await other.goto(origin);
+        const add = other.getByRole('form', { name: 'Add a manual deadline', exact: true });
+        await add.getByLabel('Title', { exact: true }).fill('Synthetic cross-tab occupant');
+        await add.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
+        await other.getByRole('button', { name: 'Mark done: Synthetic cross-tab occupant', exact: true }).waitFor();
+        await confirm.press('Enter');
+        await status.getByText('This browser planner already has saved data. Nothing was restored.', { exact: true }).waitFor();
+        await other.reload();
+        await other.getByRole('button', { name: 'Mark done: Synthetic cross-tab occupant', exact: true }).waitFor();
+        assert.equal(await other.getByRole('button', { name: 'Reopen: ' + label, exact: true }).count(), 0);
+      } finally { await other.close(); }
+
+      await pick();
+      await confirm.waitFor();
+      await target.evaluate(() => {
+        const native = IDBDatabase.prototype.transaction;
+        IDBDatabase.prototype.transaction = function (names, mode, options) {
+          const real = native.call(this, names, mode, options);
+          if (this.name !== 'symind-browser-drafts' || mode !== 'readwrite') return real;
+          IDBDatabase.prototype.transaction = native;
+          const held = { objectStore: real.objectStore.bind(real), abort: real.abort.bind(real) };
+          real.oncomplete = () => { window.releaseManualRestoreResult = () => held.oncomplete?.(); };
+          real.onabort = () => held.onabort?.();
+          return held;
+        };
+      });
+      await confirm.press('Enter');
+      await target.waitForFunction(() => typeof window.releaseManualRestoreResult === 'function');
+      assert.equal(await form.getByRole('button', { name: 'Add draft', exact: true }).isDisabled(), true);
+      await target.getByRole('button', { name: 'Sign out', exact: true }).click();
+      await target.getByText('Signed out.', { exact: true }).waitFor();
+      await target.evaluate(() => { window.releaseManualRestoreResult(); });
+      await assertOwnerPresentationCleared(target);
+    });
+    console.log('Browser fresh planner restore: actual reviewed download, atomic empty-only write, cross-tab refusal, no HTTP and stale result lock passed.');
   } finally {
     await copyContext.close();
   }
