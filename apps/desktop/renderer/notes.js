@@ -11,6 +11,12 @@
   const detailTitle = document.querySelector('#note-detail-title');
   const detailBody = document.querySelector('#note-detail-body');
   const edit = document.querySelector('#note-edit');
+  const remove = document.querySelector('#note-remove');
+  const removeReview = document.querySelector('#note-remove-review');
+  const removeTitle = document.querySelector('#note-remove-title');
+  const removeCancel = document.querySelector('#note-remove-cancel');
+  const removeConfirm = document.querySelector('#note-remove-confirm');
+  const recent = document.querySelector('#note-list');
   const editForm = document.querySelector('#note-edit-form');
   const editTitle = document.querySelector('#note-edit-title');
   const editBody = document.querySelector('#note-edit-body');
@@ -24,6 +30,7 @@
   let revision;
   let reviewed;
   let lastFilter;
+  let removal;
 
   const editing = () => !editForm.hidden;
   const clearConflict = () => {
@@ -32,10 +39,27 @@
     editSave.disabled = false;
     reviewed = undefined;
   };
+  function clearRemoval() {
+    removal = undefined;
+    removeTitle.textContent = '';
+    removeReview.hidden = true;
+  }
+  function clearRemovedDetail() {
+    selected = undefined;
+    revision = undefined;
+    clearConflict();
+    detailTitle.textContent = '';
+    detailBody.textContent = '';
+    document.querySelector('#note-latest-title').textContent = '';
+    document.querySelector('#note-latest-body').textContent = '';
+    detail.hidden = true;
+    results.replaceChildren();
+  }
   function finishEditing() {
     editForm.reset();
     editForm.hidden = true;
     edit.hidden = false;
+    remove.hidden = false;
     clearConflict();
   }
 
@@ -55,6 +79,7 @@
   }
 
   function showNote(note, focus) {
+    clearRemoval();
     selected = note;
     detailTitle.textContent = note.title;
     detailBody.textContent = note.body;
@@ -114,13 +139,59 @@
   });
 
   edit.addEventListener('click', () => {
-    if (pending || !selected) return;
+    if (pending || !selected || detail.hidden) return;
+    clearRemoval();
     revision = selected.revision;
     editTitle.value = selected.title;
     editBody.value = selected.body;
     edit.hidden = true;
+    remove.hidden = true;
     editForm.hidden = false;
     editTitle.focus();
+  });
+
+  remove.addEventListener('click', () => {
+    if (pending || !selected || detail.hidden || editing()) return;
+    removal = { id: selected.id, revision: selected.revision };
+    removeTitle.textContent = selected.title;
+    removeReview.hidden = false;
+    status.textContent = 'Review the saved trial note before removing it.';
+    removeCancel.focus();
+  });
+
+  removeCancel.addEventListener('click', () => {
+    if (pending || !removal || removeReview.hidden) return;
+    clearRemoval();
+    status.textContent = 'Removal canceled. No note was removed.';
+    remove.focus();
+  });
+
+  removeConfirm.addEventListener('click', () => {
+    if (pending || editing() || !selected || detail.hidden || !removal || removeReview.hidden ||
+        selected.id !== removal.id || selected.revision !== removal.revision) return;
+    const expected = removal;
+    clearRemoval();
+    recent.focus();
+    void act('Removing the reviewed trial note…', async () => {
+      const result = await bridge.run({ operation: 'remove', id: expected.id, revision: expected.revision });
+      if (result?.status === 'conflict') {
+        clearRemovedDetail();
+        status.textContent = 'The trial note changed or is no longer available. Nothing was removed. Open it before reviewing removal again.';
+        return;
+      }
+      if (result?.status !== 'complete') {
+        status.textContent = 'The preview did not confirm removal. Reopen the trial note to check.';
+        return;
+      }
+      clearRemovedDetail();
+      if (lastFilter) {
+        try {
+          const listing = await bridge.run(lastFilter);
+          if (listing?.status === 'complete') showResults(listing.notes, lastFilter.operation === 'search');
+        } catch { /* Removal is complete even when refresh fails. */ }
+      }
+      status.textContent = 'Reviewed trial note removed.';
+    });
   });
 
   document.querySelector('#note-edit-cancel').addEventListener('click', () => {
@@ -191,6 +262,7 @@
     void act('Loading notes…', async () => {
       const result = await request(input);
       if (!result) return;
+      clearRemoval();
       if (!editing()) detail.hidden = true;
       lastFilter = input;
       showResults(result.notes, input.operation === 'search');
@@ -200,6 +272,6 @@
     event.preventDefault();
     load({ operation: 'search', query: query.value });
   });
-  document.querySelector('#note-list').addEventListener('click', () => load({ operation: 'list' }));
+  recent.addEventListener('click', () => load({ operation: 'list' }));
   panel.hidden = false;
 })();

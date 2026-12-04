@@ -22,7 +22,16 @@ test('notes requests allow only bounded, operation-specific fields', () => {
     { operation: 'update', id: 'invalid', title: 'A', body: '', revision: 1 },
     { operation: 'update', id: '00000000-0000-0000-0000-000000000000', title: 'A', body: '', revision: 1, path: '/a' },
     { operation: 'create', title: 'A', body: '\0bytes' }, { operation: 'create', title: 'A', body: '', noteId: 'injected' },
+    ...[0, -1, 1.1, '1', Number.MAX_SAFE_INTEGER + 1, undefined].map(revision => ({
+      operation: 'remove', id: '00000000-0000-0000-0000-000000000000', revision,
+    })),
+    { operation: 'remove', id: 'invalid', revision: 1 },
+    { operation: 'remove', id: '00000000-0000-0000-0000-000000000000', revision: 1, path: '/not/allowed' },
+    { operation: 'remove', id: '00000000-0000-0000-0000-000000000000', revision: 1, body: '' },
   ]) assert.equal(parseNotesRequest(input), null);
+  assert.deepEqual(parseNotesRequest({ operation: 'remove', id: '00000000-0000-0000-0000-000000000000', revision: 1 }), {
+    operation: 'remove', id: '00000000-0000-0000-0000-000000000000', revision: 1,
+  });
   assert.deepEqual(parseNotesRequest({ operation: 'create', title: '  Notes  ', body: '留めて\n📘' }), {
     operation: 'create', title: 'Notes', body: '留めて\n📘',
   });
@@ -78,6 +87,10 @@ test('trusted host blocks foreign, disabled and revoked notes access before retu
   const disabled = createArchiveHost(config);
   const host = createArchiveHost({ ...config, notesEnabled: true });
   assert.deepEqual(await disabled.dispatchNotes(trusted, { operation: 'list' }), { status: 'denied' });
+  const removal = { operation: 'remove', id: '00000000-0000-0000-0000-000000000000', revision: 1 };
+  assert.deepEqual(await disabled.dispatchNotes(trusted, removal), { status: 'denied' });
+  assert.deepEqual(await host.dispatchNotes({ ...trusted, isMainFrame: false }, removal), { status: 'denied' });
+  assert.deepEqual(await host.dispatchNotes({ ...trusted, windowToken: {} }, removal), { status: 'denied' });
   assert.deepEqual(await host.dispatchNotes({ ...trusted, isMainFrame: false }, { operation: 'list' }), { status: 'denied' });
   assert.deepEqual(await host.dispatchNotes({ ...trusted, windowToken: {} }, { operation: 'list' }), { status: 'denied' });
   assert.deepEqual(await host.dispatchNotes(trusted, { operation: 'list', path: '/secret' }), { status: 'invalid' });
@@ -88,6 +101,7 @@ test('trusted host blocks foreign, disabled and revoked notes access before retu
   live = { ...trusted, documentToken: {} };
   waiting.resolve({ status: 'complete', notes: [{ title: 'Never reaches revoked sender' }] });
   assert.deepEqual(await first, { status: 'denied' });
+  assert.deepEqual(await host.dispatchNotes(trusted, removal), { status: 'denied' });
   assert.equal(dispatched, 1);
   live = trusted;
   host.dispose();
@@ -125,4 +139,36 @@ test('revision-checked trial note editing preserves newer content and reindexes 
     operation: 'update', id: '00000000-0000-0000-0000-000000000000', revision: 1, title: 'Not found', body: '',
   });
   assert.deepEqual(conflict, { status: 'conflict' });
+});
+
+test('only an exact reviewed revision can remove a trial note and its local search entries', async t => {
+  const fixture = await mkdtemp(join(tmpdir(), 'symind-trial-removal-'));
+  t.after(() => rm(fixture, { recursive: true, force: true }));
+  const path = join(fixture, 'synthetic.sqlite');
+  const seed = openStudyStore(path);
+  let original, bystander;
+  try {
+    original = seed.create({ title: 'Synthetic thermodynamics', body: 'Synthetic archive query: 藻類生態。' });
+    bystander = seed.create({ title: 'Unrelated local note', body: 'A second record survives.' });
+  } finally { seed.close(); }
+  const reopened = await runNotesInWorker(path, { operation: 'read', id: original.id });
+  assert.equal(reopened.note.revision, 1);
+  const newer = await runNotesInWorker(path, {
+    operation: 'update', id: original.id, revision: 1, title: original.title, body: original.body + ' Updated.',
+  });
+  assert.equal(newer.status, 'complete');
+  assert.deepEqual(await runNotesInWorker(path, { operation: 'remove', id: original.id, revision: 1 }), { status: 'conflict' });
+  assert.deepEqual((await runNotesInWorker(path, { operation: 'read', id: original.id })).note, newer.note);
+  assert.deepEqual(await runNotesInWorker(path, { operation: 'remove', id: original.id, revision: 2 }), { status: 'complete' });
+  assert.deepEqual(await runNotesInWorker(path, { operation: 'remove', id: original.id, revision: 2 }), { status: 'conflict' });
+  assert.deepEqual(await runNotesInWorker(path, { operation: 'read', id: original.id }), { status: 'not_found' });
+  for (const query of ['thermodynamics', '藻類']) {
+    assert.deepEqual(await runNotesInWorker(path, { operation: 'search', query }), { status: 'complete', notes: [] });
+  }
+  const final = openStudyStore(path, { readOnly: true });
+  try {
+    assert.equal(final.read(original.id), null);
+    assert.deepEqual(final.read(bystander.id), bystander);
+    assert.equal(final.list().length, 1);
+  } finally { final.close(); }
 });

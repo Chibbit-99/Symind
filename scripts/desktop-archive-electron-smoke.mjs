@@ -74,6 +74,9 @@ async function runSmoke() {
     await foreign.loadURL(ARCHIVE_PANEL_URL);
     assert.deepEqual(await foreign.webContents.executeJavaScript("window.symindArchive.run('backup')"), { status: 'denied' });
     assert.deepEqual(await foreign.webContents.executeJavaScript("window.symindNotesPreview.run({operation:'list'})"), { status: 'denied' });
+    assert.deepEqual(await foreign.webContents.executeJavaScript(
+      `window.symindNotesPreview.run(${JSON.stringify({ operation: 'remove', id: note.id, revision: note.revision })})`,
+    ), { status: 'denied' });
     assert.equal(dialogs, 0);
 
     progress('saving and finding plain-text notes in the native preview');
@@ -176,10 +179,78 @@ async function runSmoke() {
     }
     finally { copy.close(); }
 
+    progress('reviewing trial note removal with drafts and a newer revision');
+    const unsavedCreate = 'Synthetic unsaved new title';
+    const unsavedEdit = 'Synthetic unsaved current edit';
+    assert.deepEqual(await contents.executeJavaScript(`
+      document.querySelector('#note-title').value = ${JSON.stringify(unsavedCreate)};
+      document.querySelector('#note-edit').click();
+      document.querySelector('#note-edit-body').value = ${JSON.stringify(unsavedEdit)};
+      document.querySelector('#note-remove').click();
+      [
+        document.querySelector('#note-remove-review').hidden,
+        document.querySelector('#note-edit-body').value,
+      ]
+    `), [true, unsavedEdit]);
+    await contents.executeJavaScript("document.querySelector('#note-edit-cancel').click()");
+    await expectNotesStatus('Draft discarded.');
+    await contents.executeJavaScript("document.querySelector('#note-remove').click()");
+    await expectNotesStatus('Review the saved trial note before removing it.');
+    assert.deepEqual(await contents.executeJavaScript(`[
+      document.activeElement.id,
+      document.querySelector('#note-remove-title').textContent,
+      document.querySelector('#note-title').value,
+    ]`), ['note-remove-cancel', title, unsavedCreate]);
+    await contents.executeJavaScript("document.querySelector('#note-remove-cancel').click()");
+    await expectNotesStatus('Removal canceled. No note was removed.');
+    assert.equal(await contents.executeJavaScript("document.activeElement.id"), 'note-remove');
+
+    await contents.executeJavaScript("document.querySelector('#note-remove').click()");
+    await expectNotesStatus('Review the saved trial note before removing it.');
+    const newerBody = 'Momentum in collisions. A concurrent saved trial note.';
+    const updater = openStudyStore(archivePath);
+    try {
+      const current = updater.read(createdId);
+      assert.equal(current.revision, 3);
+      assert(updater.update(createdId, current.revision, { title, body: newerBody }));
+    } finally { updater.close(); }
+    await contents.executeJavaScript("document.querySelector('#note-remove-confirm').click()");
+    await expectNotesStatus('The trial note changed or is no longer available. Nothing was removed. Open it before reviewing removal again.');
+    const checkNewer = openStudyStore(archivePath, { readOnly: true });
+    try { assert.equal(checkNewer.read(createdId).body, newerBody); }
+    finally { checkNewer.close(); }
+    await contents.executeJavaScript("document.querySelector('#note-search button[type=submit]').click()");
+    await expectNotesStatus('Showing 1 note.');
+    await contents.executeJavaScript("document.querySelector('#notes-results button').click()");
+    await expectNotesStatus('Note opened.');
+    await contents.executeJavaScript("document.querySelector('#note-remove').click()");
+    await expectNotesStatus('Review the saved trial note before removing it.');
+    await contents.executeJavaScript("document.querySelector('#note-remove-confirm').click()");
+    await expectNotesStatus('Reviewed trial note removed.');
+    assert.deepEqual(await contents.executeJavaScript(`[
+      document.activeElement.id,
+      document.querySelector('#note-detail').hidden,
+      document.querySelector('#note-detail-body').textContent,
+      document.querySelector('#note-title').value,
+      document.querySelectorAll('#notes-results button').length,
+    ]`), ['note-list', true, '', unsavedCreate, 0]);
+    const afterRemoval = openStudyStore(archivePath, { readOnly: true });
+    try {
+      assert.equal(afterRemoval.read(createdId), null);
+      assert.deepEqual(afterRemoval.search('momentum'), []);
+      assert.deepEqual(afterRemoval.read(note.id), note);
+    } finally { afterRemoval.close(); }
+    const earlierBackup = openStudyStore(join(folder, copyName, 'symind-study.sqlite'), { readOnly: true });
+    try { assert.equal(earlierBackup.read(createdId).revision, 3); }
+    finally { earlierBackup.close(); }
+
     progress('checking document revocation');
     await contents.executeJavaScript("location.hash = '#changed'; undefined");
     assert.deepEqual(await contents.executeJavaScript("window.symindArchive.run('backup')"), { status: 'denied' });
     assert.deepEqual(await contents.executeJavaScript("window.symindNotesPreview.run({operation:'list'})"), { status: 'denied' });
+    assert.deepEqual(await contents.executeJavaScript(
+      `window.symindNotesPreview.run(${JSON.stringify({ operation: 'remove', id: note.id, revision: note.revision })})`,
+    ), { status: 'denied' });
     assert.equal(dialogs, 1);
     console.log('Electron development archive smoke: native window, local notes and SQLite backup, no external navigation, and rejected foreign/stale IPC.');
   } catch (error) {

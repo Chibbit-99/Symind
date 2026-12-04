@@ -42,6 +42,16 @@
       <p id="note-detail-body"></p>
       <div class="actions">
         <button type="button" id="note-edit">Edit trial note</button>
+        <button type="button" id="note-remove">Review trial note removal</button>
+      </div>
+      <div id="note-remove-review" hidden>
+        <p id="note-remove-help">Remove this saved trial note from the temporary archive? This cannot be undone here.
+          Existing backups and exports are not removed.</p>
+        <p id="note-remove-title"></p>
+        <div class="actions">
+          <button type="button" id="note-remove-cancel">Cancel removal</button>
+          <button type="button" id="note-remove-confirm" aria-describedby="note-remove-help note-remove-title">Remove reviewed trial note</button>
+        </div>
       </div>
       <form id="note-edit-form" class="note-form" hidden>
         <label for="note-edit-title">Updated title</label>
