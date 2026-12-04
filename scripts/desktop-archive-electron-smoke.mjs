@@ -5,7 +5,7 @@ import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, ipcMain } from 'electron';
 import { archivePreload, openArchiveWindow } from '../apps/desktop/dev/archive-window.mjs';
 import { ARCHIVE_PANEL_URL } from '../apps/desktop/src/archive-host.mjs';
 import { openStudyStore } from '../apps/desktop/src/study-store.mjs';
@@ -45,28 +45,38 @@ async function runSmoke() {
     const portableJson = join(folder, 'disposable-export.json');
     const portableOutput = join(folder, 'disposable-recovered.sqlite');
     const invalidJson = join(folder, 'not-a-notes-export.json');
-    preview = await openArchiveWindow({
-      archivePath, progress,
-      dialogs: {
-        async selectFolder() { dialogs++; return folder; },
-        async openFile({ extensions }) {
-          assert.deepEqual(extensions, ['json']);
-          portableSourceDialogs++;
-          return portableMode === 'invalid' ? invalidJson : portableJson;
+    let bridgeInvocations = 0;
+    const registerHandler = ipcMain.handle;
+    ipcMain.handle = function (channel, listener) {
+      return registerHandler.call(this, channel, (event, ...args) => {
+        bridgeInvocations++;
+        return listener(event, ...args);
+      });
+    };
+    try {
+      preview = await openArchiveWindow({
+        archivePath, progress,
+        dialogs: {
+          async selectFolder() { dialogs++; return folder; },
+          async openFile({ extensions }) {
+            assert.deepEqual(extensions, ['json']);
+            portableSourceDialogs++;
+            return portableMode === 'invalid' ? invalidJson : portableJson;
+          },
+          async saveFile({ suggestedName }) {
+            portableDestinationDialogs++;
+            if (suggestedName === 'symind-notes.json') return portableJson;
+            assert.equal(suggestedName, 'symind-recovered.sqlite');
+            if (portableMode === 'cancel') return null;
+            if (portableMode === 'changed') {
+              // Same JSON meaning, different bytes while the destination dialog is open.
+              await writeFile(portableJson, (await readFile(portableJson, 'utf8')) + '\n');
+            }
+            return portableOutput;
+          },
         },
-        async saveFile({ suggestedName }) {
-          portableDestinationDialogs++;
-          if (suggestedName === 'symind-notes.json') return portableJson;
-          assert.equal(suggestedName, 'symind-recovered.sqlite');
-          if (portableMode === 'cancel') return null;
-          if (portableMode === 'changed') {
-            // Same JSON meaning, different bytes while the destination dialog is open.
-            await writeFile(portableJson, (await readFile(portableJson, 'utf8')) + '\n');
-          }
-          return portableOutput;
-        },
-      },
-    });
+      });
+    } finally { ipcMain.handle = registerHandler; }
     const { window } = preview;
     const contents = window.webContents;
     progress('checking preload isolation and command shape');
@@ -379,8 +389,8 @@ async function runSmoke() {
       assert.deepEqual(after.events.slice(2).map(([name]) => name),
         ['compositionupdate', 'compositionend']);
     }
-    async function pressEnter() {
-      const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
+    async function pressEnter(modifiers = 0) {
+      const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers };
       await debuggerClient.sendCommand('Input.dispatchKeyEvent', {
         ...key, type: 'keyDown', text: '\r', unmodifiedText: '\r',
       });
@@ -542,6 +552,100 @@ async function runSmoke() {
       assert.deepEqual(await visibleTitles(), [updatedTitle]);
       assert.deepEqual(await readFile(archivePath), archiveBefore);
       console.log('Desktop trial notes by date: real keyboard/SQLite, date boundaries, guarded paging, drafts, existing search and unchanged archive bytes.');
+
+      progress('finding text only in the explicitly opened trial note');
+      const focusedTitle = 'Synthetic exact-match locator';
+      const literal = '[α+?] ✨';
+      const folded = '[Α+?] ✨';
+      const bodyToFind = `Intro <svg> literal. ${literal}\n${'Private fixture line. '.repeat(520)}\n${literal}\n${'🎯 '.repeat(257)}`;
+      const findSeed = openStudyStore(archivePath);
+      try { findSeed.create({ title: focusedTitle, body: bodyToFind }); }
+      finally { findSeed.close(); }
+      const beforeFindBytes = await readFile(archivePath);
+      await inNotes(`document.querySelector('#note-query').value = ${JSON.stringify(focusedTitle)}; undefined;`);
+      await enterOn('#note-query');
+      await expectNotesStatus('Showing 1 note.');
+      await enterOn('#notes-results li:first-child button');
+      await expectNotesStatus('Note opened.');
+      assert.equal(await inNotes("document.querySelector('#note-detail-body').textContent"), bodyToFind);
+
+      await inNotes(`
+        document.querySelector('#note-edit').click();
+        document.querySelector('#note-edit-body').value = ${JSON.stringify(unsavedEdit)};
+      `);
+      assert(bridgeInvocations > 0, 'The IPC probe must observe genuine preview calls before measuring Find.');
+      const beforeFindCalls = bridgeInvocations;
+      const findState = () => inNotes(`[
+        document.querySelector('#note-find-status').textContent,
+        document.querySelector('#note-detail-body mark')?.textContent ?? null,
+        document.querySelector('#note-detail-body mark')?.previousSibling.textContent.length ?? null,
+        document.querySelector('#note-detail-body').textContent,
+      ]`);
+      const findText = async value => inNotes(`(() => {
+        const input = document.querySelector('#note-find-input');
+        input.value = ${JSON.stringify(value)};
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.focus();
+      })()`);
+      await enterOn('#note-find-open');
+      assert.equal(await inNotes("document.activeElement.id"), 'note-find-input');
+      await findText(literal);
+      assert.deepEqual(await findState(), ['Match 1 of 2.', literal, bodyToFind.indexOf(literal), bodyToFind]);
+      await pressEnter();
+      assert.deepEqual(await findState(), ['Match 2 of 2.', literal, bodyToFind.lastIndexOf(literal), bodyToFind]);
+      await pressEnter(8); // Chromium's Shift modifier.
+      assert.deepEqual(await findState(), ['Match 1 of 2.', literal, bodyToFind.indexOf(literal), bodyToFind]);
+      await enterOn('#note-find-next');
+      assert.equal((await findState())[0], 'Match 2 of 2.');
+      await enterOn('#note-find-previous');
+      assert.equal((await findState())[0], 'Match 1 of 2.');
+      assert.equal(await inNotes("document.querySelector('#note-detail-body svg') === null"), true);
+
+      await findText(folded);
+      assert.deepEqual(await findState(), ['No exact matches.', null, null, bodyToFind]);
+      await findText('x'.repeat(161));
+      assert.deepEqual(await findState(), ['Use up to 160 characters.', null, null, bodyToFind]);
+      await findText('🎯');
+      assert.equal((await findState())[0], 'Match 1 of the first 256 listed matches (more exist).');
+      await enterOn('#note-find-previous');
+      assert.equal((await findState())[0], 'Match 256 of the first 256 listed matches (more exist).');
+
+      await findText(literal);
+      const escapeKey = { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 };
+      await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...escapeKey, type: 'keyDown' });
+      await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...escapeKey, type: 'keyUp' });
+      assert.equal(await inNotes("document.activeElement.id"), 'note-find-open');
+      assert.deepEqual(await findState(), ['', null, null, bodyToFind]);
+      await enterOn('#note-find-open');
+      await findText(literal);
+      await inNotes("window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })); undefined");
+      assert.deepEqual(await findState(), ['', null, null, bodyToFind]);
+      assert.deepEqual(await inNotes(`[
+        document.querySelector('#note-find-form').hidden,
+        document.querySelector('#note-find-input').value,
+        document.querySelector('#note-edit-form').hidden,
+        document.querySelector('#note-edit-body').value,
+        document.querySelector('#note-title').value,
+      ]`), [true, '', false, unsavedEdit, unsavedCreate]);
+      assert.equal(bridgeInvocations, beforeFindCalls, 'Find never calls the notes or archive bridge.');
+
+      await inNotes("document.querySelector('#note-edit-cancel').click()");
+      await expectNotesStatus('Draft discarded.');
+      await enterOn('#note-find-open');
+      await findText(literal);
+      await inNotes(`document.querySelector('#note-query').value = ${JSON.stringify(updatedTitle)}; undefined;`);
+      await enterOn('#note-query');
+      await expectNotesStatus('Showing 1 note.');
+      assert.deepEqual(await inNotes(`[
+        document.querySelector('#note-find-form').hidden,
+        document.querySelector('#note-find-input').value,
+        document.querySelector('#note-detail-body').textContent,
+      ]`), [true, '', '']);
+      await enterOn('#notes-results li:first-child button');
+      await expectNotesStatus('Note opened.');
+      assert.deepEqual(await findState(), ['', null, null, savedImeNote.body]);
+      assert.deepEqual(await readFile(archivePath), beforeFindBytes);
+      console.log('Find in open trial note: literal Unicode, real forward/backward keyboard, capped results, privacy and zero bridge calls.');
     } finally {
       try {
         await inNotes('window.notesCompositionProbe?.controller.abort(); delete window.notesCompositionProbe;');
