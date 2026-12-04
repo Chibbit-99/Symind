@@ -78,6 +78,20 @@ export function parseStructuredQuickReview(rows: readonly StructuredRow[]): Stru
   return { ok: true, cards };
 }
 
+// Keep the literal text of imported cards, including spaces, tabs and pipes.
+export function validateEditedQuickReview(rows: readonly StructuredRow[]): StructuredReview {
+  if (!rows.length || rows.length > MAX_CARDS) return { ok: false, code: 'wrong-count' };
+  const cards: Card[] = [];
+  for (const [index, { prompt, answer, hint }] of rows.entries()) {
+    const row = index + 1;
+    if (!prompt.trim() || !validReviewField(prompt, true)) return { ok: false, code: 'bad-field', row, field: 'prompt' };
+    if (!answer.trim() || !validReviewField(answer, true)) return { ok: false, code: 'bad-field', row, field: 'answer' };
+    if (hint && (!hint.trim() || !validReviewField(hint, true))) return { ok: false, code: 'bad-field', row, field: 'hint' };
+    cards.push(hint ? { prompt, answer, hint } : { prompt, answer });
+  }
+  return { ok: true, cards };
+}
+
 export function parseQuickReview(text: string): ParseResult {
   if (text.length > MAX_TEXT) return { ok: false, code: 'too-long' };
   const cards: Card[] = [];
@@ -223,11 +237,18 @@ export function wireQuickReview() {
   const startFile = files?.querySelector<HTMLButtonElement>('#quick-review-file-start');
   const cancelFile = files?.querySelector<HTMLButtonElement>('#quick-review-file-cancel');
   const fileStatus = files?.querySelector<HTMLElement>('#quick-review-file-status');
+  const editFile = files?.querySelector<HTMLButtonElement>('#quick-review-file-edit');
+  const copyEditor = files?.querySelector<HTMLElement>('#quick-review-copy-editor');
+  const copyFields = copyEditor?.querySelector<HTMLElement>('#quick-review-copy-fields');
+  const prepareCopy = copyEditor?.querySelector<HTMLButtonElement>('#quick-review-copy-prepare');
+  const discardCopy = copyEditor?.querySelector<HTMLButtonElement>('#quick-review-copy-discard');
+  const copyDownload = copyEditor?.querySelector<HTMLAnchorElement>('#quick-review-copy-download');
   if (!panel || !form || !input || !hints || !modeButton || !pastedEditor || !structuredEditor ||
       structuredInputs.length !== 3 || !keepMissed || !recallFirst || !status || !card || !prompt ||
       !recallNext || !feedback || !hint || !revealHint || !answer || !reveal || !scoring || !got ||
       !needsPractice || !clear || !retry || !files || !prepareFile || !download || !fileInput || !startFile ||
-      !cancelFile || !fileStatus) return (_visible: boolean) => {};
+      !cancelFile || !fileStatus || !editFile || !copyEditor || !copyFields || !prepareCopy || !discardCopy ||
+      !copyDownload) return (_visible: boolean) => {};
 
   let review: Review | null = null;
   let useFields = false;
@@ -236,26 +257,36 @@ export function wireQuickReview() {
   let imported: readonly Card[] | null = null;
   let downloadUrl: string | null = null;
   let preparedJson: string | null = null;
+  const copyInputs: Array<Record<keyof StructuredRow, HTMLTextAreaElement>> = [];
+  const editingCopy = () => copyInputs.length > 0;
   const editorClean = () => !input.value && !hints.value &&
     structuredInputs.every(row => !row.prompt.value && !row.answer.value && !row.hint.value);
   const fileToolsAvailable = () => !panel.hidden && files.open && !files.hidden && review === null &&
     document.visibilityState === 'visible';
   const drawFiles = () => {
     const active = review !== null;
+    const editing = editingCopy();
+    form.hidden = active || editing;
     files.hidden = active;
-    fileInput.disabled = active || !editorClean();
-    prepareFile.disabled = active || loading || imported !== null;
-    startFile.hidden = imported === null;
-    startFile.disabled = imported === null || active;
-    cancelFile.hidden = !loading && imported === null;
-    download.hidden = downloadUrl === null || active;
+    fileInput.disabled = active || editing || !editorClean();
+    prepareFile.disabled = active || editing || loading || imported !== null;
+    startFile.hidden = imported === null || editing;
+    startFile.disabled = startFile.hidden || active;
+    editFile.hidden = startFile.hidden;
+    editFile.disabled = startFile.disabled;
+    cancelFile.hidden = editing || (!loading && imported === null);
+    copyEditor.hidden = !editing || active;
+    download.hidden = downloadUrl === null || active || editing;
+    copyDownload.hidden = downloadUrl === null || active || !editing;
   };
   const clearDownload = () => {
     if (downloadUrl) URL.revokeObjectURL(downloadUrl);
     downloadUrl = null;
     preparedJson = null;
-    download.removeAttribute('href');
-    download.hidden = true;
+    for (const link of [download, copyDownload]) {
+      link.removeAttribute('href');
+      link.hidden = true;
+    }
   };
   const clearImported = () => {
     fileEpoch++;
@@ -266,6 +297,13 @@ export function wireQuickReview() {
   };
   const clearFiles = () => {
     clearDownload();
+    for (const { prompt, answer, hint } of copyInputs) {
+      prompt.value = '';
+      answer.value = '';
+      hint.value = '';
+    }
+    copyInputs.length = 0;
+    copyFields.replaceChildren();
     clearImported();
     fileStatus.textContent = '';
   };
@@ -292,7 +330,6 @@ export function wireQuickReview() {
   };
   const draw = () => {
     const view = quickReviewView(review);
-    form.hidden = view !== null;
     card.hidden = view?.kind !== 'card' && view?.kind !== 'recall';
     recallNext.hidden = view?.kind !== 'recall';
     recallNext.disabled = recallNext.hidden;
@@ -333,7 +370,7 @@ export function wireQuickReview() {
     draw();
   };
   modeButton.addEventListener('click', () => {
-    if (panel.hidden || review !== null) return;
+    if (panel.hidden || review !== null || editingCopy()) return;
     clearEditor();
     clearFiles();
     setEditor(!useFields);
@@ -389,19 +426,22 @@ export function wireQuickReview() {
 
   form.addEventListener('submit', event => {
     event.preventDefault();
-    if (panel.hidden || review !== null) return;
+    if (panel.hidden || review !== null || editingCopy()) return;
     const cards = readAuthoredCards(true);
     if (cards) start(cards);
   });
 
-  prepareFile.addEventListener('click', () => {
-    if (!fileToolsAvailable() || loading || imported !== null) return;
-    clearDownload();
-    const cards = readAuthoredCards(true);
-    if (!cards) {
-      fileStatus.textContent = 'Enter valid review cards before preparing a file.';
-      return;
+  const readCopy = (report: boolean) => {
+    const result = validateEditedQuickReview(copyInputs.map(({ prompt, answer, hint }) =>
+      ({ prompt: prompt.value, answer: answer.value, hint: hint.value })));
+    if (result.ok) return result.cards;
+    if (report && result.code === 'bad-field') {
+      fileStatus.textContent = `Check the ${result.field} for card ${result.row}: prompts and answers are required; use one line of up to 240 characters per field.`;
+      copyInputs[result.row - 1]?.[result.field].focus();
     }
+    return null;
+  };
+  const prepareCards = (cards: readonly Card[], link: HTMLAnchorElement) => {
     preparedJson = encodeQuickReviewFile(cards);
     try {
       const blob = new Blob([preparedJson], { type: 'application/json' });
@@ -411,24 +451,49 @@ export function wireQuickReview() {
         return;
       }
       downloadUrl = URL.createObjectURL(blob);
-      download.href = downloadUrl;
+      link.href = downloadUrl;
       drawFiles();
       fileStatus.textContent = `${cards.length} card(s) ready to download. The JSON file is plaintext.`;
     } catch {
       clearDownload();
       fileStatus.textContent = 'Could not prepare a review file. Nothing was downloaded.';
     }
+  };
+  prepareFile.addEventListener('click', () => {
+    if (!fileToolsAvailable() || editingCopy() || loading || imported !== null) return;
+    clearDownload();
+    const cards = readAuthoredCards(true);
+    if (!cards) {
+      fileStatus.textContent = 'Enter valid review cards before preparing a file.';
+      return;
+    }
+    prepareCards(cards, download);
   });
-  download.addEventListener('click', event => {
-    const cards = fileToolsAvailable() && downloadUrl && !loading && imported === null ? readAuthoredCards(false) : null;
+  prepareCopy.addEventListener('click', () => {
+    if (!fileToolsAvailable() || !editingCopy() || !editorClean()) return;
+    clearDownload();
+    const cards = readCopy(true);
+    if (cards) prepareCards(cards, copyDownload);
+  });
+  const checkDownload = (event: MouseEvent) => {
+    const editing = editingCopy();
+    const link = editing ? copyDownload : download;
+    let cards: readonly Card[] | null = null;
+    if (event.currentTarget === link && fileToolsAvailable() && downloadUrl && !loading && imported === null) {
+      if (!editing) cards = readAuthoredCards(false);
+      else if (editorClean()) cards = readCopy(false);
+    }
     if (!cards || encodeQuickReviewFile(cards) !== preparedJson) {
       event.preventDefault();
       clearDownload();
       fileStatus.textContent = 'The authored cards changed. Prepare a new file to download.';
     }
-  });
+  };
+  download.addEventListener('click', checkDownload);
+  copyDownload.addEventListener('click', checkDownload);
 
   fileInput.addEventListener('change', async () => {
+    if (editingCopy()) { fileInput.value = ''; return; }
     const file = fileInput.files?.[0];
     if (!file) { clearImported(); fileStatus.textContent = ''; return; }
     clearDownload();
@@ -467,7 +532,50 @@ export function wireQuickReview() {
     }
   });
   startFile.addEventListener('click', () => {
-    if (fileToolsAvailable() && editorClean() && !loading && imported) start(imported);
+    if (fileToolsAvailable() && editorClean() && !editingCopy() && !loading && imported) start(imported);
+  });
+  editFile.addEventListener('click', () => {
+    if (!fileToolsAvailable() || !editorClean() || editingCopy() || loading || !imported) return;
+    const cards = imported;
+    clearFiles();
+    for (const [index, item] of cards.entries()) {
+      const group = document.createElement('fieldset');
+      const legend = document.createElement('legend');
+      legend.textContent = `Card ${index + 1}`;
+      group.append(legend);
+      const makeField = (name: string, value: string) => {
+        const label = document.createElement('label');
+        const field = document.createElement('textarea');
+        label.textContent = `${name} ${index + 1}`;
+        field.rows = 2;
+        field.cols = 16;
+        field.maxLength = MAX_FIELD;
+        field.value = value;
+        label.append(field);
+        group.append(label);
+        return field;
+      };
+      copyInputs.push({
+        prompt: makeField('Copy prompt', item.prompt),
+        answer: makeField('Copy answer', item.answer),
+        hint: makeField('Optional copy hint for card', item.hint ?? ''),
+      });
+      copyFields.append(group);
+    }
+    drawFiles();
+    fileStatus.textContent = `Editing a copy of ${cards.length} card(s). The original file is unchanged.`;
+    copyInputs[0]?.prompt.focus();
+  });
+  copyFields.addEventListener('input', () => {
+    if (!fileToolsAvailable() || !editingCopy() || !downloadUrl) return;
+    clearDownload();
+    fileStatus.textContent = 'The copy changed. Prepare it again before downloading.';
+  });
+  discardCopy.addEventListener('click', () => {
+    if (!fileToolsAvailable() || !editingCopy()) return;
+    clearFiles();
+    fileStatus.textContent = 'Edits discarded. The original file was not changed.';
+    fileInput.focus();
   });
   cancelFile.addEventListener('click', () => {
     if (!fileToolsAvailable() || (!loading && !imported)) return;
@@ -481,7 +589,10 @@ export function wireQuickReview() {
   const clearInputError = () => {
     if (panel.hidden || review !== null) return;
     status.textContent = '';
-    if (loading || imported) {
+    if (editingCopy()) {
+      clearFiles();
+      fileStatus.textContent = 'The copy was cleared because the ordinary editor changed.';
+    } else if (loading || imported) {
       clearImported();
       fileStatus.textContent = 'File preview cleared because the editor changed.';
     } else if (downloadUrl) {

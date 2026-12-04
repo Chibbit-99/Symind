@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import {
   addQuickReviewHints, advanceQuickRecall, beginQuickReview, encodeQuickReviewFile, parseQuickReview, parseQuickReviewFile,
   parseStructuredQuickReview, quickReviewView, retryQuickReview, revealQuickReview, revealQuickReviewHint, scoreQuickReview,
-  startQuickFeedback,
+  startQuickFeedback, validateEditedQuickReview,
 } from '../apps/web/src/quick-review.ts';
 
 test('accepts bounded manual pipes or pasted tab-separated pairs, preserving literal text', () => {
@@ -271,4 +271,27 @@ test('portable review refuses unsupported fields, versions, malformed encoding a
   ]) assert.equal(read(invalid), null);
   assert.equal(parseQuickReviewFile(new Uint8Array([0x7b, 0xc3, 0x28, 0x7d])), null);
   assert.equal(parseQuickReviewFile(encode.encode('{')), null);
+});
+
+test('editing a file copy preserves literal v1 text, rejects invalid fields, and leaves the source unchanged', () => {
+  const original = { prompt: '  Δ | α\tβ  ', answer: '<b>Literal answer</b> | 運動量', hint: 'Original hint\tX' };
+  const before = encodeQuickReviewFile([original]);
+  assert.deepEqual(validateEditedQuickReview([original]), { ok: true, cards: [original] });
+  const edited = { ...original, answer: 'Corrected | value\t値', hint: '' };
+  const full = [...Array(9).fill(original), edited];
+  const result = validateEditedQuickReview(full);
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(parseQuickReviewFile(new TextEncoder().encode(encodeQuickReviewFile(result.cards))), [
+    ...Array(9).fill(original), { prompt: edited.prompt, answer: edited.answer },
+  ]);
+  assert.equal(encodeQuickReviewFile([original]), before);
+  assert.deepEqual(validateEditedQuickReview([]), { ok: false, code: 'wrong-count' });
+  assert.deepEqual(validateEditedQuickReview([...full, edited]), { ok: false, code: 'wrong-count' });
+  for (const [field, invalid] of [
+    ['prompt', '   '], ['answer', 'x'.repeat(241)], ['answer', 'Line\nBreak'], ['hint', '\u007f'],
+  ] as const) {
+    assert.deepEqual(validateEditedQuickReview([original, { ...edited, [field]: invalid }]),
+      { ok: false, code: 'bad-field', row: 2, field });
+  }
 });
