@@ -48,10 +48,19 @@ async function runSmoke() {
     const portableOutput = join(folder, 'disposable-recovered.sqlite');
     const invalidJson = join(folder, 'not-a-notes-export.json');
     let bridgeInvocations = 0;
+    let holdNextPreviewRead;
     const registerHandler = ipcMain.handle;
     ipcMain.handle = function (channel, listener) {
-      return registerHandler.call(this, channel, (event, ...args) => {
+      return registerHandler.call(this, channel, async (event, ...args) => {
         bridgeInvocations++;
+        if (holdNextPreviewRead && channel === 'symind:notes:run' && args[0]?.operation === 'read') {
+          const hold = holdNextPreviewRead;
+          holdNextPreviewRead = undefined;
+          const outcome = await listener(event, ...args);
+          hold.arrived.resolve(args[0]);
+          await hold.release.promise;
+          return outcome;
+        }
         return listener(event, ...args);
       });
     };
@@ -651,6 +660,107 @@ async function runSmoke() {
       assert.deepEqual(await visibleTitles(), [updatedTitle]);
       assert.deepEqual(await readFile(archivePath), archiveBefore);
       console.log('Desktop trial notes by date: real keyboard/SQLite, date boundaries, guarded paging, drafts, existing search and unchanged archive bytes.');
+
+      progress('moving between currently displayed search results without writing');
+      const stepState = () => inNotes(`[
+        getComputedStyle(document.querySelector('#note-search-steps')).display === 'none',
+        document.querySelector('#note-search-previous').disabled,
+        document.querySelector('#note-search-next').disabled,
+        document.querySelector('#note-search-position').textContent,
+        document.querySelector('#note-detail-title').textContent,
+      ]`);
+      const noteTitle = () => inNotes("document.querySelector('#note-detail-title').textContent");
+      assert.equal((await stepState())[0], true);
+      await inNotes("document.querySelector('#note-query').value = 'outside'; undefined;");
+      await enterOn('#note-query');
+      await expectNotesStatus('Showing 2 notes.');
+      const outsideTitles = await visibleTitles();
+      await enterOn('#notes-results li:first-child button');
+      await expectNotesStatus('Note opened.');
+      assert.deepEqual(await stepState(), [false, true, false, 'Result 1 of 2 in this search.', outsideTitles[0]]);
+      const firstStepCall = bridgeInvocations;
+      await inNotes("document.querySelector('#note-search-previous').dispatchEvent(new MouseEvent('click')); undefined;");
+      assert.equal(bridgeInvocations, firstStepCall, 'The first result cannot navigate backwards or wrap.');
+      await enterOn('#note-search-next');
+      await expectNotesStatus('Note opened.');
+      assert.deepEqual(await stepState(), [false, false, true, 'Result 2 of 2 in this search.', outsideTitles[1]]);
+      assert.equal(bridgeInvocations, firstStepCall + 1, 'One explicit next action reads once.');
+      assert.equal(await inNotes("document.activeElement.id"), 'note-detail');
+      await inNotes("document.querySelector('#note-search-next').dispatchEvent(new MouseEvent('click')); undefined;");
+      assert.equal(bridgeInvocations, firstStepCall + 1, 'The last result cannot navigate forwards or wrap.');
+      await enterOn('#note-edit');
+      await inNotes(`document.querySelector('#note-edit-body').value = ${JSON.stringify(unsavedEdit)}; undefined;`);
+      assert.equal((await stepState())[0], true);
+      await inNotes("document.querySelector('#note-search-previous').dispatchEvent(new MouseEvent('click')); undefined;");
+      assert.equal(bridgeInvocations, firstStepCall + 1);
+      assert.equal(await inNotes("document.querySelector('#note-edit-body').value"), unsavedEdit);
+      await enterOn('#note-edit-cancel');
+      await expectNotesStatus('Draft discarded.');
+      await enterOn('#note-search-previous');
+      await expectNotesStatus('Note opened.');
+      assert.deepEqual(await stepState(), [false, true, false, 'Result 1 of 2 in this search.', outsideTitles[0]]);
+      assert.equal(bridgeInvocations, firstStepCall + 2, 'One explicit previous action reads once.');
+      assert.deepEqual(await visibleTitles(), outsideTitles);
+      assert.equal(await inNotes("document.querySelector('#note-query').value"), 'outside');
+
+      await enterOn('#note-close');
+      await expectNotesStatus('Trial note closed.');
+      assert.equal(await inNotes("document.activeElement === document.querySelector('#notes-results li:first-child button')"), true);
+      await toggleSearchDay();
+      await inNotes(`
+        document.querySelector('#note-query').value = 'opening';
+        document.querySelector('#note-day').value = ${JSON.stringify(selectedDate)};
+        undefined;
+      `);
+      await enterOn('#note-query');
+      await expectNotesStatus(`Showing 30 matching notes last edited on ${selectedDate}.`);
+      await enterOn('#notes-results li:first-child button');
+      await expectNotesStatus('Note opened.');
+      assert.deepEqual(await stepState(), [false, true, false, 'Result 1 of 30 in this search.', datedTop[0]]);
+      const hold = { arrived: Promise.withResolvers(), release: Promise.withResolvers() };
+      try {
+        holdNextPreviewRead = hold;
+        const beforeHold = bridgeInvocations;
+        await enterOn('#note-search-next');
+        const entered = await Promise.race([hold.arrived.promise, wait(2000).then(() => null)]);
+        assert(entered && entered.operation === 'read' && typeof entered.id === 'string');
+        assert.equal(bridgeInvocations, beforeHold + 1);
+        assert.equal(await inNotes("document.querySelector('#note-search-next').getAttribute('aria-disabled')"), 'true');
+        await inNotes("document.querySelector('#note-search-next').dispatchEvent(new MouseEvent('click')); undefined;");
+        assert.equal(bridgeInvocations, beforeHold + 1, 'A pending read cannot be duplicated.');
+        await inNotes(`(() => {
+          const query = document.querySelector('#note-query');
+          query.value = 'new search text';
+          query.dispatchEvent(new Event('input', { bubbles: true }));
+          query.focus();
+        })()`);
+        await expectNotesStatus('Search changed. Run Search again to move between results.');
+        assert.equal((await stepState())[0], true);
+        assert.equal(await noteTitle(), datedTop[0]);
+        hold.release.resolve();
+        for (let attempt = 0; attempt < 60; attempt++) {
+          if (!await inNotes("document.querySelector('#notes-preview').hasAttribute('aria-busy')")) break;
+          await wait(100);
+        }
+        assert.equal(await inNotes("document.querySelector('#notes-preview').hasAttribute('aria-busy')"), false);
+        assert.equal(await noteTitle(), datedTop[0], 'A late result cannot replace the reader after a new query is typed.');
+        assert.equal(await inNotes("document.activeElement.id"), 'note-query');
+        assert.equal(bridgeInvocations, beforeHold + 1, 'No refresh or fallback read follows a stale result.');
+      } finally {
+        holdNextPreviewRead = undefined;
+        hold.release.resolve();
+      }
+      assert.deepEqual(await visibleTitles(), datedTop);
+      assert.deepEqual(await inNotes(`[
+        document.querySelector('#note-day').value,
+        document.querySelector('#notes-pages').hidden,
+        document.querySelector('#note-title').value,
+        document.querySelector('#note-query').value,
+      ]`), [selectedDate, true, unsavedCreate, 'new search text']);
+      assert.deepEqual(await readFile(archivePath), archiveBefore);
+      await toggleSearchDay();
+      await inNotes("document.querySelector('#note-day').value = ''; undefined;");
+      console.log('Desktop trial note navigation: real keyboard, exact read count, no wrapping or draft loss, stale response suppressed, archive unchanged.');
 
       progress('finding text only in the explicitly opened trial note');
       const focusedTitle = 'Synthetic exact-match locator';

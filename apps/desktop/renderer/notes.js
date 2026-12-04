@@ -18,6 +18,10 @@
   const detail = document.querySelector('#note-detail');
   const detailTitle = document.querySelector('#note-detail-title');
   const detailBody = document.querySelector('#note-detail-body');
+  const searchSteps = document.querySelector('#note-search-steps');
+  const searchPrevious = document.querySelector('#note-search-previous');
+  const searchNext = document.querySelector('#note-search-next');
+  const searchPosition = document.querySelector('#note-search-position');
   const findOpen = document.querySelector('#note-find-open');
   const findForm = document.querySelector('#note-find-form');
   const findInput = document.querySelector('#note-find-input');
@@ -49,11 +53,13 @@
   let revision;
   let reviewed;
   let lastFilter;
+  let searchView;
   let activeDay;
   let removal;
   let previousPage;
   let nextPage;
 
+  const openingSearchResult = 'Opening another search result…';
   const maxMatches = 256;
   let findStops = [];
   let findIndex = 0;
@@ -73,6 +79,7 @@
     findForm.hidden = true;
     findOpen.setAttribute('aria-expanded', 'false');
     detailBody.textContent = readingNote() ? selected.body : '';
+    drawSearchSteps();
     if (restoreFocus && readingNote()) findOpen.focus();
   }
 
@@ -126,6 +133,7 @@
     if (!readingNote()) return;
     findForm.hidden = false;
     findOpen.setAttribute('aria-expanded', 'true');
+    drawSearchSteps();
     findInput.focus();
   });
   findInput.addEventListener('input', collectMatches);
@@ -143,7 +151,10 @@
   findClose.addEventListener('click', () => { resetFind(true); });
   findPrevious.addEventListener('click', () => { moveFind(-1); });
   findNext.addEventListener('click', () => { moveFind(1); });
-  window.addEventListener('pagehide', () => { resetFind(); });
+  window.addEventListener('pagehide', () => {
+    searchView = undefined;
+    resetFind();
+  });
 
   const editing = () => !editForm.hidden;
   const clearConflict = () => {
@@ -158,6 +169,7 @@
     removal = undefined;
     removeTitle.textContent = '';
     removeReview.hidden = true;
+    drawSearchSteps();
   }
   function clearReader() {
     selected = undefined;
@@ -181,10 +193,69 @@
     remove.hidden = false;
     close.hidden = false;
     clearConflict();
+    drawSearchSteps();
   }
 
   const dayStillCurrent = scope => activeDay === scope && noteDay.value === scope.date &&
     (!scope.search || searchInDay.checked);
+  const searchStillCurrent = view => !!view && lastFilter === view.filter && activeDay === view.scope &&
+    view.filter.query === query.value && searchInDay.checked === Boolean(view.scope) &&
+    (!view.scope || dayStillCurrent(view.scope));
+
+  function currentSearchIndex(view = searchView) {
+    if (!searchStillCurrent(view) || !readingNote() || editing() || removal || !findForm.hidden) return -1;
+    return view.entries.findIndex(entry => entry.id === selected.id && entry.button === noteOpener &&
+      results.contains(entry.button));
+  }
+
+  function drawSearchSteps() {
+    const index = currentSearchIndex();
+    searchSteps.hidden = index < 0;
+    searchPosition.textContent = index < 0 ? '' : `Result ${index + 1} of ${searchView.entries.length} in this search.`;
+    searchPrevious.disabled = index <= 0;
+    searchNext.disabled = index < 0 || index + 1 >= searchView.entries.length;
+    for (const button of [searchPrevious, searchNext]) {
+      if (pending) button.setAttribute('aria-disabled', 'true');
+      else button.removeAttribute('aria-disabled');
+    }
+  }
+
+  function invalidateSearchView() {
+    if (!searchView) return;
+    searchView = undefined;
+    drawSearchSteps();
+    if (status.textContent === openingSearchResult) {
+      status.textContent = 'Search changed. Run Search again to move between results.';
+    }
+  }
+
+  async function moveSearchResult(direction, button) {
+    if (pending) return;
+    const view = searchView;
+    const index = currentSearchIndex(view);
+    const target = index < 0 ? undefined : view.entries[index + direction];
+    if (!target || !results.contains(target.button)) { drawSearchSteps(); return; }
+    const wasReading = selected;
+    const heldFocus = document.activeElement === button;
+    await act(openingSearchResult, async () => {
+      let reply;
+      try { reply = await bridge.run({ operation: 'read', id: target.id }); }
+      catch { /* Report only if this search and reader are still current. */ }
+      if (searchView !== view || selected !== wasReading || currentSearchIndex(view) !== index ||
+          !results.contains(target.button)) return;
+      if (reply?.status !== 'complete' || reply.note?.id !== target.id) {
+        status.textContent = reply?.status === 'not_found' ? 'This note was not found.' :
+          'The preview could not load this search result. Please try again.';
+        return;
+      }
+      showNote(reply.note, heldFocus && document.activeElement === button, target.button);
+      status.textContent = 'Note opened.';
+    });
+  }
+
+  searchPrevious.addEventListener('click', () => void moveSearchResult(-1, searchPrevious));
+  searchNext.addEventListener('click', () => void moveSearchResult(1, searchNext));
+
   function dayRangeFor(date) {
     const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
     if (!match) return null;
@@ -207,7 +278,9 @@
     const searchedDay = activeDay.search;
     activeDay = undefined;
     lastFilter = undefined;
+    searchView = undefined;
     results.replaceChildren();
+    drawSearchSteps();
     clearPages();
     status.textContent = searchedDay ? 'Date search scope changed. Search again.' : 'Date selection changed. Find notes by date again.';
     if (refocus) (searchedDay && !searchInDay.checked ? query : noteDay).focus();
@@ -240,6 +313,7 @@
   }
 
   function showResults(notes, search, scope) {
+    const entries = [];
     const items = notes.map(note => {
       const item = document.createElement('li');
       const button = document.createElement('button');
@@ -260,10 +334,13 @@
           status.textContent = 'Note opened.';
         });
       });
+      entries.push({ id: note.id, button });
       item.append(button);
       return item;
     });
     results.replaceChildren(...items);
+    searchView = search ? { entries, filter: lastFilter, scope } : undefined;
+    drawSearchSteps();
     const noteLabel = notes.length === 1 ? 'note' : 'notes';
     if (scope && search) {
       status.textContent = notes.length ? `Showing ${notes.length} matching ${noteLabel} last edited on ${scope.date}.` :
@@ -324,12 +401,14 @@
     if (pending) return;
     pending = true;
     panel.setAttribute('aria-busy', 'true');
+    drawSearchSteps();
     status.textContent = message;
     try { await callback(); }
     catch { status.textContent = 'The preview could not load or save notes. Please try again.'; }
     finally {
       panel.removeAttribute('aria-busy');
       pending = false;
+      drawSearchSteps();
     }
   }
 
@@ -365,6 +444,7 @@
     remove.hidden = true;
     close.hidden = true;
     editForm.hidden = false;
+    drawSearchSteps();
     editTitle.focus();
   });
 
@@ -373,6 +453,7 @@
     removal = { id: selected.id, revision: selected.revision };
     removeTitle.textContent = selected.title;
     removeReview.hidden = false;
+    drawSearchSteps();
     status.textContent = 'Review the saved trial note before removing it.';
     removeCancel.focus();
   });
@@ -471,8 +552,10 @@
       if (activeDay !== scope) {
         activeDay = scope;
         lastFilter = undefined;
+        searchView = undefined;
         clearPages();
         results.replaceChildren();
+        drawSearchSteps();
       }
       const result = await request(input);
       if (scope && !dayStillCurrent(scope)) { invalidateDay(); return; }
@@ -497,8 +580,12 @@
     }
     load({ operation: 'search', query: query.value, range }, { date, range, search: true });
   });
+  query.addEventListener('input', () => {
+    if (searchView && !searchStillCurrent(searchView)) invalidateSearchView();
+  });
   searchInDay.addEventListener('change', () => {
     if (activeDay?.search && !dayStillCurrent(activeDay)) invalidateDay();
+    else if (searchView && !searchStillCurrent(searchView)) invalidateSearchView();
   });
   const browse = (cursor, scope) => {
     if (scope) {

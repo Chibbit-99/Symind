@@ -60,6 +60,13 @@
     </div>
     <article id="note-detail" aria-labelledby="note-detail-title" tabindex="-1" hidden>
       <h3 id="note-detail-title"></h3>
+      <div id="note-search-steps" role="group" aria-label="Move between displayed search results" hidden>
+        <p id="note-search-position"></p>
+        <div class="actions">
+          <button id="note-search-previous" type="button" aria-describedby="note-search-position" disabled>Previous search result</button>
+          <button id="note-search-next" type="button" aria-describedby="note-search-position" disabled>Next search result</button>
+        </div>
+      </div>
       <button type="button" id="note-find-open" aria-controls="note-find-form" aria-expanded="false">Find in this note</button>
       <form id="note-find-form" class="note-form" aria-label="Find in open note" aria-describedby="note-find-help" autocomplete="off" hidden>
         <label for="note-find-input">Find exact text</label>
