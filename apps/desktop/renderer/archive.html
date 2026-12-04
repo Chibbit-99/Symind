@@ -19,7 +19,7 @@
 
   <section id="notes-preview" aria-labelledby="notes-title" hidden>
     <h2 id="notes-title">Study notes preview</h2>
-    <p>Try this with made-up notes only. Entries are stored in this session’s temporary, offline database and are not kept when you close the preview.</p>
+    <p>Use made-up notes only. Closing the preview discards its temporary offline database.</p>
     <form id="note-create" class="note-form">
       <label for="note-title">Title</label>
       <input id="note-title" required maxlength="160">
@@ -31,8 +31,7 @@
       <label for="note-query">Search titles and note text</label>
       <input id="note-query" required maxlength="160">
       <label><input id="note-search-in-day" type="checkbox" aria-describedby="note-search-day-help"> Only search the selected last-edited date</label>
-      <p id="note-search-day-help">Choose the Last-edited date below to search that day in this device’s time zone.
-        Leave this off to search all dates.</p>
+      <p id="note-search-day-help">Search the chosen Last-edited date in this device’s time zone. Leave off for all dates.</p>
       <div class="actions">
         <button type="submit">Search</button>
         <button type="button" id="note-list">Show recent notes</button>
@@ -41,8 +40,7 @@
     <form id="note-day-form" class="note-form" aria-describedby="note-day-help">
       <label for="note-day">Last-edited date</label>
       <input id="note-day" type="date" min="1970-01-01" max="9999-12-31" required>
-      <p id="note-day-help">Browse notes last edited on this date in this device’s time zone, newest first.
-        This is separate from text search.</p>
+      <p id="note-day-help">Browse a last-edited date in this device’s time zone, newest first, without a text search.</p>
       <div class="actions">
         <button type="submit" id="note-day-submit">Find notes by date</button>
         <button type="button" id="note-day-clear">Show all dates</button>
@@ -51,7 +49,7 @@
     <p id="notes-status" role="status" aria-live="polite" aria-atomic="true"></p>
     <ul id="notes-results" aria-label="Study notes results"></ul>
     <div id="notes-pages" hidden>
-      <p>Browse up to 30 titles at a time. If notes change while you browse, start again from the newest notes.</p>
+      <p>Browse 30 titles per page. If notes change, restart from the newest notes.</p>
       <div class="actions" role="group" aria-label="Recent note pages">
         <button type="button" id="notes-previous">Newer notes</button>
         <button type="button" id="notes-next">Older notes</button>
@@ -60,6 +58,11 @@
     </div>
     <article id="note-detail" aria-labelledby="note-detail-title" tabindex="-1" hidden>
       <h3 id="note-detail-title"></h3>
+      <div id="note-search-steps" role="group" aria-label="Move between displayed search results" hidden>
+        <p id="note-search-position"></p>
+        <button id="note-search-previous" type="button" aria-describedby="note-search-position" disabled>Previous search result</button>
+        <button id="note-search-next" type="button" aria-describedby="note-search-position" disabled>Next search result</button>
+      </div>
       <button type="button" id="note-find-open" aria-controls="note-find-form" aria-expanded="false">Find in this note</button>
       <form id="note-find-form" class="note-form" aria-label="Find in open note" aria-describedby="note-find-help" autocomplete="off" hidden>
         <label for="note-find-input">Find exact text</label>
@@ -79,7 +82,7 @@
         <button type="button" id="note-close">Close trial note</button>
       </div>
       <div id="note-remove-review" hidden>
-        <p id="note-remove-help">Remove this saved trial note from the temporary archive? This cannot be undone here.
+        <p id="note-remove-help">Permanently remove this trial note from the temporary archive?
           Existing backups and exports are not removed.</p>
         <p id="note-remove-title"></p>
         <div class="actions">
@@ -104,7 +107,7 @@
           <h4>Latest saved version</h4>
           <p id="note-latest-title"></p>
           <p id="note-latest-body"></p>
-          <p>Choose the latest revision as the basis for your draft only if you are ready to replace that version on the next save.</p>
+          <p>Use the latest revision only if you’re ready to replace it on your next save.</p>
           <button type="button" id="note-use-latest">Use latest revision as basis</button>
         </div>
       </div>
@@ -127,7 +130,7 @@
     <div class="action">
       <div>
         <h3>Portable notes</h3>
-        <p id="export-detail">Save just your notes as a JSON file. For a large library, make an archive backup instead.</p>
+        <p id="export-detail">Save notes as JSON. For a large library, back up the archive instead.</p>
       </div>
       <button type="button" data-command="export" aria-describedby="export-detail" disabled>Export notes</button>
     </div>
@@ -135,7 +138,7 @@
 
   <section aria-labelledby="recover-title">
     <h2 id="recover-title">Recover notes</h2>
-    <p id="recover-detail">Choose a backup or export, then save the recovered notes to a separate new archive. Your current archive will not be replaced or switched.</p>
+    <p id="recover-detail">Choose a backup or export and recover to a separate new archive. The current archive stays unchanged and open.</p>
     <div class="actions">
       <button type="button" data-command="verify-backup" disabled>Check detached SQLite backup</button>
       <button type="button" data-command="restore-sqlite" aria-describedby="recover-detail" disabled>Recover from SQLite backup</button>
