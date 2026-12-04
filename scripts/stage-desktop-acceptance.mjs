@@ -1,4 +1,5 @@
-import { copyFile, lstat, mkdir, readdir, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { copyFile, lstat, mkdir, open, opendir, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -40,6 +41,76 @@ async function treeBytes(root) {
     else throw new Error('Staged acceptance requires regular files and directories.');
   }
   return bytes;
+}
+
+const payloadPaths = [...acceptanceFiles, 'package.json'].sort();
+const payloadDirectories = new Map([['.', new Set()]]);
+for (const name of payloadPaths) {
+  const parent = dirname(name);
+  if (parent === '.') payloadDirectories.get('.').add(name);
+  else {
+    payloadDirectories.get('.').add(parent);
+    if (!payloadDirectories.has(parent)) payloadDirectories.set(parent, new Set());
+    payloadDirectories.get(parent).add(name.slice(parent.length + 1));
+  }
+}
+const maxAppBytes = 512 * 1024;
+
+async function requireDirectory(path) {
+  if (!(await lstat(path)).isDirectory()) throw new Error('Expected ordinary synthetic payload directories.');
+}
+
+// The entire staged Electron 'resources/app' is flat within these three
+// known subdirectories. Reject a different tree without opening its files.
+export async function acceptancePayloadReceipt(runtime) {
+  const resources = join(runtime, 'resources');
+  const app = join(resources, 'app');
+  await requireDirectory(runtime);
+  await requireDirectory(resources);
+  for (const [relative, names] of payloadDirectories) {
+    const folder = join(app, relative);
+    await requireDirectory(folder);
+    const expected = new Set(names);
+    for await (const entry of await opendir(folder)) {
+      if (!expected.delete(entry.name)) throw new Error('Unexpected synthetic app payload entry.');
+    }
+    if (expected.size) throw new Error('Missing synthetic app payload entry.');
+  }
+
+  const receipt = [];
+  let bytes = 0;
+  for (const name of payloadPaths) {
+    const path = join(app, name);
+    const listed = await lstat(path);
+    if (!listed.isFile() || listed.nlink !== 1) throw new Error('Expected unlinked regular synthetic payload files.');
+    bytes += listed.size;
+    if (bytes > maxAppBytes) throw new Error('Synthetic app payload exceeds its byte limit.');
+    const file = await open(path, 'r');
+    try {
+      const opened = await file.stat();
+      if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== listed.dev || opened.ino !== listed.ino ||
+        opened.size !== listed.size || opened.mtimeMs !== listed.mtimeMs) {
+        throw new Error('Synthetic app payload changed during verification.');
+      }
+      // Read at most the checked length plus one byte even if a file grows
+      // while open. A short or extra read is a failure, not a new receipt.
+      const data = Buffer.alloc(listed.size + 1);
+      let count = 0;
+      while (count < data.length) {
+        const { bytesRead } = await file.read(data, count, data.length - count, count);
+        if (bytesRead === 0) break;
+        count += bytesRead;
+      }
+      const finished = await file.stat();
+      if (count !== listed.size || finished.size !== listed.size || finished.mtimeMs !== listed.mtimeMs) {
+        throw new Error('Synthetic app payload changed during verification.');
+      }
+      receipt.push({ name, bytes: count, sha256: createHash('sha256').update(data.subarray(0, count)).digest('hex') });
+    } finally {
+      await file.close();
+    }
+  }
+  return receipt;
 }
 
 // The runtime argument belongs to the caller: CI supplies a verified, newly

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, link, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { acceptanceExecutable, stageDesktopAcceptance } from '../scripts/stage-desktop-acceptance.mjs';
+import { acceptanceExecutable, acceptancePayloadReceipt, stageDesktopAcceptance } from '../scripts/stage-desktop-acceptance.mjs';
 
 async function fixture(t, sourceSize = 0) {
   const root = await mkdtemp(join(tmpdir(), 'symind-staging-unit-'));
@@ -51,4 +51,57 @@ test('CI staging refuses a packaged runtime and an unapproved acceptance version
   await writeFile(installed, 'unchanged');
   await assert.rejects(stageDesktopAcceptance(runtime, '0.0.1'), /Refusing to replace/);
   assert.equal(await readFile(installed, 'utf8'), 'unchanged');
+});
+
+async function copiedPayload(t) {
+  const { runtime, root } = await fixture(t);
+  await stageDesktopAcceptance(runtime, '0.0.2');
+  const installed = join(root, 'installed');
+  await cp(runtime, installed, { recursive: true });
+  return { runtime, installed, payload: join(installed, 'resources', 'app') };
+}
+
+test('the installed app receipt covers every staged file and detects a same-length preload change', async t => {
+  const { runtime, installed, payload } = await copiedPayload(t);
+  const expected = await acceptancePayloadReceipt(runtime);
+  const before = await acceptancePayloadReceipt(installed);
+  assert.deepEqual(before, expected);
+  assert.equal(before.length, 20);
+  assert.deepEqual(before.map(({ name }) => name), before.map(({ name }) => name).sort());
+
+  const preload = join(payload, 'dev', 'archive-preload.cjs');
+  const changed = await readFile(preload);
+  changed[0] = (changed[0] ?? 0) ^ 1;
+  await writeFile(preload, changed);
+  const modified = await acceptancePayloadReceipt(installed);
+  const differences = modified.filter((entry, i) => entry.sha256 !== expected[i]?.sha256);
+  assert.deepEqual(differences.map(({ name, bytes }) => [name, bytes]), [['dev/archive-preload.cjs', changed.length]]);
+  assert.notDeepEqual(modified, expected);
+});
+
+test('the installed app receipt rejects missing and extra paths, hard links, and oversized files', async t => {
+  const { runtime, installed, payload } = await copiedPayload(t);
+  const preload = join(payload, 'dev', 'archive-preload.cjs');
+  const extra = join(payload, 'src', 'stale.js');
+  const original = join(runtime, 'resources', 'app', 'dev', 'archive-preload.cjs');
+  await writeFile(extra, 'synthetic extra app file');
+  await assert.rejects(acceptancePayloadReceipt(installed), /Unexpected synthetic app payload entry/);
+  await rm(extra);
+
+  await rm(preload);
+  await assert.rejects(acceptancePayloadReceipt(installed), /Missing synthetic app payload entry/);
+  await link(original, preload);
+  await assert.rejects(acceptancePayloadReceipt(installed), /regular synthetic payload files/);
+  await rm(preload);
+
+  await writeFile(preload, Buffer.alloc(512 * 1024 + 1));
+  await assert.rejects(acceptancePayloadReceipt(installed), /exceeds its byte limit/);
+});
+
+test('on Linux the installed app receipt refuses an outright symlink', { skip: process.platform !== 'linux' }, async t => {
+  const { runtime, installed, payload } = await copiedPayload(t);
+  const preload = join(payload, 'dev', 'archive-preload.cjs');
+  await rm(preload);
+  await symlink(join(runtime, 'resources', 'app', 'dev', 'archive-preload.cjs'), preload);
+  await assert.rejects(acceptancePayloadReceipt(installed), /regular synthetic payload files/);
 });
