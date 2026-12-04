@@ -14,10 +14,10 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const bytes = (value: unknown) => encoder.encode(JSON.stringify(value));
 
-function body(protocol: typeof openai | typeof anthropic, text: unknown) {
-  const parsed = parseByokProfile({ protocol, modelId, baseUrl: 'https://gateway.example/test/v1' });
+function body(protocol: typeof openai | typeof anthropic, text: unknown, field?: unknown) {
+  const parsed = parseByokProfile({ protocol, modelId, baseUrl: 'https://gateway.example/client/v4/accounts/synthetic/ai/v1' });
   assert(parsed.ok);
-  return buildByokTextBody(parsed.profile, text, 12);
+  return buildByokTextBody(parsed.profile, text, 12, field);
 }
 
 const chat = (content: string, finish_reason = 'stop', extra = {}) => ({
@@ -49,17 +49,34 @@ test('serializes only built text bodies as bounded UTF-8 without sending anythin
   assert.equal(fetch.mock.callCount(), 0);
 });
 
+test('preserves one explicitly selected Chat cap at the encoding boundary', context => {
+  const fetch = context.mock.method(globalThis, 'fetch', () => { throw new Error('Unexpected network use.'); });
+  const input = '  Synthetic text 日本語 🌱\n';
+  const explicit = body(openai, input, 'max_tokens');
+  const encoded = encodeByokTextRequest(explicit);
+  assert(encoded.ok);
+  assert.deepEqual(JSON.parse(decoder.decode(encoded.bytes)), {
+    model: modelId, stream: false, messages: [{ role: 'user', content: input }], max_tokens: 12,
+  });
+  assert(explicit.ok);
+  Object.assign(explicit.value, { max_completion_tokens: 12 });
+  assert.deepEqual(encodeByokTextRequest(explicit), { ok: false, code: 'invalid-request' });
+  assert.deepEqual(encodeByokTextRequest(body(anthropic, input, 'max_completion_tokens')),
+    { ok: false, code: 'invalid-request' });
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
 test('encoded request size counts JSON escaping, with an inclusive 16 KiB limit', () => {
-  for (const protocol of protocols) {
-    const baseline = encodeByokTextRequest(body(protocol, 'x'));
+  for (const [protocol, field] of [[openai, undefined], [openai, 'max_tokens'], [anthropic, undefined]] as const) {
+    const baseline = encodeByokTextRequest(body(protocol, 'x', field));
     assert(baseline.ok);
     const room = 16 * 1024 - baseline.bytes.length + 1;
     const escaped = '\u0000'.repeat(Math.floor(room / 6)) + 'x'.repeat(room % 6);
     assert(escaped.length < 4096);
-    const exact = encodeByokTextRequest(body(protocol, escaped));
+    const exact = encodeByokTextRequest(body(protocol, escaped, field));
     assert(exact.ok);
     assert.equal(exact.bytes.length, 16 * 1024);
-    assert.deepEqual(encodeByokTextRequest(body(protocol, escaped + 'x')), { ok: false, code: 'too-large' });
+    assert.deepEqual(encodeByokTextRequest(body(protocol, escaped + 'x', field)), { ok: false, code: 'too-large' });
   }
 });
 
@@ -115,6 +132,15 @@ test('maps failures and rejects redirects without even inspecting their error bo
   for (const status of ['200', 0, 200.1, 999, null]) {
     assert.deepEqual(decodeByokTextEnvelope(openai, status, json, bytes(chat(marker))),
       { ok: false, code: 'invalid-envelope' });
+  }
+});
+
+test('keeps 429 neutral for different synthetic causes without granting a retry', () => {
+  for (const cause of ['synthetic-allocation-empty', 'synthetic-capacity-busy']) {
+    for (const protocol of protocols) {
+      assert.deepEqual(decodeByokTextEnvelope(protocol, 429, json, bytes({ cause, hint: marker })),
+        { ok: false, code: 'rate-limited' });
+    }
   }
 });
 

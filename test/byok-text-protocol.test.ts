@@ -44,6 +44,32 @@ test('sends nothing and builds only the exact body for one unchanged user messag
   assert.equal(fetch.mock.callCount(), 0);
 });
 
+test('only an explicit field choice changes Chat output caps and Messages rejects the Chat-only field', context => {
+  const fetch = context.mock.method(globalThis, 'fetch', () => { throw new Error('Unexpected network request'); });
+  const names = ['max_completion_tokens', 'max_tokens'] as const;
+  const prompts = [{ role: 'user', content: marker }];
+  for (const field of names) {
+    for (const limit of [1, 512]) {
+      assert.deepEqual(buildByokTextBody(profile(openai), marker, limit, field),
+        { ok: true, value: { model: modelId, stream: false, messages: prompts, [field]: limit } });
+    }
+    for (const limit of [0, 513]) {
+      assert.deepEqual(buildByokTextBody(profile(openai), marker, limit, field),
+        { ok: false, code: 'invalid-output-limit' });
+    }
+  }
+  assert.deepEqual(buildByokTextBody(profile(anthropic), marker, 32, 'max_tokens'),
+    buildByokTextBody(profile(anthropic), marker, 32));
+  for (const [protocol, field] of [
+    [openai, null], [openai, ''], [openai, marker], [openai, ['max_tokens']],
+    [openai, { max_tokens: 12, max_completion_tokens: 12 }], [anthropic, 'max_completion_tokens'],
+  ] as const) {
+    assert.deepEqual(buildByokTextBody(profile(protocol), marker, 32, field),
+      { ok: false, code: 'invalid-output-field' });
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
 test('preserves literal text, including ordered Messages blocks, without accepting another protocol', () => {
   const text = ' <b>plain</b>\n日本語';
   assert.deepEqual(decodeByokTextReply(openai, chat(text, 'stop', { tool_calls: [], refusal: null })),

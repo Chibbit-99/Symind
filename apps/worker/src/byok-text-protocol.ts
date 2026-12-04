@@ -8,8 +8,10 @@ type CommonBody = {
   stream: false;
   messages: [{ role: 'user'; content: string }];
 };
-type TextRequest = CommonBody & ({ max_completion_tokens: number } | { max_tokens: number });
-type RequestResult = Result<TextRequest, 'invalid-text' | 'invalid-output-limit'>;
+type TextRequest = CommonBody & (
+  { max_completion_tokens: number; max_tokens?: never } |
+  { max_tokens: number; max_completion_tokens?: never });
+type RequestResult = Result<TextRequest, 'invalid-text' | 'invalid-output-limit' | 'invalid-output-field'>;
 type ReplyResult = Result<string,
   'invalid-response' | 'unsupported-response' | 'too-large' | 'empty' | 'refused' | 'truncated'>;
 
@@ -19,21 +21,30 @@ const MAX_OUTPUT_TEXT = 8192;
 const MAX_TEXT_BLOCKS = 16;
 
 /**
- * Only the current, non-streamed, single-user-message body subset. No headers,
- * URL, credentials or legacy token-field fallback. This does not send anything.
+ * Only the non-streamed, single-user-message subset. An explicit output-cap
+ * field is a caller choice, never inferred from a provider or tried as a fallback.
+ * No headers, credentials, destination selection, or network I/O.
  */
-export function buildByokTextBody(profile: Profile, text: unknown, maxOutputTokens: unknown): RequestResult {
+export function buildByokTextBody(
+  profile: Profile, text: unknown, maxOutputTokens: unknown, outputCapField?: unknown,
+): RequestResult {
   if (typeof text !== 'string' || text.length > MAX_INPUT || !text.trim()) return { ok: false, code: 'invalid-text' };
   if (typeof maxOutputTokens !== 'number' || !Number.isInteger(maxOutputTokens) ||
       maxOutputTokens < 1 || maxOutputTokens > MAX_OUTPUT_TOKENS) {
     return { ok: false, code: 'invalid-output-limit' };
+  }
+  const chat = profile.protocol === 'openai-chat-completions';
+  const defaultField = chat ? 'max_completion_tokens' : 'max_tokens';
+  const field = outputCapField === undefined ? defaultField : outputCapField;
+  if (field !== 'max_tokens' && !(chat && field === 'max_completion_tokens')) {
+    return { ok: false, code: 'invalid-output-field' };
   }
   const base: CommonBody = {
     model: profile.modelId,
     stream: false,
     messages: [{ role: 'user', content: text }],
   };
-  const value = profile.protocol === 'openai-chat-completions'
+  const value = field === 'max_completion_tokens'
     ? { ...base, max_completion_tokens: maxOutputTokens }
     : { ...base, max_tokens: maxOutputTokens };
   return { ok: true, value };
