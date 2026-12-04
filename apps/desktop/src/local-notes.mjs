@@ -22,6 +22,10 @@ export function parseNotesRequest(input) {
     case 'read':
       return keysAre(input, 'operation', 'id') && textOf(input.id, 36) && idPattern.test(input.id)
         ? { operation: 'read', id: input.id } : null;
+    case 'remove':
+      return keysAre(input, 'operation', 'id', 'revision') && textOf(input.id, 36) && idPattern.test(input.id) &&
+        Number.isSafeInteger(input.revision) && input.revision >= 1
+        ? { operation: 'remove', id: input.id, revision: input.revision } : null;
     case 'create':
     case 'update': {
       const update = input.operation === 'update';
@@ -47,7 +51,8 @@ export function runLocalNotes(archivePath, request) {
   if (!input) return { status: 'invalid' };
   let store;
   try {
-    store = openStudyStore(archivePath, { readOnly: input.operation !== 'create' && input.operation !== 'update' });
+    const writes = input.operation === 'create' || input.operation === 'update' || input.operation === 'remove';
+    store = openStudyStore(archivePath, { readOnly: !writes });
     switch (input.operation) {
       case 'list':
         return { status: 'complete', notes: store.list().slice(0, NOTE_RESULT_LIMIT).map(summary) };
@@ -64,6 +69,8 @@ export function runLocalNotes(archivePath, request) {
         if (row) return { status: 'complete', note: selectNote(row) };
         return { status: 'conflict' };
       }
+      case 'remove':
+        return { status: store.remove(input.id, input.revision) ? 'complete' : 'conflict' };
       default:
         return { status: 'invalid' };
     }
