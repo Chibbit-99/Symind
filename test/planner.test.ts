@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { IDBFactory } from 'fake-indexeddb';
+import { IDBFactory, IDBObjectStore as FakeObjectStore } from 'fake-indexeddb';
 import {
   inspectManualPlannerCopy, isLocalDay, localDay, MAX_DRAFTS, MAX_MANUAL_PLANNER_COPY_BYTES, MAX_STUDY_BLOCKS, openDraftStore,
   orderedStudyBlocks, overlappingStudyBlocks, tasksForView, validateStudyHours,
@@ -412,4 +412,97 @@ test('manual planner inspection accepts only a bounded original v1 file and neve
   malformedUtf8[0] = 0xc0;
   assert.throws(() => inspectManualPlannerCopy(malformedUtf8), /Choose an original/);
   assert.throws(() => inspectManualPlannerCopy(new Uint8Array(MAX_MANUAL_PLANNER_COPY_BYTES + 1)), /Choose an original/);
+});
+
+test('restores the exact validated copy to a fresh local planner only, without touching other keys', async () => {
+  const source = await openDraftStore(new IDBFactory());
+  const factory = new IDBFactory();
+  const target = await openDraftStore(factory);
+  const anotherTab = await openDraftStore(factory);
+  const raw = await new Promise<IDBDatabase>((finish, fail) => {
+    const req = factory.open('symind-browser-drafts', 1);
+    req.onsuccess = () => finish(req.result);
+    req.onerror = () => fail(req.error);
+  });
+  const set = (key: string, value: unknown) => new Promise<void>((finish, fail) => {
+    const tx = raw.transaction('planner', 'readwrite');
+    tx.onabort = () => fail(tx.error);
+    tx.oncomplete = () => finish();
+    tx.objectStore('planner').put(value, key);
+  });
+  const keys = () => new Promise<IDBValidKey[]>((finish, fail) => {
+    const tx = raw.transaction('planner', 'readonly');
+    const req = tx.objectStore('planner').getAllKeys();
+    tx.oncomplete = () => finish(req.result);
+    tx.onabort = () => fail(tx.error);
+  });
+  try {
+    const nothing = new TextEncoder().encode((await source.prepareManualCopy()).json);
+    assert.deepEqual(await target.restoreManualCopy(nothing), { kind: 'empty' });
+    assert.deepEqual(await keys(), []);
+    await source.update(make('restore-completed'));
+    await source.update({ kind: 'complete', id: 'restore-completed' });
+    await source.update(make('restore-snoozed'));
+    await source.update({ kind: 'snooze', id: 'restore-snoozed', today: '2027-03-10', until: '2027-03-11' });
+    await source.updateStudyBlocks({ kind: 'add',
+      block: { id: 'restore-block', title: 'Synthetic local block', day: '2027-03-13', start: '11:00', end: '12:00' } });
+    await source.writeStudyHours({ start: '11:00', end: '12:00' });
+    const exact = await source.prepareManualCopy();
+    const bytes = new TextEncoder().encode(exact.json);
+    await set('unrelated-synthetic', true);
+    await assert.rejects(target.restoreManualCopy(new TextEncoder().encode(exact.json.trimEnd())), /unedited/);
+    assert.deepEqual(await keys(), ['unrelated-synthetic']);
+
+    const add = FakeObjectStore.prototype.add;
+    let additions = 0;
+    FakeObjectStore.prototype.add = function (this: IDBObjectStore, value, key) {
+      if (++additions === 2) throw new Error('Synthetic second-key failure');
+      return add.call(this, value, key);
+    };
+    try {
+      await assert.rejects(target.restoreManualCopy(bytes), /Nothing was restored/);
+    } finally { FakeObjectStore.prototype.add = add; }
+    assert.equal(additions, 2);
+    assert.deepEqual(await keys(), ['unrelated-synthetic'], 'Aborting the second insert rolls back the first.');
+
+    const restored = await target.restoreManualCopy(bytes);
+    assert.equal(restored.kind, 'restored');
+    assert.deepEqual(await anotherTab.prepareManualCopy(), exact);
+    assert.deepEqual(await keys(), ['drafts', 'study-blocks', 'study-hours', 'unrelated-synthetic']);
+    assert.deepEqual(await target.restoreManualCopy(bytes), { kind: 'occupied' });
+    assert.deepEqual(await anotherTab.prepareManualCopy(), exact);
+    assert.deepEqual(await source.prepareManualCopy(), exact);
+  } finally { raw.close(); anotherTab.close(); target.close(); source.close(); }
+});
+
+test('a present manual planner key blocks restore even if the record is empty or undefined', async () => {
+  const source = await openDraftStore(new IDBFactory());
+  try {
+    await source.update(make('synthetic-origin'));
+    const bytes = new TextEncoder().encode((await source.prepareManualCopy()).json);
+    for (const [key, value] of [['drafts', []], ['study-blocks', []], ['study-hours', undefined]] as const) {
+      const factory = new IDBFactory();
+      const target = await openDraftStore(factory);
+      const raw = await new Promise<IDBDatabase>((finish, fail) => {
+        const req = factory.open('symind-browser-drafts', 1);
+        req.onsuccess = () => finish(req.result);
+        req.onerror = () => fail(req.error);
+      });
+      try {
+        await new Promise<void>((finish, fail) => {
+          const tx = raw.transaction('planner', 'readwrite');
+          tx.onabort = () => fail(tx.error);
+          tx.oncomplete = () => finish();
+          tx.objectStore('planner').put(value, key);
+        });
+        assert.deepEqual(await target.restoreManualCopy(bytes), { kind: 'occupied' });
+        assert.deepEqual(await new Promise((finish, fail) => {
+          const tx = raw.transaction('planner', 'readonly');
+          const req = tx.objectStore('planner').getAllKeys();
+          tx.oncomplete = () => finish(req.result);
+          tx.onabort = () => fail(tx.error);
+        }), [key]);
+      } finally { raw.close(); target.close(); }
+    }
+  } finally { source.close(); }
 });

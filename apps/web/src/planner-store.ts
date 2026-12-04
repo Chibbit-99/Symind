@@ -261,7 +261,7 @@ function plannerCopyFromKeys(drafts: unknown, blocks: unknown, hours: unknown) {
     hasPreferredHours: copy.preferredStudyHours !== null };
 }
 
-export function inspectManualPlannerCopy(bytes: Uint8Array) {
+function decodeManualPlannerCopy(bytes: Uint8Array) {
   const invalidFile = 'Choose an original, unedited Symind manual planner JSON copy of 512 KiB or less.';
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_MANUAL_PLANNER_COPY_BYTES) throw new Error(invalidFile);
   try {
@@ -276,21 +276,32 @@ export function inspectManualPlannerCopy(bytes: Uint8Array) {
     // This field order, whitespace and escaping are from the v1 writer. Exact
     // round trip also rejects extra keys, duplicate keys and edited files.
     if (encodeManualPlannerCopy(copy) !== text) throw new Error(invalidFile);
-    const maxRows = 10;
-    return {
-      deadlineCount: copy.deadlines.length,
-      blockCount: copy.studyBlocks.length,
-      deadlines: copy.deadlines.slice(0, maxRows).map(({ title, subject, dueDate, completed, snoozedUntil }) =>
-        ({ title, subject, dueDate, completed, snoozedUntil })),
-      blocks: copy.studyBlocks.slice(0, maxRows).map(({ title, day, start, end }) => ({ title, day, start, end })),
-      preferredStudyHours: copy.preferredStudyHours,
-    };
+    return copy;
   } catch { throw new Error(invalidFile); }
 }
+
+export function inspectManualPlannerCopy(bytes: Uint8Array) {
+  const copy = decodeManualPlannerCopy(bytes);
+  const maxRows = 10;
+  return {
+    deadlineCount: copy.deadlines.length,
+    blockCount: copy.studyBlocks.length,
+    deadlines: copy.deadlines.slice(0, maxRows).map(({ title, subject, dueDate, completed, snoozedUntil }) =>
+      ({ title, subject, dueDate, completed, snoozedUntil })),
+    blocks: copy.studyBlocks.slice(0, maxRows).map(({ title, day, start, end }) => ({ title, day, start, end })),
+    preferredStudyHours: copy.preferredStudyHours,
+  };
+}
+
+type ManualPlannerRestore =
+  | { kind: 'empty' }
+  | { kind: 'occupied' }
+  | { kind: 'restored'; copy: ReturnType<typeof decodeManualPlannerCopy> };
 
 export function openDraftStore(factory: IDBFactory): Promise<{
   read: () => Promise<DraftTask[]>;
   prepareManualCopy: () => Promise<ReturnType<typeof plannerCopyFromKeys>>;
+  restoreManualCopy: (bytes: Uint8Array) => Promise<ManualPlannerRestore>;
   readStudyBlocks: () => Promise<StudyBlock[]>;
   updateStudyBlocks: (change: StudyBlockChange) => Promise<StudyBlock[]>;
   readStudyHours: () => Promise<StudyHours | null>;
@@ -364,6 +375,33 @@ export function openDraftStore(factory: IDBFactory): Promise<{
           };
         });
       }
+      async function restoreManualCopy(bytes: Uint8Array): Promise<ManualPlannerRestore> {
+        // Decode before opening the transaction. Nothing can write an unreviewed
+        // field or use a mutable byte buffer after this synchronous decode.
+        const copy = decodeManualPlannerCopy(bytes);
+        if (!copy.deadlines.length && !copy.studyBlocks.length && !copy.preferredStudyHours) return { kind: 'empty' };
+        return new Promise((finish, fail) => {
+          const tx = db.transaction('planner', 'readwrite');
+          const table = tx.objectStore('planner');
+          const checks = [table.count('drafts'), table.count(studyBlocksKey), table.count(studyHoursKey)];
+          let remaining = checks.length;
+          let outcome: ManualPlannerRestore = { kind: 'occupied' };
+          tx.onabort = () => fail(new Error('Could not finish local restore. Nothing was restored.'));
+          tx.oncomplete = () => finish(outcome);
+          for (const request of checks) {
+            request.onsuccess = () => {
+              remaining--;
+              if (remaining !== 0 || checks.some(check => check.result !== 0)) return;
+              try {
+                if (copy.deadlines.length) table.add(copy.deadlines, 'drafts');
+                if (copy.studyBlocks.length) table.add(copy.studyBlocks, studyBlocksKey);
+                if (copy.preferredStudyHours) table.add(copy.preferredStudyHours, studyHoursKey);
+                outcome = { kind: 'restored', copy };
+              } catch { tx.abort(); }
+            };
+          }
+        });
+      }
       function readStudyHours(): Promise<StudyHours | null> {
         return new Promise((finish, fail) => {
           const tx = db.transaction('planner', 'readonly');
@@ -384,7 +422,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
         });
       }
       resolve({
-        read: () => access(), update: change => access(change), prepareManualCopy,
+        read: () => access(), update: change => access(change), prepareManualCopy, restoreManualCopy,
         removeCompleted: async reviewed => {
           if (reviewed.length === 0 || reviewed.length > MAX_DRAFTS) throw new Error(changedCompleted);
           return access({ kind: 'remove-completed', reviewed: reviewed.map(draft => ({ ...draft })) });
