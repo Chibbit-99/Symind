@@ -127,6 +127,16 @@ async function runSmoke() {
       document.querySelector('#note-create button').click();
     `);
     await expectNotesStatus('Trial note saved.');
+    const beforeClosingCreated = bridgeInvocations;
+    await contents.executeJavaScript("document.querySelector('#note-close').click()");
+    await expectNotesStatus('Trial note closed.');
+    assert.deepEqual(await contents.executeJavaScript(`[
+      document.querySelector('#note-detail').hidden,
+      document.querySelector('#note-detail-title').textContent,
+      document.querySelector('#note-detail-body').textContent,
+      document.activeElement.id,
+    ]`), [true, '', '', 'note-list']);
+    assert.equal(bridgeInvocations, beforeClosingCreated, 'Closing a new note without a result opener is local.');
     await contents.executeJavaScript("document.querySelector('#note-list').click()");
     await expectNotesStatus('Showing 2 notes.');
     await contents.executeJavaScript(`
@@ -173,6 +183,10 @@ async function runSmoke() {
     ]`), [draft, concurrentText, true]);
     await contents.executeJavaScript("document.querySelector('#note-use-latest').click()");
     await expectNotesStatus('Latest revision selected. Your draft is unchanged. Save when ready.');
+    assert.deepEqual(await contents.executeJavaScript(`[
+      document.querySelector('#note-latest-title').textContent,
+      document.querySelector('#note-latest-body').textContent,
+    ]`), ['', ''], 'The dismissed comparison no longer retains its contents in the DOM.');
     const beforeExplicitSave = openStudyStore(archivePath, { readOnly: true });
     try { assert.equal(beforeExplicitSave.read(createdId).body, concurrentText); }
     finally { beforeExplicitSave.close(); }
@@ -542,6 +556,16 @@ async function runSmoke() {
       await enterOn('#notes-results li:first-child button');
       await expectNotesStatus('Note opened.');
       assert.equal(await inNotes("document.querySelector('#note-detail-body').textContent"), 'Outside the date.');
+      const beforeClosingDated = bridgeInvocations;
+      await enterOn('#note-close');
+      await expectNotesStatus('Trial note closed.');
+      assert.deepEqual(await visibleTitles(), ['Synthetic note after selected date']);
+      assert.deepEqual(await inNotes(`[
+        document.querySelector('#note-day').value,
+        document.querySelector('#notes-pages').hidden,
+        document.activeElement === document.querySelector('#notes-results li:first-child button'),
+      ]`), ['2027-03-15', false, true]);
+      assert.equal(bridgeInvocations, beforeClosingDated, 'Closing the reader does not refresh the date scope or page.');
       await enterOn('#note-day-clear');
       await expectNotesStatus('Showing 30 notes.');
       assert.equal(await inNotes("document.querySelector('#note-day').value"), '');
@@ -629,8 +653,44 @@ async function runSmoke() {
       ]`), [true, '', false, unsavedEdit, unsavedCreate]);
       assert.equal(bridgeInvocations, beforeFindCalls, 'Find never calls the notes or archive bridge.');
 
+      assert.deepEqual(await inNotes(`(() => {
+        const close = document.querySelector('#note-close');
+        close.click(); // A delayed click must not discard the currently open edit.
+        return [close.hidden, document.querySelector('#note-edit-form').hidden, document.querySelector('#note-edit-body').value];
+      })()`), [true, false, unsavedEdit]);
+      assert.equal(bridgeInvocations, beforeFindCalls);
       await inNotes("document.querySelector('#note-edit-cancel').click()");
       await expectNotesStatus('Draft discarded.');
+      await enterOn('#note-find-open');
+      await findText(literal);
+      await enterOn('#note-remove');
+      await expectNotesStatus('Review the saved trial note before removing it.');
+      const beforeCloseCalls = bridgeInvocations;
+      await enterOn('#note-close');
+      await expectNotesStatus('Trial note closed.');
+      assert.deepEqual(await visibleTitles(), [focusedTitle]);
+      assert.deepEqual(await inNotes(`[
+        document.querySelector('#note-detail').hidden,
+        document.querySelector('#note-detail-title').textContent,
+        document.querySelector('#note-detail-body').textContent,
+        document.querySelector('#note-find-form').hidden,
+        document.querySelector('#note-find-input').value,
+        document.querySelector('#note-find-status').textContent,
+        document.querySelector('#note-remove-review').hidden,
+        document.querySelector('#note-remove-title').textContent,
+        document.querySelector('#note-latest-title').textContent,
+        document.querySelector('#note-latest-body').textContent,
+        document.querySelector('#note-title').value,
+        document.querySelector('#note-query').value,
+        document.activeElement === document.querySelector('#notes-results li:first-child button'),
+      ]`), [true, '', '', true, '', '', true, '', '', '', unsavedCreate, focusedTitle, true]);
+      await inNotes("document.querySelector('#note-remove-confirm').click()");
+      assert.equal(bridgeInvocations, beforeCloseCalls, 'Reader dismissal and any old review add no IPC.');
+      assert.deepEqual(await readFile(archivePath), beforeFindBytes);
+      await pressEnter();
+      await expectNotesStatus('Note opened.');
+      assert.deepEqual(await findState(), ['', null, null, bodyToFind]);
+      assert.equal(bridgeInvocations, beforeCloseCalls + 1, 'Only the explicit reopen reads the note.');
       await enterOn('#note-find-open');
       await findText(literal);
       await inNotes(`document.querySelector('#note-query').value = ${JSON.stringify(updatedTitle)}; undefined;`);
@@ -639,8 +699,9 @@ async function runSmoke() {
       assert.deepEqual(await inNotes(`[
         document.querySelector('#note-find-form').hidden,
         document.querySelector('#note-find-input').value,
+        document.querySelector('#note-detail-title').textContent,
         document.querySelector('#note-detail-body').textContent,
-      ]`), [true, '', '']);
+      ]`), [true, '', '', '']);
       await enterOn('#notes-results li:first-child button');
       await expectNotesStatus('Note opened.');
       assert.deepEqual(await findState(), ['', null, null, savedImeNote.body]);

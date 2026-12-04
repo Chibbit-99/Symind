@@ -24,6 +24,7 @@
   const findPrevious = document.querySelector('#note-find-previous');
   const findNext = document.querySelector('#note-find-next');
   const findClose = document.querySelector('#note-find-close');
+  const close = document.querySelector('#note-close');
   const edit = document.querySelector('#note-edit');
   const remove = document.querySelector('#note-remove');
   const removeReview = document.querySelector('#note-remove-review');
@@ -38,9 +39,12 @@
   const conflict = document.querySelector('#note-conflict');
   const review = document.querySelector('#note-review');
   const latest = document.querySelector('#note-latest');
+  const latestTitle = document.querySelector('#note-latest-title');
+  const latestBody = document.querySelector('#note-latest-body');
   const useLatest = document.querySelector('#note-use-latest');
   let pending = false;
   let selected;
+  let noteOpener;
   let revision;
   let reviewed;
   let lastFilter;
@@ -144,6 +148,8 @@
   const clearConflict = () => {
     conflict.hidden = true;
     latest.hidden = true;
+    latestTitle.textContent = '';
+    latestBody.textContent = '';
     editSave.disabled = false;
     reviewed = undefined;
   };
@@ -152,15 +158,18 @@
     removeTitle.textContent = '';
     removeReview.hidden = true;
   }
-  function clearRemovedDetail() {
+  function clearReader() {
     selected = undefined;
+    noteOpener = undefined;
     revision = undefined;
+    clearRemoval();
     clearConflict();
     detailTitle.textContent = '';
     detail.hidden = true;
     resetFind();
-    document.querySelector('#note-latest-title').textContent = '';
-    document.querySelector('#note-latest-body').textContent = '';
+  }
+  function clearRemovedDetail() {
+    clearReader();
     results.replaceChildren();
     clearPages();
   }
@@ -169,6 +178,7 @@
     editForm.hidden = true;
     edit.hidden = false;
     remove.hidden = false;
+    close.hidden = false;
     clearConflict();
   }
 
@@ -216,7 +226,8 @@
     return null;
   }
 
-  function showNote(note, focus) {
+  function showNote(note, focus, opener) {
+    if (opener || selected?.id !== note.id) noteOpener = opener;
     clearRemoval();
     selected = note;
     detailTitle.textContent = note.title;
@@ -242,7 +253,7 @@
           const result = await request({ operation: 'read', id: note.id });
           if (scope && !dayStillCurrent(scope)) { invalidateDay(); return; }
           if (!result) return;
-          showNote(result.note, true);
+          showNote(result.note, true, button);
           status.textContent = 'Note opened.';
         });
       });
@@ -326,6 +337,14 @@
     });
   });
 
+  close.addEventListener('click', () => {
+    if (pending || editing() || close.hidden || !readingNote()) return;
+    const returnFocus = noteOpener?.isConnected && results.contains(noteOpener) && !noteOpener.disabled ? noteOpener : recent;
+    clearReader();
+    status.textContent = 'Trial note closed.';
+    returnFocus.focus();
+  });
+
   edit.addEventListener('click', () => {
     if (pending || !selected || detail.hidden) return;
     clearRemoval();
@@ -334,6 +353,7 @@
     editBody.value = selected.body;
     edit.hidden = true;
     remove.hidden = true;
+    close.hidden = true;
     editForm.hidden = false;
     editTitle.focus();
   });
@@ -420,8 +440,8 @@
     const result = await request({ operation: 'read', id: selected.id });
     if (!result) return;
     reviewed = result.note;
-    document.querySelector('#note-latest-title').textContent = reviewed.title;
-    document.querySelector('#note-latest-body').textContent = reviewed.body;
+    latestTitle.textContent = reviewed.title;
+    latestBody.textContent = reviewed.body;
     latest.hidden = false;
     status.textContent = 'Latest saved version shown below your draft. Your draft is unchanged.';
     useLatest.focus();
@@ -447,11 +467,8 @@
       const result = await request(input);
       if (scope && !dayStillCurrent(scope)) { invalidateDay(); return; }
       if (!result) return;
-      clearRemoval();
-      if (!editing()) {
-        detail.hidden = true;
-        resetFind();
-      }
+      if (editing()) clearRemoval();
+      else clearReader();
       lastFilter = input.operation === 'browse' ? { ...input, cursor: null } : input;
       showListing(result, input, scope);
     });
