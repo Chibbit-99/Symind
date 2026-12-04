@@ -24,6 +24,15 @@ export type StudyBlockChange =
   | { kind: 'add'; block: StudyBlock }
   | { kind: 'remove'; id: string }
   | { kind: 'edit'; id: string; expected: StudyBlockDetails; input: StudyBlockDetails };
+export const MAX_WEEK_DEADLINES = 5;
+export type ReviewedStudyWeek = {
+  selected: readonly DraftTask[];
+  hours: StudyHours;
+  existingBlocks: readonly StudyBlock[];
+  sessions: readonly { deadlineId: string; block: StudyBlock }[];
+};
+type SaveStudyWeekResult = { kind: 'added'; blocks: StudyBlock[] } | { kind: 'stale' | 'capacity' | 'invalid' };
+
 export type ReviewedStudyBlockCopy = { source: StudyBlock; day: string; id: string };
 type StudyBlockMutation = StudyBlockChange | ({ kind: 'copy'; mayWrite: () => boolean } & ReviewedStudyBlockCopy);
 const wallTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
@@ -341,6 +350,46 @@ export function inspectManualPlannerCopy(bytes: Uint8Array) {
   };
 }
 
+function prepareStudyWeekBatch(
+  review: ReviewedStudyWeek, drafts: DraftTask[], hours: StudyHours | null, blocks: StudyBlock[],
+): SaveStudyWeekResult {
+  if (!Array.isArray(drafts) || drafts.length > MAX_DRAFTS || !Array.isArray(blocks) ||
+      blocks.length > MAX_STUDY_BLOCKS || blocks.length !== review.existingBlocks.length ||
+      !hours || hours.start !== review.hours.start || hours.end !== review.hours.end ||
+      blocks.some((block, index) => {
+        const expected = review.existingBlocks[index];
+        return !expected || block.id !== expected.id || !sameBlockDetails(block, expected);
+      })) return { kind: 'stale' };
+  if (review.selected.length === 0 || review.selected.length > MAX_WEEK_DEADLINES ||
+      review.sessions.length === 0 || review.sessions.length > review.selected.length) return { kind: 'invalid' };
+  const byId = new Map(drafts.map(task => [task.id, task]));
+  const expected = new Map(review.selected.map(task => [task.id, task]));
+  if (byId.size !== drafts.length || expected.size !== review.selected.length ||
+      review.selected.some(task => {
+        const current = byId.get(task.id);
+        return !current || current.completed || task.completed || current.snoozedUntil !== task.snoozedUntil ||
+          !sameDraftDetails(current, task);
+      })) return { kind: 'stale' };
+  if (blocks.length + review.sessions.length > MAX_STUDY_BLOCKS) return { kind: 'capacity' };
+  const blockIds = new Set(blocks.map(block => block.id));
+  if (blockIds.size !== blocks.length) return { kind: 'stale' };
+  const scheduledIds = new Set<string>();
+  const result = [...blocks];
+  try {
+    for (const { deadlineId, block } of review.sessions) {
+      const task = expected.get(deadlineId);
+      const next = validateStudyBlock(block);
+      if (!task || scheduledIds.has(deadlineId) || next.title !== task.title || next.day >= task.dueDate ||
+          blockIds.has(next.id) || next.start < hours.start || next.end > hours.end ||
+          overlappingStudyBlocks(next, result).length) return { kind: 'invalid' };
+      scheduledIds.add(deadlineId);
+      blockIds.add(next.id);
+      result.push(next);
+    }
+  } catch { return { kind: 'invalid' }; }
+  return { kind: 'added', blocks: result };
+}
+
 type ManualPlannerRestore =
   | { kind: 'empty' }
   | { kind: 'occupied' }
@@ -353,6 +402,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
   readStudyBlocks: () => Promise<StudyBlock[]>;
   updateStudyBlocks: (change: StudyBlockChange) => Promise<StudyBlock[]>;
   copyStudyBlock: (review: ReviewedStudyBlockCopy, mayWrite: () => boolean) => Promise<StudyBlock[]>;
+  saveStudyWeek: (review: ReviewedStudyWeek, mayWrite: () => boolean) => Promise<SaveStudyWeekResult>;
   readStudyHours: () => Promise<StudyHours | null>;
   writeStudyHours: (value: StudyHours | null) => Promise<void>;
   update: (change: DraftChange) => Promise<DraftTask[]>;
@@ -417,6 +467,36 @@ export function openDraftStore(factory: IDBFactory): Promise<{
               tx.abort();
             }
           };
+        });
+      }
+      function saveStudyWeek(review: ReviewedStudyWeek, mayWrite: () => boolean): Promise<SaveStudyWeekResult> {
+        // Own only bounded values, before awaiting IndexedDB or running the display guard.
+        if (review.selected.length > MAX_WEEK_DEADLINES || review.sessions.length > MAX_WEEK_DEADLINES ||
+            review.existingBlocks.length > MAX_STUDY_BLOCKS) return Promise.resolve({ kind: 'invalid' });
+        const snapshot = {
+          selected: review.selected.map(task => ({ ...task })), hours: { ...review.hours },
+          existingBlocks: review.existingBlocks.map(block => ({ ...block })),
+          sessions: review.sessions.map(({ deadlineId, block }) => ({ deadlineId, block: { ...block } })),
+        };
+        return new Promise((finish, fail) => {
+          const tx = db.transaction('planner', 'readwrite');
+          const table = tx.objectStore('planner');
+          const drafts = table.get('drafts'), hours = table.get(studyHoursKey), blocks = table.get(studyBlocksKey);
+          let remaining = 3;
+          let outcome: SaveStudyWeekResult = { kind: 'stale' };
+          tx.oncomplete = () => finish(outcome);
+          tx.onabort = () => fail(new Error('Could not add the reviewed study sessions.'));
+          for (const request of [drafts, hours, blocks]) {
+            request.onsuccess = () => {
+              if (--remaining !== 0) return;
+              try {
+                outcome = prepareStudyWeekBatch(snapshot, drafts.result ?? [], storedStudyHours(hours.result), blocks.result ?? []);
+                if (outcome.kind !== 'added') return;
+                if (!mayWrite()) { outcome = { kind: 'stale' }; return; }
+                table.put(outcome.blocks, studyBlocksKey);
+              } catch { tx.abort(); }
+            };
+          }
         });
       }
       function prepareManualCopy(): Promise<ReturnType<typeof plannerCopyFromKeys>> {
@@ -495,7 +575,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
         readStudyBlocks: () => accessStudyBlocks(), updateStudyBlocks: change => accessStudyBlocks(change),
         copyStudyBlock: ({ source, day, id }, mayWrite) =>
           accessStudyBlocks({ kind: 'copy', source: { ...source }, day, id, mayWrite }),
-        readStudyHours, writeStudyHours, close: () => db.close(),
+        readStudyHours, writeStudyHours, saveStudyWeek, close: () => db.close(),
       });
     };
   });

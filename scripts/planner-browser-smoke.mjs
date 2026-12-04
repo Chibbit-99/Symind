@@ -25,6 +25,7 @@ async function assertOwnerPresentationCleared(page) {
     'next-study-status', 'study-block-list', 'study-slot-status', 'draft-capacity', 'study-block-capacity',
     'subject-rename-scope', 'subject-rename-items', 'study-block-copy-source',
     'manual-week-status', 'manual-week-results', 'manual-week-choices', 'draft-search-status',
+    'manual-week-review-scope', 'manual-week-review-rows',
     'deadline-prep-status', 'deadline-prep-results',
     'calendar-saved-items', 'calendar-saved-meta', 'saved-calendar-agenda-status', 'saved-calendar-agenda-imported',
     'saved-calendar-agenda-items', 'weekly-saved-file-status', 'draft-cleanup-scope', 'draft-cleanup-items', 'manual-planner-copy-status',
@@ -1994,6 +1995,10 @@ try {
     const minutes = week.getByRole('spinbutton', { name: 'Minutes per deadline (5–120)', exact: true });
     const status = week.getByRole('status');
     const rows = week.getByRole('list', { name: 'Manual weekly suggestions', exact: true }).getByRole('listitem');
+    const reviewOpen = week.getByRole('button', { name: 'Review adding these sessions', exact: true });
+    const review = week.getByRole('region', { name: 'Review adding manual study sessions', exact: true });
+    const cancel = review.getByRole('button', { name: 'Cancel adding sessions', exact: true });
+    const confirm = review.getByRole('button', { name: 'Add reviewed sessions', exact: true });
     const long = 'Synthetic long deadline <weekly> '.padEnd(160, 'W');
     const completed = 'Synthetic completed weekly deadline';
     const deferred = 'Synthetic postponed weekly deadline';
@@ -2079,6 +2084,25 @@ try {
       assert.equal(await title.inputValue(), 'Synthetic unsaved manual block');
       assert.equal(await weekPage.locator('#study-block-list li').count(), 1);
       assert.equal(await solo.getByRole('status').textContent(), soloResult);
+      await reviewOpen.press('Enter');
+      await assertFocused(cancel);
+      await review.getByText('Add 2 manual study block(s) to this browser only. 1 requested session(s) that did not fit will not be added.',
+        { exact: true }).waitFor();
+      assert.deepEqual(await review.getByRole('listitem').allTextContents(), [
+        orderedLabels[0].replace(/ · Due .*$/, '') + ' · 2027-03-10 · 09:30–10:00 local time',
+        orderedLabels[1].replace(/ · Due .*$/, '') + ' · 2027-03-10 · 10:00–10:30 local time',
+      ]);
+      await assertNarrowOwnerReflow(weekPage, [review, review.getByRole('listitem').first()]);
+      await cancel.press('Enter');
+      await assertFocused(reviewOpen);
+      assert.equal(await rows.count(), 3);
+      await reviewOpen.press('Enter');
+      await weekPage.clock.setFixedTime(new Date('2027-03-10T09:35:01Z'));
+      await confirm.press('Enter');
+      await status.getByText('The reviewed plan is no longer current. Nothing was added. Preview it again.', { exact: true }).waitFor();
+      assert.equal(await rows.count(), 0);
+      assert.deepEqual(await weekPage.evaluate(() => window.weekTrace.calls), []);
+      await weekPage.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
       await minutes.fill('35');
       assert.equal(await rows.count(), 0);
       await preview.press('Enter');
@@ -2098,13 +2122,99 @@ try {
     await weekPage.getByRole('button', { name: 'Reopen: ' + long, exact: true }).waitFor();
     assert.equal(await rows.count(), 0);
     assert.equal(await options.count(), 2);
+    await minutes.fill('30');
     await preview.press('Enter');
-    await rows.first().waitFor();
-    await weekPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
-    await assertOwnerPresentationCleared(weekPage);
-    assert.equal(await weekPage.locator('#manual-week-minutes').inputValue(), '25');
+    await reviewOpen.press('Enter');
+    await confirm.press('Enter');
+    await status.getByText('Finish or cancel other planner edits, then review again. Nothing was added.', { exact: true }).waitFor();
+    assert.equal(await title.inputValue(), 'Synthetic unsaved manual block');
+    assert.equal(await weekPage.locator('#study-block-list li').count(), 1);
+    await title.fill('');
+
+    const competing = await weekContext.newPage();
+    await competing.goto(origin);
+    await competing.getByText('Signed in as the owner.', { exact: true }).waitFor();
+    await weekPage.bringToFront();
+    await preview.press('Enter');
+    await reviewOpen.press('Enter');
+    await competing.evaluate(() => new Promise((resolve, reject) => {
+      const open = indexedDB.open('symind-browser-drafts', 1);
+      open.onerror = () => reject(new Error('Synthetic other-tab planner is unavailable.'));
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction('planner', 'readwrite');
+        tx.oncomplete = () => { db.close(); resolve(undefined); };
+        tx.onabort = () => { db.close(); reject(new Error('Synthetic hours update aborted.')); };
+        tx.objectStore('planner').put({ start: '09:00', end: '10:45' }, 'study-hours');
+      };
+    }));
+    await confirm.press('Enter');
+    await status.getByText('The reviewed plan is no longer current. Nothing was added. Preview it again.', { exact: true }).waitFor();
+    assert.equal(await weekPage.locator('#study-block-list li').count(), 1);
+
+    const reloadOwnerPage = async () => {
+      const reads = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+        const response = await weekPage.waitForResponse(candidate =>
+          candidate.url() === origin + path && candidate.request().method() === 'GET');
+        assert.equal(response.status(), 200);
+        assert.equal(await response.finished(), null);
+      });
+      await Promise.all([...reads, weekPage.reload()]);
+      await weekPage.getByText('Signed in as the owner.', { exact: true }).waitFor();
+    };
+    await reloadOwnerPage();
+    const chooseAll = async () => {
+      await options.first().waitFor();
+      assert.equal(await options.count(), 2);
+      for (const option of await options.all()) await option.check();
+    };
+    await chooseAll();
+    requests.length = 0;
+    weekPage.on('request', observe);
+    await weekPage.evaluate(() => {
+      const transaction = IDBDatabase.prototype.transaction;
+      window.weekCommitTrace = { modes: [], restore() { IDBDatabase.prototype.transaction = transaction; } };
+      IDBDatabase.prototype.transaction = function (stores, mode, ...args) {
+        window.weekCommitTrace.modes.push(mode ?? 'readonly');
+        return transaction.call(this, stores, mode, ...args);
+      };
+    });
+    try {
+      await minutes.fill('30');
+      await preview.press('Enter');
+      await reviewOpen.press('Enter');
+      await confirm.press('Enter');
+      await status.getByText('Added 2 manual study block(s) in this browser. No calendar was changed.', { exact: true }).waitFor();
+      assert.equal(await weekPage.locator('#study-block-list li').count(), 3);
+      await weekPage.locator('#study-block-list').getByText(/09:30–10:00/).waitFor();
+      await weekPage.locator('#study-block-list').getByText(/10:00–10:30/).waitFor();
+      assert.deepEqual(await weekPage.evaluate(() => window.weekCommitTrace.modes), ['readwrite']);
+      assert.deepEqual(requests, []);
+    } finally {
+      weekPage.off('request', observe);
+      await weekPage.evaluate(() => { window.weekCommitTrace.restore(); delete window.weekCommitTrace; });
+    }
+    await reloadOwnerPage();
+    await chooseAll();
+    assert.equal(await weekPage.locator('#study-block-list li').count(), 3);
+    await minutes.fill('5');
+    await preview.press('Enter');
+    await reviewOpen.press('Enter');
+    {
+      requests.length = 0;
+      weekPage.on('request', observe);
+      try {
+        await weekPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+        await weekPage.locator('#manual-week-review-confirm').dispatchEvent('click');
+        await assertOwnerPresentationCleared(weekPage);
+        assert.equal(await weekPage.locator('#manual-week-minutes').inputValue(), '25');
+        assert.deepEqual(requests, []);
+      } finally {
+        weekPage.off('request', observe);
+      }
+    }
     assert.deepEqual(outside, []);
-    console.log('Browser manual weekly preview: shared slots, shortfall, keyboard/320px, stale and lock clearing, zero IDB/HTTP.');
+    console.log('Browser manual weekly plan: zero I/O for preview/review/cancel, expiry and cross-tab refusal, atomic local add, reload and lock.');
   } finally {
     await weekContext.close();
   }

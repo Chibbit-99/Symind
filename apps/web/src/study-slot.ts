@@ -1,5 +1,5 @@
-import { isLocalDay, localDay, MAX_DRAFTS, MAX_STUDY_BLOCKS, orderedStudyBlocks, tasksForView } from './planner-store.ts';
-import type { DraftTask, StudyBlock, StudyHours } from './planner-store.ts';
+import { isLocalDay, localDay, MAX_DRAFTS, MAX_STUDY_BLOCKS, MAX_WEEK_DEADLINES, orderedStudyBlocks, tasksForView } from './planner-store.ts';
+import type { DraftTask, ReviewedStudyWeek, StudyBlock, StudyHours } from './planner-store.ts';
 
 type ProposedSlot = { kind: 'slot'; day: string; start: string; end: string };
 type PrepareSlot = (slot: ProposedSlot) => 'prepared' | 'dirty' | 'unavailable';
@@ -93,8 +93,6 @@ export function previewPrepSessions(
   return { slots, shortfall: requested - slots.length };
 }
 
-const MAX_WEEK_DEADLINES = 5;
-
 function weeklyCandidates(tasks: readonly DraftTask[], now: Date): DraftTask[] {
   if (tasks.length > MAX_DRAFTS || !Number.isFinite(now.getTime())) return [];
   const today = localDay(now);
@@ -131,23 +129,74 @@ export function previewManualStudyWeek(
   });
 }
 
-export function wireManualStudyWeek(panel: HTMLElement) {
+type ManualWeekPlan = NonNullable<ReturnType<typeof previewManualStudyWeek>>;
+type WeekSnapshot = { plan: ManualWeekPlan; hours: StudyHours; blocks: StudyBlock[]; duration: number };
+type SaveWeek = (review: ReviewedStudyWeek, mayWrite: () => boolean) =>
+  Promise<'added' | 'stale' | 'capacity' | 'invalid' | 'blocked' | 'failed'>;
+
+export function manualWeekIsCurrent(
+  plan: ManualWeekPlan, hours: StudyHours, blocks: readonly StudyBlock[], duration: number, now: Date,
+): boolean {
+  const tasks = plan.map(row => row.task);
+  const recalculated = previewManualStudyWeek(tasks, tasks.map(task => task.id), hours, blocks, duration, now);
+  return Boolean(recalculated?.length === plan.length && plan.every(({ task, slot }, index) => {
+    const current = recalculated[index];
+    if (current?.task.id !== task.id) return false;
+    const suggestion = current.slot;
+    if (!slot || !suggestion) return slot === suggestion;
+    return slot.day === suggestion.day && slot.start === suggestion.start && slot.end === suggestion.end;
+  }));
+}
+
+export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
   const form = panel.querySelector<HTMLFormElement>('#manual-week-form');
   const fieldset = form?.querySelector('fieldset');
   const choices = form?.querySelector<HTMLElement>('#manual-week-choices');
   const duration = form?.querySelector<HTMLInputElement>('#manual-week-minutes');
   const status = panel.querySelector<HTMLElement>('#manual-week-status');
   const results = panel.querySelector<HTMLElement>('#manual-week-results');
-  if (!form || !fieldset || !choices || !duration || !status || !results) return null;
+  const openReview = panel.querySelector<HTMLButtonElement>('#manual-week-review-open');
+  const reviewPanel = panel.querySelector<HTMLElement>('#manual-week-review');
+  const reviewScope = panel.querySelector<HTMLElement>('#manual-week-review-scope');
+  const reviewRows = panel.querySelector<HTMLElement>('#manual-week-review-rows');
+  const cancel = panel.querySelector<HTMLButtonElement>('#manual-week-review-cancel');
+  const confirm = panel.querySelector<HTMLButtonElement>('#manual-week-review-confirm');
+  if (!form || !fieldset || !choices || !duration || !status || !results ||
+      !openReview || !reviewPanel || !reviewScope || !reviewRows || !cancel || !confirm) return null;
 
   let tasks: DraftTask[] | undefined;
   let hours: StudyHours | null | undefined;
   let blocks: StudyBlock[] | undefined;
   let failed = false;
+  let shown: WeekSnapshot | null = null;
+  let reviewed: WeekSnapshot | null = null;
+  let pending: object | null = null;
   const selection = () => [...choices.querySelectorAll<HTMLInputElement>('input:checked')].map(input => input.value);
+  const updateReview = () => {
+    openReview.hidden = !shown?.plan.some(row => row.slot !== null);
+    openReview.disabled = openReview.hidden || reviewed !== null || pending !== null;
+    reviewPanel.hidden = reviewed === null;
+    cancel.disabled = pending !== null;
+    confirm.disabled = pending !== null;
+  };
+  const closeReview = () => {
+    reviewed = null;
+    reviewScope.textContent = '';
+    reviewRows.replaceChildren();
+    updateReview();
+  };
   const clearResult = (message = '') => {
+    shown = null;
+    closeReview();
     results.replaceChildren();
     status.textContent = message;
+  };
+  const current = (snapshot: WeekSnapshot) => {
+    const ids = selection();
+    return !panel.hidden && document.visibilityState === 'visible' && shown === snapshot &&
+      duration.valueAsNumber === snapshot.duration && ids.length === snapshot.plan.length &&
+      snapshot.plan.every(row => ids.includes(row.task.id)) &&
+      manualWeekIsCurrent(snapshot.plan, snapshot.hours, snapshot.blocks, snapshot.duration, new Date());
   };
   const refresh = () => {
     const previous = new Set(selection());
@@ -180,7 +229,8 @@ export function wireManualStudyWeek(panel: HTMLElement) {
   });
   form.addEventListener('submit', event => {
     event.preventDefault();
-    if (panel.hidden || fieldset.disabled || !tasks || !hours || !blocks || document.visibilityState !== 'visible') return;
+    if (panel.hidden || fieldset.disabled || pending || !tasks || !hours || !blocks ||
+        document.visibilityState !== 'visible') return;
     const now = new Date();
     const ids = selection();
     if (ids.length === 0 || ids.length > MAX_WEEK_DEADLINES) {
@@ -202,19 +252,88 @@ export function wireManualStudyWeek(panel: HTMLElement) {
       return li;
     });
     const placed = plan.filter(item => item.slot !== null).length;
+    shown = {
+      plan: plan.map(({ task, slot }) => ({ task: { ...task }, slot: slot ? { ...slot } : null })),
+      hours: { ...hours },
+      blocks: blocks.map(block => ({ ...block })),
+      duration: duration.valueAsNumber,
+    };
+    closeReview();
     results.replaceChildren(...rows);
     const checked = wallTime(now.getHours() * 60 + now.getMinutes());
     status.textContent = `Suggested ${placed} of ${plan.length} sessions. ${plan.length - placed} did not fit. ` +
       `Checked ${localDay(now)} at ${checked} local time. Nothing was added.`;
     status.focus();
   });
+  const stale = 'The reviewed plan is no longer current. Nothing was added. Preview it again.';
+  openReview.addEventListener('click', () => {
+    const snapshot = shown;
+    if (!snapshot || openReview.disabled || openReview.hidden) return;
+    if (!current(snapshot)) { clearResult(stale); status.focus(); return; }
+    const items = snapshot.plan.flatMap(({ task, slot }) => {
+      if (!slot) return [];
+      const item = document.createElement('li');
+      item.textContent = `${task.title} · ${slot.day} · ${slot.start}–${slot.end} local time`;
+      return [item];
+    });
+    if (!items.length) return;
+    reviewed = snapshot;
+    reviewScope.textContent = `Add ${items.length} manual study block(s) to this browser only. ` +
+      `${snapshot.plan.length - items.length} requested session(s) that did not fit will not be added.`;
+    reviewRows.replaceChildren(...items);
+    updateReview();
+    cancel.focus();
+  });
+  cancel.addEventListener('click', () => {
+    if (panel.hidden || !reviewed || pending || reviewPanel.hidden) return;
+    closeReview();
+    openReview.focus();
+  });
+  confirm.addEventListener('click', async () => {
+    const snapshot = reviewed;
+    if (panel.hidden || !snapshot || pending || reviewPanel.hidden) return;
+    if (!current(snapshot)) { clearResult(stale); status.focus(); return; }
+    const token = {};
+    pending = token;
+    updateReview();
+    try {
+      const sessions = snapshot.plan.flatMap(({ task, slot }) => slot ? [{
+        deadlineId: task.id, block: { id: crypto.randomUUID(), title: task.title, day: slot.day, start: slot.start, end: slot.end },
+      }] : []);
+      const result = await save({ selected: snapshot.plan.map(row => row.task), hours: snapshot.hours,
+        existingBlocks: snapshot.blocks, sessions }, () => pending === token && reviewed === snapshot &&
+          !reviewPanel.hidden && current(snapshot));
+      if (pending !== token || panel.hidden || document.visibilityState !== 'visible') return;
+      if (result === 'added') {
+        clearResult(`Added ${sessions.length} manual study block(s) in this browser. No calendar was changed.`);
+      } else if (result === 'blocked') {
+        closeReview();
+        status.textContent = 'Finish or cancel other planner edits, then review again. Nothing was added.';
+      } else if (result === 'capacity') {
+        clearResult('There is not enough room for all the reviewed sessions. Nothing was added.');
+      } else if (result === 'failed') {
+        clearResult('Could not save the reviewed sessions in this browser. Nothing was added.');
+      } else {
+        clearResult(stale);
+      }
+      status.focus();
+    } catch {
+      if (pending === token && !panel.hidden && document.visibilityState === 'visible') {
+        clearResult('Could not add these sessions. Preview again before trying another review.');
+        status.focus();
+      }
+    } finally {
+      if (pending === token) { pending = null; updateReview(); }
+    }
+  });
   document.addEventListener('visibilitychange', () => {
     if (panel.hidden) return;
     if (document.visibilityState === 'visible') refresh();
-    else clearResult();
+    else { pending = null; clearResult(); }
   });
   window.addEventListener('pagehide', () => {
     for (const input of choices.querySelectorAll<HTMLInputElement>('input')) input.checked = false;
+    pending = null;
     form.reset();
     clearResult();
   });
@@ -226,6 +345,7 @@ export function wireManualStudyWeek(panel: HTMLElement) {
       blocks = undefined;
       hours = undefined;
       failed = false;
+      pending = null;
       choices.replaceChildren();
       form.reset();
       refresh();

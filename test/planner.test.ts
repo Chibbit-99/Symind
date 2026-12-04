@@ -149,6 +149,75 @@ test('a changed or deleted source, late identical target, or full store aborts t
   } finally { first.close(); other.close(); }
 });
 
+test('adding a reviewed weekly batch appends every session atomically and leaves deadlines and hours unchanged', async () => {
+  const factory = new IDBFactory();
+  const local = await openDraftStore(factory);
+  const other = await openDraftStore(factory);
+  try {
+    await local.update(make('batch-a', '2027-03-12'));
+    await local.update(make('batch-b', '2027-03-13'));
+    const hours = { start: '09:00', end: '11:00' };
+    await local.writeStudyHours(hours);
+    const block = { id: 'fixed-block', title: 'Other work', day: '2027-03-10', start: '09:00', end: '09:15' };
+    await local.updateStudyBlocks({ kind: 'add', block });
+    const selected = await local.read();
+    const first = { id: 'weekly-a', title: 'Practice batch-a', day: '2027-03-10', start: '09:15', end: '09:45' };
+    const second = { id: 'weekly-b', title: 'Practice batch-b', day: '2027-03-10', start: '09:45', end: '10:15' };
+    const valid = { selected, hours, existingBlocks: [block], sessions: [
+      { deadlineId: 'batch-a', block: first }, { deadlineId: 'batch-b', block: second },
+    ] };
+    assert.deepEqual(await local.saveStudyWeek(valid, () => false), { kind: 'stale' });
+    const conflicting = { ...valid, sessions: [
+      { deadlineId: 'batch-a', block: first }, { deadlineId: 'batch-b', block: { ...second, start: '09:30' } },
+    ] };
+    assert.deepEqual(await local.saveStudyWeek(conflicting, () => true), { kind: 'invalid' });
+    assert.deepEqual(await other.readStudyBlocks(), [block]);
+    assert.deepEqual(await local.saveStudyWeek(valid, () => true), { kind: 'added', blocks: [block, first, second] });
+    assert.deepEqual(await other.readStudyBlocks(), [block, first, second]);
+    assert.deepEqual(await other.read(), selected);
+    assert.deepEqual(await other.readStudyHours(), hours);
+  } finally { local.close(); other.close(); }
+});
+
+test('changed cross-tab deadlines, hours, busy blocks or exhausted capacity leave no weekly block additions', async () => {
+  const factory = new IDBFactory();
+  const local = await openDraftStore(factory);
+  const other = await openDraftStore(factory);
+  const hours = { start: '09:00', end: '11:00' };
+  const fixed = { id: 'existing', title: 'Fixed', day: '2027-03-10', start: '09:00', end: '09:10' };
+  try {
+    await local.update(make('batch', '2027-03-12'));
+    await local.writeStudyHours(hours);
+    await local.updateStudyBlocks({ kind: 'add', block: fixed });
+    const sessions = [{ deadlineId: 'batch', block: {
+      id: 'candidate', title: 'Practice batch', day: '2027-03-10', start: '09:10', end: '09:35',
+    } }];
+    const review = async () => ({
+      selected: await local.read(), hours, existingBlocks: await local.readStudyBlocks(), sessions,
+    });
+    const refused = async (snapshot: Awaited<ReturnType<typeof review>>, expected: string) => {
+      const before = await other.readStudyBlocks();
+      assert.deepEqual(await local.saveStudyWeek(snapshot, () => true), { kind: expected });
+      assert.deepEqual(await other.readStudyBlocks(), before);
+    };
+    const beforeSnooze = await review();
+    await other.update({ kind: 'snooze', id: 'batch', today: '2027-03-10', until: '2027-03-11' });
+    await refused(beforeSnooze, 'stale');
+    await other.update({ kind: 'unsnooze', id: 'batch' });
+    const beforeHours = await review();
+    await other.writeStudyHours({ start: '09:00', end: '11:30' });
+    await refused(beforeHours, 'stale');
+    await other.writeStudyHours(hours);
+    const beforeBlock = await review();
+    await other.updateStudyBlocks({ kind: 'add', block: { ...fixed, id: 'another-block', day: '2027-03-11' } });
+    await refused(beforeBlock, 'stale');
+    for (let i = 0; i < MAX_STUDY_BLOCKS - 2; i++) {
+      await other.updateStudyBlocks({ kind: 'add', block: { ...fixed, id: `busy-${i}`, day: '2027-03-11' } });
+    }
+    await refused(await review(), 'capacity');
+  } finally { local.close(); other.close(); }
+});
+
 test('date-only input is strict and day arithmetic survives month and year boundaries', () => {
   assert.equal(isLocalDay('2027-02-29'), false);
   assert.equal(isLocalDay('2028-02-29'), true);

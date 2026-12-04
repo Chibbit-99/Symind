@@ -379,7 +379,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       restoring = locked;
       fieldset.disabled = locked || !db || busy || copySource !== null;
     },
-    acceptRestore(blocks: StudyBlock[]) { draw(blocks); receive(blocks); },
+    acceptSavedBlocks(blocks: StudyBlock[]) { draw(blocks); receive(blocks); },
     prepare(slot: Pick<StudyBlock, 'day' | 'start' | 'end'>): 'prepared' | 'dirty' | 'unavailable' {
       if (!db || busy || panel.hidden || fieldset.disabled) return 'unavailable';
       // Preserve all manual/prepared values, including partially typed native inputs.
@@ -775,7 +775,36 @@ export function wirePlanner() {
   });
   const slot = wireStudySlot(panel, proposal => studyBlocks?.prepare(proposal) ?? 'unavailable');
   const prep = wireDeadlinePrepPlan(panel);
-  const manualWeek = wireManualStudyWeek(panel);
+  const manualWeek = wireManualStudyWeek(panel, async (review, mayWrite) => {
+    if (panel.hidden || !mayWrite()) return 'stale';
+    if (!store || opening || busy || !agendaTasksReady || fieldset.disabled || !studyHours?.restoreReady() ||
+      !studyBlocks?.restoreReady() || editing || snoozing !== null || cleanupReview || renameReview ||
+      titleInput.value !== '' || subjectInput.value !== '' || due.value !== defaultDraftDay || due.validity.badInput ||
+      studyHours.dirty() || studyBlocks.dirty()) return 'blocked';
+    const attempt = session;
+    busy = true;
+    fieldset.disabled = true;
+    studyHours.lockRestore(true);
+    studyBlocks.lockRestore(true);
+    updateCleanupControls();
+    try {
+      const result = await store.saveStudyWeek(review, () => attempt === session && !panel.hidden && mayWrite() &&
+        titleInput.value === '' && subjectInput.value === '' && due.value === defaultDraftDay && !due.validity.badInput &&
+        !studyHours.dirty() && !studyBlocks.dirty());
+      if (attempt !== session) return 'stale';
+      if (result.kind === 'added') studyBlocks.acceptSavedBlocks(result.blocks);
+      return result.kind;
+    } catch { return attempt === session ? 'failed' : 'stale'; }
+    finally {
+      if (attempt === session) {
+        busy = false;
+        fieldset.disabled = false;
+        studyHours.lockRestore(false);
+        studyBlocks.lockRestore(false);
+        updateCleanupControls();
+      }
+    }
+  });
   const agenda = wireWeeklyAgenda(panel);
   const nextAction = wireNextStudyAction(panel);
   let tasks: DraftTask[] = [];
@@ -1402,7 +1431,7 @@ export function wirePlanner() {
       if (result.kind !== 'restored') return result.kind === 'occupied' ? 'occupied' : 'failed';
       tasks = result.copy.deadlines;
       studyHours.acceptRestore(result.copy.preferredStudyHours);
-      studyBlocks.acceptRestore(result.copy.studyBlocks);
+      studyBlocks.acceptSavedBlocks(result.copy.studyBlocks);
       draw();
       return 'restored';
     } catch { return attempt === session ? 'failed' : 'stale'; }
