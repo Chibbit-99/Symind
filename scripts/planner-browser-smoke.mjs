@@ -4569,7 +4569,7 @@ try {
       await startTarget();
       await add.press('Enter');
       await practicePage.evaluate(() => {
-        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+        window.dispatchEvent(new PageTransitionEvent('pagehide'));
       });
       await assertPracticeEmpty();
 
@@ -4864,6 +4864,155 @@ try {
   } finally {
     await bootstrapRace.close();
   }
+
+
+  // Explicitly synthetic PageTransitionEvents on real Chrome. This verifies
+  // Symind's privacy policy without pretending Playwright restored BFCache.
+  const historyLock = 'This tab was locked when the page was suspended. Sign in to reopen it. Locking does not delete saved drafts.';
+  const lifecycleEvent = (page, type, persisted) => page.evaluate(({ type, persisted }) => {
+    window.dispatchEvent(new PageTransitionEvent(type, { persisted }));
+  }, { type, persisted });
+  const restrictLifecycle = context => context.route('**/*', route =>
+    new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+  const ownerHistory = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  try {
+    await restrictLifecycle(ownerHistory);
+    const historyPage = await ownerHistory.newPage();
+    historyPage.setDefaultTimeout(8_000);
+    await historyPage.goto(origin);
+    await historyPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    const ownerToken = historyPage.getByLabel('Owner access token', { exact: true });
+    const signIn = async () => {
+      await ownerToken.fill(token);
+      await historyPage.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+      await historyPage.getByText('Signed in as the owner.', { exact: true }).waitFor();
+    };
+    await signIn();
+    const form = historyPage.getByRole('form', { name: 'Add a manual deadline', exact: true });
+    const titleField = historyPage.locator('#draft-form input[name="title"]');
+    const saved = 'Synthetic saved across page suspension';
+    await titleField.fill(saved);
+    await form.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
+    const savedRow = historyPage.getByRole('button', { name: 'Edit: ' + saved, exact: true });
+    await savedRow.waitFor();
+    await historyPage.locator('#study-block-capacity').getByText(/Last loaded count/).waitFor();
+    await historyPage.locator('#calendar-saved-meta').getByText('No calendar saved in this browser.', { exact: true }).waitFor();
+    await titleField.fill('Synthetic dirty input before suspension');
+    await historyPage.evaluate(() => {
+      const close = IDBDatabase.prototype.close;
+      const open = IDBFactory.prototype.open;
+      window.ownerLifecycleStorage = { closes: 0, opens: 0 };
+      IDBDatabase.prototype.close = function () {
+        if (this.name === 'symind-browser-drafts') window.ownerLifecycleStorage.closes++;
+        return close.call(this);
+      };
+      IDBFactory.prototype.open = function (...args) {
+        window.ownerLifecycleStorage.opens++;
+        return open.apply(this, args);
+      };
+    });
+    const requests = [];
+    const observe = request => requests.push(request.method());
+    historyPage.on('request', observe);
+    await lifecycleEvent(historyPage, 'pagehide', false);
+    await lifecycleEvent(historyPage, 'pageshow', false);
+    assert.equal(await savedRow.isVisible(), true);
+    assert.equal(await titleField.inputValue(), 'Synthetic dirty input before suspension');
+    assert.deepEqual(await historyPage.evaluate(() => window.ownerLifecycleStorage), { closes: 0, opens: 0 });
+    await ownerHistory.setOffline(true);
+    await historyPage.getByText('Browser offline', { exact: true }).waitFor();
+    await lifecycleEvent(historyPage, 'pagehide', true);
+    await historyPage.getByText(historyLock, { exact: true }).waitFor();
+    await assertOwnerPresentationCleared(historyPage);
+    assert.equal(await titleField.inputValue(), '');
+    assert.equal(await ownerToken.inputValue(), '');
+    assert.deepEqual(await historyPage.evaluate(() => window.ownerLifecycleStorage), { closes: 1, opens: 0 });
+    await lifecycleEvent(historyPage, 'pageshow', true);
+    await ownerHistory.setOffline(false);
+    await historyPage.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
+    await historyPage.getByText(historyLock, { exact: true }).waitFor();
+    await assertOwnerPresentationCleared(historyPage);
+    assert.deepEqual(await historyPage.evaluate(() => window.ownerLifecycleStorage), { closes: 1, opens: 0 });
+    assert.deepEqual(requests, [], 'Owner lifecycle and reconnect must neither recheck auth nor issue other requests.');
+    historyPage.off('request', observe);
+
+    await signIn();
+    await savedRow.waitFor();
+    assert.equal(await titleField.inputValue(), '');
+    await historyPage.getByRole('button', { name: 'Sign out', exact: true }).press('Enter');
+    await historyPage.getByText('Signed out.', { exact: true }).waitFor();
+    assert.equal((await ownerHistory.request.get(origin + inboxApi)).status(), 401);
+    await lifecycleEvent(historyPage, 'pagehide', true);
+    await lifecycleEvent(historyPage, 'pageshow', true);
+    await historyPage.getByText('Signed out.', { exact: true }).waitFor();
+    await assertOwnerPresentationCleared(historyPage);
+  } finally {
+    await ownerHistory.close();
+  }
+
+  for (const kind of ['session', 'login']) {
+    const pausedOwner = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+    let releasePending;
+    const held = new Promise(resolve => { releasePending = resolve; });
+    try {
+      await restrictLifecycle(pausedOwner);
+      const pendingPage = await pausedOwner.newPage();
+      pendingPage.setDefaultTimeout(8_000);
+      const path = '/api/owner/' + kind;
+      await pendingPage.addInitScript(heldPath => {
+        const read = window.fetch;
+        let opted = false;
+        window.fetch = async (resource, init) => {
+          if (resource !== heldPath || opted) return read(resource, init);
+          opted = true;
+          init.signal?.addEventListener('abort', () => { document.documentElement.dataset.lifecycleAborted = 'yes'; });
+          // Deliberately permit one late synthetic response even after the
+          // application aborts; both cancellation and the identity fence must work.
+          const reply = await read(resource, { ...init, signal: undefined });
+          requestAnimationFrame(() => { document.documentElement.dataset.lifecycleResponseDelivered = 'yes'; });
+          return reply;
+        };
+      }, path);
+      await pendingPage.route(origin + path, async route => {
+        await held;
+        await route.fulfill({ status: 200, json: { authenticated: true } });
+      }, { times: 1 });
+      const pending = pendingPage.waitForRequest(request =>
+        request.url() === origin + path && request.method() === (kind === 'session' ? 'GET' : 'POST'));
+      await pendingPage.goto(origin);
+      const ownerToken = pendingPage.locator('#owner-token');
+      const signIn = pendingPage.getByRole('button', { name: 'Sign in', exact: true });
+      if (kind === 'login') {
+        await pendingPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+        await ownerToken.fill(token);
+        await signIn.press('Enter');
+        assert.equal(await signIn.isDisabled(), true);
+      } else {
+        await ownerToken.evaluate(input => { input.value = 'Synthetic unsubmitted owner input'; });
+      }
+      await pending;
+      const extraRequests = [];
+      pendingPage.on('request', request => extraRequests.push(request.method()));
+      await lifecycleEvent(pendingPage, 'pagehide', true);
+      await pendingPage.getByText(historyLock, { exact: true }).waitFor();
+      await pendingPage.locator('html[data-lifecycle-aborted="yes"]').waitFor({ state: 'attached' });
+      assert.equal(await ownerToken.inputValue(), '');
+      assert.equal(await signIn.isEnabled(), true);
+      await assertOwnerPresentationCleared(pendingPage);
+      await lifecycleEvent(pendingPage, 'pageshow', true);
+      releasePending();
+      await pendingPage.locator('html[data-lifecycle-response-delivered="yes"]').waitFor({ state: 'attached' });
+      await pendingPage.getByText(historyLock, { exact: true }).waitFor();
+      await assertOwnerPresentationCleared(pendingPage);
+      assert.equal(await pendingPage.locator('#owner-retry-session').isVisible(), false);
+      assert.equal(await ownerToken.inputValue(), '');
+      assert.deepEqual(extraRequests, [], 'Returning a held response never starts a new owner request or reads private views.');
+    } finally {
+      releasePending();
+      await pausedOwner.close();
+    }
+  }
+  console.log('Browser owner lifecycle fixture (synthetic events): pre-suspension lock, saved drafts, late auth fencing and no automatic requests.');
 
   const recallContext = await browser.newContext({
     serviceWorkers: 'block', timezoneId: 'UTC', viewport: { width: 320, height: 780 },
