@@ -2672,7 +2672,7 @@ try {
         await locker.getByText(localNotice, { exact: true }).waitFor();
         await assertFocused(input);
         await assertOwnerPresentationCleared(locker);
-        assert.equal(await title.inputValue(), '');
+        assert.equal(await locker.locator('#draft-form [name=title]').inputValue(), '');
         assert.equal(await lock.isVisible(), false);
         assert.equal(await lockWarning.isVisible(), false);
         await locker.evaluate(() => { window.releaseLocalLockRead(); });
