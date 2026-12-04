@@ -179,6 +179,14 @@
         </form>
         <label for="draft-subject-filter">Filter by subject</label>
         <select id="draft-subject-filter" disabled><option value="">All subjects</option></select>
+        <div>
+          <label for="draft-search">Search manual deadlines</label>
+          <input id="draft-search" type="search" maxlength="160" autocomplete="off" aria-describedby="draft-search-help" disabled>
+          <button id="draft-search-clear" type="button" disabled>Clear deadline search</button>
+          <p id="draft-search-help">Search titles and subjects in the last-loaded manual list only.
+            Clear the search before renaming a subject or reviewing completed deadlines for removal.</p>
+          <p id="draft-search-status" role="status"></p>
+        </div>
         <form id="subject-rename-form" aria-label="Rename a manual subject" aria-describedby="subject-rename-help" hidden>
           <fieldset disabled>
             <legend>Rename this subject</legend>

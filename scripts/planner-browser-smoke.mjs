@@ -24,7 +24,7 @@ async function assertOwnerPresentationCleared(page) {
   for (const item of ['draft-groups', 'subjects-summary', 'subjects-status', 'weekly-agenda-days', 'weekly-preferred-status',
     'next-study-status', 'study-block-list', 'study-slot-status', 'draft-capacity', 'study-block-capacity',
     'subject-rename-scope', 'subject-rename-items', 'study-block-copy-source',
-    'manual-week-status', 'manual-week-results', 'manual-week-choices',
+    'manual-week-status', 'manual-week-results', 'manual-week-choices', 'draft-search-status',
     'deadline-prep-status', 'deadline-prep-results',
     'calendar-saved-items', 'calendar-saved-meta', 'saved-calendar-agenda-status', 'saved-calendar-agenda-imported',
     'saved-calendar-agenda-items', 'weekly-saved-file-status', 'draft-cleanup-scope', 'draft-cleanup-items', 'manual-planner-copy-status',
@@ -2436,6 +2436,200 @@ try {
     console.log('Browser manual subject rename: full review, cancellation, atomic stale refusal, reload, lock and zero requests.');
   } finally {
     await renameContext.close();
+  }
+
+  const searchContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC', viewport: { width: 320, height: 780 } });
+  try {
+    const outside = [];
+    await searchContext.route('**/*', route => {
+      const requestOrigin = new URL(route.request().url()).origin;
+      if (requestOrigin === origin) return route.continue();
+      outside.push(requestOrigin);
+      return route.abort();
+    });
+    const searchPage = await searchContext.newPage();
+    searchPage.setDefaultTimeout(8_000);
+    await searchPage.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
+    await searchPage.goto(origin);
+    await searchPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    const startup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await searchPage.waitForResponse(candidate =>
+        candidate.url() === origin + path && candidate.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await searchPage.getByLabel('Owner access token').fill(token);
+    await Promise.all([...startup, searchPage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+
+    const title = 'Synthetic Café [A]+ <test> '.padEnd(160, 'W');
+    const hidden = 'Synthetic other completed science deadline';
+    const completed = 'Synthetic completed language deadline';
+    const snoozed = 'Synthetic snoozed language deadline';
+    const science = 'General science';
+    const language = 'C++';
+    const unsaved = 'Synthetic unsaved deadline';
+    const manual = searchPage.getByRole('form', { name: 'Add a manual deadline', exact: true });
+    const draftTitle = manual.getByLabel('Title', { exact: true });
+    const seed = async (label, subject) => {
+      await draftTitle.fill(label);
+      await manual.getByLabel('Subject (optional)', { exact: true }).fill(subject);
+      await manual.getByLabel('Due date', { exact: true }).fill('2027-03-11');
+      await manual.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
+      await searchPage.getByRole('button', { name: 'Mark done: ' + label, exact: true }).waitFor();
+    };
+    await seed(title, science);
+    await seed(hidden, science);
+    await seed(completed, language);
+    await seed(snoozed, language);
+    for (const done of [hidden, completed]) {
+      await searchPage.getByRole('button', { name: 'Mark done: ' + done, exact: true }).press('Enter');
+      await searchPage.getByRole('button', { name: 'Reopen: ' + done, exact: true }).waitFor();
+    }
+    await searchPage.getByRole('button', { name: 'Snooze until tomorrow: ' + snoozed, exact: true }).press('Enter');
+    await searchPage.getByRole('button', { name: 'Unsnooze: ' + snoozed, exact: true }).waitFor();
+    await searchPage.getByLabel('Filter by subject', { exact: true }).selectOption(science);
+    const hours = searchPage.getByRole('form', { name: 'Preferred study hours', exact: true });
+    await hours.getByLabel('Start time', { exact: true }).fill('09:00');
+    await hours.getByLabel('End time', { exact: true }).fill('11:00');
+    await hours.getByRole('button', { name: 'Save study hours', exact: true }).press('Enter');
+    await searchPage.getByText('Preferred study hours saved in this browser.', { exact: true }).waitFor();
+    const week = searchPage.getByRole('region', { name: 'Preview a manual study week', exact: true });
+    await week.getByRole('checkbox', { name: title + ' · Due 2027-03-11 · ' + science, exact: true }).check();
+    await week.getByRole('button', { name: 'Preview manual week', exact: true }).press('Enter');
+    const weekRows = week.locator('#manual-week-results').getByRole('listitem');
+    await weekRows.first().waitFor();
+    const weekBefore = await weekRows.allTextContents();
+    const subjectsBefore = await searchPage.locator('#subjects-summary').innerText();
+
+    const search = searchPage.getByRole('searchbox', { name: 'Search manual deadlines', exact: true });
+    const clear = searchPage.getByRole('button', { name: 'Clear deadline search', exact: true });
+    const searchStatus = searchPage.locator('#draft-search-status');
+    const list = searchPage.locator('#draft-groups');
+    const cleanupTrigger = searchPage.getByRole('button', { name: 'Review completed deadlines for removal', exact: true });
+    const cleanup = searchPage.getByRole('region', { name: 'Review removal of completed deadlines', exact: true });
+    const rename = searchPage.getByRole('form', { name: 'Rename a manual subject', exact: true });
+    const renameInput = rename.getByLabel('New subject name', { exact: true });
+    const renameTrigger = rename.getByRole('button', { name: 'Review subject rename', exact: true });
+    const renameReview = searchPage.getByRole('region', { name: 'Review subject rename', exact: true });
+    const edit = searchPage.getByRole('form', { name: 'Edit a manual deadline', exact: true });
+    const editTitle = edit.getByLabel('Title', { exact: true });
+    const filter = searchPage.getByLabel('Filter by subject', { exact: true });
+    const oldButtons = await Promise.all(['Reopen: ', 'Edit: ', 'Remove: '].map(action =>
+      list.getByRole('button', { name: action + hidden, exact: true }).elementHandle()));
+    const requests = [];
+    const dialogs = [];
+    const recordRequest = request => requests.push(request.method());
+    const recordDialog = async dialog => { dialogs.push(dialog.type()); await dialog.dismiss(); };
+    searchPage.on('request', recordRequest);
+    searchPage.on('dialog', recordDialog);
+    await searchPage.evaluate(() => {
+      const open = IDBFactory.prototype.open, transaction = IDBDatabase.prototype.transaction;
+      window.deadlineSearchTrace = { calls: [], restore() {
+        IDBFactory.prototype.open = open;
+        IDBDatabase.prototype.transaction = transaction;
+      } };
+      IDBFactory.prototype.open = function (...args) {
+        window.deadlineSearchTrace.calls.push('open');
+        return open.apply(this, args);
+      };
+      IDBDatabase.prototype.transaction = function (...args) {
+        window.deadlineSearchTrace.calls.push('transaction');
+        return transaction.apply(this, args);
+      };
+    });
+    try {
+      await draftTitle.fill(unsaved);
+      await renameInput.fill('Synthetic unsubmitted subject name');
+      await search.fill(' cAfe\u0301 [a]+ ');
+      await search.press('Enter');
+      await assertFocused(search);
+      assert.equal(await searchStatus.textContent(), 'Showing 1 of 2 manual deadlines in this subject view.');
+      assert.equal(await list.locator('li').count(), 1);
+      assert.equal(await list.getByText(title + ' · Due 2027-03-11 · ' + science, { exact: true }).count(), 1);
+      assert.equal(await list.locator('test').count(), 0);
+      await assertNarrowOwnerReflow(searchPage, [list, list.locator('li').first()]);
+      assert.deepEqual(await weekRows.allTextContents(), weekBefore);
+      assert.equal(await searchPage.locator('#subjects-summary').innerText(), subjectsBefore);
+      assert.equal(await draftTitle.inputValue(), unsaved);
+      assert.equal(await cleanupTrigger.isDisabled(), true);
+      assert.equal(await renameTrigger.isDisabled(), true);
+      await cleanupTrigger.dispatchEvent('click');
+      await rename.dispatchEvent('submit');
+      assert.equal(await cleanup.isVisible(), false);
+      assert.equal(await renameReview.isVisible(), false);
+      for (const button of oldButtons) await button.evaluate(element => {
+        if (element.isConnected) throw new Error('Expected a detached old manual deadline control.');
+        element.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      assert.deepEqual(dialogs, []);
+      assert.equal(await edit.isVisible(), false);
+
+      await list.getByRole('button', { name: 'Edit: ' + title, exact: true }).press('Enter');
+      await editTitle.fill('Synthetic unsaved local edit');
+      assert.equal(await search.isDisabled(), true);
+      assert.equal(await clear.isDisabled(), true);
+      assert.equal(await editTitle.inputValue(), 'Synthetic unsaved local edit');
+      await edit.getByRole('button', { name: 'Cancel edit', exact: true }).press('Enter');
+      assert.equal(await searchStatus.textContent(), 'Showing 1 of 2 manual deadlines in this subject view.');
+      await clear.press('Enter');
+      await assertFocused(search);
+      assert.equal(await list.locator('li').count(), 2);
+      assert.equal(await renameInput.inputValue(), 'Synthetic unsubmitted subject name');
+
+      await cleanupTrigger.press('Enter');
+      await cleanup.waitFor();
+      await searchPage.locator('#draft-search').evaluate(input => { input.value = 'Synthetic stale raw search'; });
+      await cleanup.getByRole('button', { name: 'Permanently remove listed deadlines', exact: true }).dispatchEvent('click');
+      assert.equal(await cleanup.isVisible(), true);
+      await cleanup.getByRole('button', { name: 'Cancel removal', exact: true }).press('Enter');
+      assert.equal(await cleanupTrigger.isDisabled(), true);
+      await clear.press('Enter');
+      await renameTrigger.press('Enter');
+      await renameReview.waitFor();
+      await searchPage.locator('#draft-search').evaluate(input => { input.value = 'Synthetic stale raw search'; });
+      await renameReview.getByRole('button', { name: 'Rename listed deadlines', exact: true }).dispatchEvent('click');
+      assert.equal(await renameReview.isVisible(), true);
+      await renameReview.getByRole('button', { name: 'Cancel rename', exact: true }).press('Enter');
+      await clear.press('Enter');
+
+      await filter.selectOption('');
+      await search.fill(' c++ ');
+      assert.equal(await searchStatus.textContent(), 'Showing 2 of 4 manual deadlines in this subject view.');
+      await list.getByRole('heading', { name: 'Completed', exact: true }).waitFor();
+      await list.getByRole('heading', { name: 'Snoozed', exact: true }).waitFor();
+      assert.deepEqual(await list.locator('li > span').allTextContents(), [
+        snoozed + ' · Due 2027-03-11 · C++ · Snoozed until 2027-03-11',
+        completed + ' · Due 2027-03-11 · C++',
+      ]);
+      await search.fill('[]? not an expression');
+      assert.equal(await list.locator('li').count(), 0);
+      await search.evaluate(input => {
+        input.value = 'x'.repeat(161);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      assert.equal(await searchStatus.textContent(), 'Use up to 160 characters without control characters.');
+      assert.equal(await cleanupTrigger.isDisabled(), true);
+      await clear.press('Enter');
+      assert.equal(await list.locator('li').count(), 4);
+      assert.equal(await cleanupTrigger.isEnabled(), true);
+      assert.equal(await draftTitle.inputValue(), unsaved);
+      await search.fill('Synthetic');
+      await searchPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+      await assertOwnerPresentationCleared(searchPage);
+      assert.equal(await searchPage.locator('#draft-search').inputValue(), '');
+      assert.deepEqual(await searchPage.evaluate(() => window.deadlineSearchTrace.calls), []);
+      assert.deepEqual(requests, []);
+      assert.deepEqual(dialogs, []);
+    } finally {
+      await Promise.all(oldButtons.map(button => button.dispose()));
+      searchPage.off('request', recordRequest);
+      searchPage.off('dialog', recordDialog);
+      await searchPage.evaluate(() => { window.deadlineSearchTrace.restore(); delete window.deadlineSearchTrace; });
+    }
+    assert.deepEqual(outside, []);
+    console.log('Browser manual deadline search: literal NFC/title/subject, stale control guards, keyboard, lock and zero IDB/HTTP.');
+  } finally {
+    await searchContext.close();
   }
 
   const copyContext = await browser.newContext({ acceptDownloads: true, serviceWorkers: 'block', timezoneId: 'UTC' });
