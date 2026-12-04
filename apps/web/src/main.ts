@@ -10,6 +10,8 @@ import { wirePracticeTarget } from './practice-target.ts';
 import { wireCalendarPreview } from './calendar.ts';
 import { isHealth } from '../../../packages/shared/src/contracts.ts';
 
+const HEALTH_CHECK_TIMEOUT_MS = 8_000;
+
 function wireServiceState() {
   const badge = document.getElementById('service-status');
   const guidance = document.getElementById('offline-local-help');
@@ -20,7 +22,8 @@ function wireServiceState() {
   let offline = navigator.onLine === false;
   let needsRecheck = offline;
   let health: 'checking' | 'ready' | 'unavailable' = 'checking';
-  let active: { controller: AbortController; manual: boolean } | null = null;
+  type HealthAttempt = { controller: AbortController; manual: boolean; timer: number };
+  let active: HealthAttempt | null = null;
 
   const show = () => {
     if (guidance) guidance.hidden = !offline || !ownerVisible;
@@ -44,7 +47,10 @@ function wireServiceState() {
     const pending = active;
     active = null;
     needsRecheck = true;
-    pending?.controller.abort();
+    if (pending) {
+      window.clearTimeout(pending.timer);
+      pending.controller.abort();
+    }
   };
   const onConnectivity = () => {
     const next = navigator.onLine === false;
@@ -58,9 +64,27 @@ function wireServiceState() {
   window.addEventListener('online', onConnectivity);
   window.addEventListener('pagehide', () => { invalidate(); show(); });
 
+  const finish = (attempt: HealthAttempt, next: 'ready' | 'unavailable') => {
+    if (active !== attempt) return;
+    window.clearTimeout(attempt.timer);
+    active = null;
+    if (offline || navigator.onLine === false) { onConnectivity(); return; }
+    const handoff = attempt.manual && next === 'ready' && document.activeElement === retry;
+    health = next;
+    needsRecheck = false;
+    show();
+    if (handoff) badge.focus();
+  };
   const check = async (manual: boolean) => {
     if (active || (manual && (offline || navigator.onLine === false || retry.hidden))) return;
-    const attempt = { manual, controller: new AbortController() };
+    const controller = new AbortController();
+    const attempt: HealthAttempt = {
+      manual, controller, timer: window.setTimeout(() => {
+        // Release this attempt even if a delayed response or body ignores cancellation.
+        finish(attempt, 'unavailable');
+        controller.abort();
+      }, HEALTH_CHECK_TIMEOUT_MS),
+    };
     active = attempt;
     show();
     let next: 'ready' | 'unavailable' = 'unavailable';
@@ -71,14 +95,7 @@ function wireServiceState() {
       const body: unknown = await response.json();
       if (response.ok && isHealth(body)) next = 'ready';
     } catch { /* Transport errors do not verify the Worker. */ }
-    if (active !== attempt) return;
-    active = null;
-    if (offline || navigator.onLine === false) { onConnectivity(); return; }
-    const handoff = manual && next === 'ready' && document.activeElement === retry;
-    health = next;
-    needsRecheck = false;
-    show();
-    if (handoff) badge.focus();
+    finish(attempt, next);
   };
 
   retry.addEventListener('click', () => { void check(true); });
