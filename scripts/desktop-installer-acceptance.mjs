@@ -7,6 +7,7 @@ import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { launchAcceptance, withAcceptanceProfile } from './desktop-staged-acceptance.mjs';
+import { acceptancePayloadReceipt } from './stage-desktop-acceptance.mjs';
 import {
   assertStagedAcceptance, auditDebTestPackage, buildDebTestPackage, debRelativeInstall,
   dpkgInstall, dpkgPurge, dpkgVerify, prepareDpkgRoot, runTestTool, testPackageName,
@@ -68,11 +69,15 @@ async function archiveReceipt(root) {
   }));
 }
 
-async function verifyInstalledPayload(runtime, install, version) {
+async function verifyInstalledPayload(runtime, install, version, expectedApp) {
+  const installedApp = await acceptancePayloadReceipt(install);
+  assert.deepEqual(installedApp, expectedApp, 'Installed synthetic app files differ from the verified staging tree.');
   await assertStagedAcceptance(install, version);
   const executable = process.platform === 'win32' ? 'electron.exe' : 'electron';
   const manifest = 'resources/app/package.json';
   for (const file of [executable, manifest]) assert.equal(await digest(join(install, file)), await digest(join(runtime, file)));
+  console.log('Installed synthetic version %s: verified %d exact app files (%d bytes).',
+    version, installedApp.length, installedApp.reduce((sum, entry) => sum + entry.bytes, 0));
 }
 
 async function linuxInstall(root, env) {
@@ -88,6 +93,7 @@ async function linuxInstall(root, env) {
   const packages = [];
   try {
     for (const [runtime, version] of versions) {
+      const expectedApp = await acceptancePayloadReceipt(runtime);
       console.log(`Building a disposable amd64 Debian package ${version}.`);
       const deb = await buildDebTestPackage(runtime, version, root);
       const fingerprint = await packageFingerprint(deb);
@@ -96,7 +102,7 @@ async function linuxInstall(root, env) {
       auditDebTestPackage(deb);
       dpkgInstall(installRoot, deb, 'ci');
       dpkgVerify(installRoot, version);
-      await verifyInstalledPayload(runtime, install, version);
+      await verifyInstalledPayload(runtime, install, version, expectedApp);
       const helper = join(install, 'chrome-sandbox');
       assert.equal(await realpath(helper), helper);
       assert.equal(await digest(helper), await digest(join(runtime, 'chrome-sandbox')));
@@ -146,6 +152,7 @@ async function windowsInstall(root, env) {
   const packages = [];
   try {
     for (const [runtime, version] of versions) {
+      const expectedApp = await acceptancePayloadReceipt(runtime);
       await assertStagedAcceptance(runtime, version);
       console.log(`Compiling disposable Windows test installer ${version} with runner Inno Setup 6.`);
       runTestTool(compiler, [
@@ -157,7 +164,7 @@ async function windowsInstall(root, env) {
       console.log(`Installing Windows package ${version} (${fingerprint.bytes} bytes).`);
       runTestTool(installer, [...silent, `/DIR=${install}`]);
       assert.deepEqual(registries(), { user: true, machine: false });
-      await verifyInstalledPayload(runtime, install, version);
+      await verifyInstalledPayload(runtime, install, version, expectedApp);
       await launchAcceptance(install, root, env);
     }
     receipt = await archiveReceipt(root);
