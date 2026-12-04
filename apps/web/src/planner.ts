@@ -767,9 +767,18 @@ export function wirePlanner() {
 
   const showManualCopy = wireManualPlannerCopy(panel);
   const clearCopyInspection = wirePlannerCopyInspection(panel);
+  // The selected option, not its opaque DOM value, distinguishes the
+  // unassigned scope (null) from All ('') and real stored subject strings.
+  const subjectScope = (): string | null | undefined => {
+    const selected = filter.selectedOptions[0];
+    return selected?.hasAttribute('data-unassigned') ? null : selected?.value;
+  };
   const subjectsSummary = wireSubjectsSummary(panel, subject => {
     if (panel.hidden || filter.disabled) return;
-    filter.value = subject ?? '';
+    const option = [...filter.options].find(option => subject === null ? option.hasAttribute('data-unassigned') :
+      !option.hasAttribute('data-unassigned') && option.value === subject);
+    if (!option) return;
+    option.selected = true;
     filter.dispatchEvent(new Event('change'));
     filter.focus();
   });
@@ -872,21 +881,33 @@ export function wirePlanner() {
   let appliedQuery: string | null = '';
   // `null` is invalid, rather than a blank query that would show all rows.
   const bulkBlockedBySearch = () => appliedQuery !== '' || search.value.trim() !== '';
-  const deadlineInSearchScope = (id: string) => {
+  let drawnSubjectScope: string | null | undefined = '';
+  const inSubjectScope = (task: DraftTask, scope: string | null | undefined) =>
+    scope !== undefined && (scope === '' || task.subject === (scope ?? ''));
+  const deadlineInCurrentScope = (id: string) => {
+    const scope = subjectScope();
+    if (scope !== drawnSubjectScope) return false;
+    const task = tasks.find(task => task.id === id);
+    if (!task || !inSubjectScope(task, scope)) return false;
     if (!bulkBlockedBySearch()) return true;
     const query = appliedQuery;
-    return Boolean(query && query === deadlineSearchQuery(search.value) && tasks.some(task =>
-      task.id === id && (!filter.value || task.subject === filter.value) && matchesDeadline(task, query)));
+    return Boolean(query && query === deadlineSearchQuery(search.value) && matchesDeadline(task, query));
+  };
+  // Keep bulk actions unavailable whenever the rendered list is narrowed
+  // to unassigned deadlines, including a selection changed before redraw.
+  const bulkSubject = () => {
+    const scope = subjectScope();
+    return scope === drawnSubjectScope && scope !== null ? scope : undefined;
   };
   const rowCanAct = (button: HTMLButtonElement, id: string) =>
-    !busy && !panel.hidden && !content.inert && content.contains(button) && deadlineInSearchScope(id);
+    !busy && !panel.hidden && !content.inert && content.contains(button) && deadlineInCurrentScope(id);
   const updateCleanupControls = () => {
-    const subject = filter.value;
+    const subject = bulkSubject();
     const reviewing = cleanupReview !== null || renameReview !== null;
     const unavailable = panel.hidden || !store || !agendaTasksReady || busy || editing !== null || snoozing !== null;
     const searching = bulkBlockedBySearch();
-    cleanupTrigger.disabled = unavailable || reviewing || searching ||
-      !tasks.some(task => task.completed && (!subject || task.subject === subject));
+    cleanupTrigger.disabled = unavailable || reviewing || searching || subject === undefined ||
+      !tasks.some(task => task.completed && inSubjectScope(task, subject));
     cleanup.hidden = cleanupReview === null;
     renameForm.hidden = panel.hidden || renameReview !== null || !subject || !tasks.some(task => task.subject === subject);
     renameFields.disabled = unavailable || reviewing || searching;
@@ -984,7 +1005,7 @@ export function wirePlanner() {
     editTitle.focus();
   };
 
-  const draw = (preserveFilter = false, subject = filter.value) => {
+  const draw = (preserveFilter = false, subject = subjectScope()) => {
     const now = new Date();
     const today = localDay(now);
     drawnDay = today;
@@ -997,17 +1018,22 @@ export function wirePlanner() {
         `including completed and snoozed. Last loaded count.${full}`);
       subjectsSummary?.draw(summarizeManualSubjects(tasks, today));
     }
-    const active = subject;
-    const subjectNames = tasks.map(task => task.subject);
-    if (preserveFilter) subjectNames.push(active);
-    const subjects = [...new Set(subjectNames.filter(Boolean))].sort((a, b) => a.localeCompare(b));
-    filter.replaceChildren(new Option('All subjects', ''), ...subjects.map(subject => new Option(subject, subject)));
-    filter.value = subjects.includes(active) ? active : '';
+    const subjectNames = new Set(tasks.map(task => task.subject).filter(Boolean));
+    if (preserveFilter && subject) subjectNames.add(subject);
+    const subjects = [...subjectNames].sort((a, b) => a.localeCompare(b));
+    let unassignedValue = '__unassigned__';
+    while (subjectNames.has(unassignedValue)) unassignedValue += '_';
+    const unassigned = new Option('Unassigned deadlines only', unassignedValue);
+    unassigned.setAttribute('data-unassigned', '');
+    filter.replaceChildren(new Option('All subjects', ''), unassigned, ...subjects.map(name => new Option(name, name)));
+    if (subject === null) unassigned.selected = true;
+    else filter.value = subject && subjectNames.has(subject) ? subject : '';
     drawManualRows(today);
   };
 
   const drawManualRows = (today: string) => {
-    const groups = tasksForView(tasks, today, filter.value);
+    drawnSubjectScope = subjectScope();
+    const groups = tasksForView(tasks.filter(task => inSubjectScope(task, drawnSubjectScope)), today);
     const headings = { due: 'Due today or overdue', later: 'Upcoming', snoozed: 'Snoozed', completed: 'Completed' };
     const nodes = document.createDocumentFragment();
     const query = appliedQuery;
@@ -1079,7 +1105,8 @@ export function wirePlanner() {
     if (!nodes.childNodes.length) {
       const empty = document.createElement('p');
       empty.textContent = query !== '' ? 'No manual deadlines match this search.' :
-        filter.value ? 'No drafts match this subject. Choose All subjects to see other drafts.' :
+        drawnSubjectScope === null ? 'No unassigned deadlines. Choose All subjects to see other drafts.' :
+        drawnSubjectScope ? 'No drafts match this subject. Choose All subjects to see other drafts.' :
         'No drafts yet. Add a deadline to get started.';
       nodes.append(empty);
     }
@@ -1108,7 +1135,8 @@ export function wirePlanner() {
     if (document.visibilityState !== 'visible' || panel.hidden || renameForm.hidden || renameFields.disabled ||
       !store || busy || !agendaTasksReady || editing || snoozing !== null || cleanupReview || renameReview ||
       bulkBlockedBySearch()) return;
-    const from = filter.value;
+    const from = bulkSubject();
+    if (!from) return;
     let to: string;
     try { to = validateSubjectRename(from, renameName.value); }
     catch (error) {
@@ -1146,7 +1174,7 @@ export function wirePlanner() {
     const review = renameReview;
     if (!review || document.visibilityState !== 'visible' || panel.hidden || renameReviewPanel.hidden ||
       !store || busy || !agendaTasksReady || editing || snoozing !== null || cleanupReview || bulkBlockedBySearch()) return;
-    if (review.from !== filter.value || review.to !== renameName.value.trim()) {
+    if (review.from !== bulkSubject() || review.to !== renameName.value.trim()) {
       clearSubjectRename(false);
       status.textContent = 'The selected subject or new name changed. Nothing was renamed; review again.';
       if (!renameForm.hidden) renameName.focus();
@@ -1160,11 +1188,11 @@ export function wirePlanner() {
     try {
       const result = await store.renameSubject(review, () => attempt === session && !panel.hidden &&
         document.visibilityState === 'visible' && !bulkBlockedBySearch() &&
-        filter.value === review.from && renameName.value.trim() === review.to);
+        bulkSubject() === review.from && renameName.value.trim() === review.to);
       if (attempt !== session) return;
       tasks = result;
       renameForm.reset();
-      draw(false, filter.value === review.from ? review.to : filter.value);
+      draw(false, bulkSubject() === review.from ? review.to : subjectScope());
       status.textContent = `Renamed the subject on ${review.reviewed.length} manual deadline(s) in this browser.`;
     } catch (error) {
       if (attempt === session) status.textContent = error instanceof Error ? error.message : 'Could not rename the reviewed subject.';
@@ -1180,7 +1208,8 @@ export function wirePlanner() {
   cleanupTrigger.addEventListener('click', () => {
     if (cleanupTrigger.disabled || panel.hidden || !store || busy || editing || snoozing !== null ||
       cleanupReview || renameReview || bulkBlockedBySearch()) return;
-    const subject = filter.value;
+    const subject = bulkSubject();
+    if (subject === undefined) return;
     const completed = tasksForView(tasks, localDay(new Date()), subject).completed;
     if (completed.length === 0 || completed.length > MAX_DRAFTS) return;
     cleanupReview = { subject, tasks: completed.map(task => ({ ...task })) };
@@ -1204,7 +1233,7 @@ export function wirePlanner() {
   });
   cleanupConfirm.addEventListener('click', async () => {
     const review = cleanupReview;
-    if (!review || panel.hidden || !store || busy || editing || snoozing !== null || review.subject !== filter.value ||
+    if (!review || panel.hidden || !store || busy || editing || snoozing !== null || review.subject !== bulkSubject() ||
       bulkBlockedBySearch()) return;
     const attempt = session;
     busy = true;
@@ -1230,7 +1259,7 @@ export function wirePlanner() {
 
   const apply = async (change: DraftChange, focusLabel = '', customSnooze = false) => {
     if (busy || !store || panel.hidden || cleanupReview || renameReview ||
-      (change.kind !== 'add' && !deadlineInSearchScope(change.id))) return;
+      (change.kind !== 'add' && !deadlineInCurrentScope(change.id))) return;
     const attempt = session;
     busy = true;
     updateCleanupControls();
@@ -1331,7 +1360,7 @@ export function wirePlanner() {
     const wasRenaming = renameReview !== null;
     clearSubjectRename(true);
     if (wasRenaming) status.textContent = 'Subject filter changed. Nothing was renamed.';
-    draw();
+    drawManualRows(localDay(new Date()));
   });
   form.addEventListener('submit', event => {
     event.preventDefault();
@@ -1487,6 +1516,7 @@ export function wirePlanner() {
       defaultDraftDay = '';
       form.reset();
       filter.replaceChildren(new Option('All subjects', ''));
+      drawnSubjectScope = '';
       status.textContent = '';
       content.replaceChildren();
       return;
