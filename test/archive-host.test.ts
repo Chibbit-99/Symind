@@ -154,12 +154,13 @@ test('portable recovery validates before a destination is chosen and restores on
   const oversized = join(folder, 'too-large.json');
   const output = join(folder, 'separate.sqlite');
   const archive = openStudyStore(primary);
-  let note;
-  let exported;
+  let note: NonNullable<ReturnType<typeof archive.update>>;
+  let exported: string;
   try {
     const old = archive.create({ title: 'Synthetic weather note', body: 'Wind and rain.' }, 100);
-    note = archive.update(old.id, old.revision, { title: old.title, body: 'Wind and rain patterns.' }, 200);
-    assert(note);
+    const updated = archive.update(old.id, old.revision, { title: old.title, body: 'Wind and rain patterns.' }, 200);
+    assert(updated);
+    note = updated;
     exported = archive.exportNotes();
   } finally { archive.close(); }
   const untouched = await readFile(primary);
