@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
@@ -4655,6 +4655,126 @@ try {
     console.log('Browser reusable Quick Review: explicit native download and chooser, fresh local open, limits, literal reveal and zero requests or IDB.');
   } finally {
     await openReviewContext.close();
+  }
+
+  const editReviewContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC',
+    acceptDownloads: true, viewport: { width: 320, height: 780 } });
+  const editReviewTemp = await mkdtemp(join(tmpdir(), 'symind-review-copy-'));
+  try {
+    const { page, panel, tools, revealTools, noIo } = await prepareReviewFileBrowser(editReviewContext);
+    await revealTools();
+    const picker = tools.getByLabel('Open a local review file', { exact: true });
+    const edit = tools.getByRole('button', { name: 'Edit a copy', exact: true });
+    const start = tools.getByRole('button', { name: 'Start file review', exact: true });
+    const editor = tools.getByRole('region', { name: 'Edit a local review copy', exact: true });
+    const link = editor.getByRole('link', { name: 'Download edited review JSON', exact: true });
+    const prepare = editor.getByRole('button', { name: 'Prepare edited copy', exact: true });
+    const discard = editor.getByRole('button', { name: 'Discard copy edits', exact: true });
+    const firstPrompt = editor.getByLabel('Copy prompt 1', { exact: true });
+    const firstAnswer = editor.getByLabel('Copy answer 1', { exact: true });
+    const copyFields = page.locator('#quick-review-copy-fields textarea');
+    const copyLink = page.locator('#quick-review-copy-download');
+    const realSource = join(editReviewTemp, 'symind-source-review.json');
+    const choose = async path => {
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), picker.click()]);
+      await chooser.setFiles(path);
+    };
+    const openEditor = async count => {
+      await edit.waitFor();
+      assert.equal(await copyFields.count(), 0);
+      assert.equal(await start.isVisible(), true);
+      assert.equal(await panel.locator('#quick-review-answer').textContent(), '');
+      assert.equal(await panel.locator('#quick-review-hint').textContent(), '');
+      await tools.getByText('Editing shows all answers and hints. It does not start a review or change the original file.', { exact: true }).waitFor();
+      await edit.press('Enter');
+      await assertFocused(firstPrompt);
+      assert.equal(await start.isVisible(), false);
+      assert.equal(await picker.isDisabled(), true);
+      assert.equal(await panel.locator('#quick-review-form').isVisible(), false);
+      assert.equal(await copyFields.count(), count * 3);
+      assert.equal(await link.isVisible(), false);
+    };
+    const first = reusableCards[0];
+    const deck = cards => ({ kind: 'symind-quick-review', version: 1, cards });
+    const one = Buffer.from(JSON.stringify(deck([first])));
+    await writeFile(realSource, one);
+    await choose(realSource);
+    await openEditor(1);
+    await firstAnswer.fill('');
+    await prepare.press('Enter');
+    await assertFocused(firstAnswer);
+    assert.equal(await link.isVisible(), false);
+    await firstAnswer.fill('Synthetic unsaved answer for discard');
+    await discard.press('Enter');
+    await assertFocused(picker);
+    assert.equal(await copyFields.count(), 0);
+    assert.deepEqual(await readFile(realSource), one);
+    assert.equal(await panel.getByLabel('Review pairs', { exact: true }).inputValue(), '');
+
+    const ten = [first, ...Array.from({ length: 9 }, (_, ix) => ({
+      prompt: `Synthetic question ${ix + 2}`, answer: `Synthetic answer ${ix + 2}`,
+    }))];
+    const original = Buffer.from(JSON.stringify(deck(ten)));
+    await writeFile(realSource, original);
+    await choose(realSource);
+    await openEditor(10);
+    assert.equal(await firstPrompt.inputValue(), first.prompt);
+    assert.equal(await firstAnswer.inputValue(), first.answer);
+    assert.equal(await editor.getByLabel('Optional copy hint for card 1', { exact: true }).inputValue(), first.hint);
+    await assertNarrowOwnerReflow(page, [tools, editor]);
+    let seenDownloads = 0;
+    page.on('download', () => { seenDownloads++; });
+    await firstAnswer.fill('Synthetic copy update');
+    await prepare.press('Enter');
+    await link.waitFor();
+    assert.equal(seenDownloads, 0);
+    const corrected = 'Synthetic edited <b>literal</b> | 答え\tΔ';
+    await firstAnswer.fill(corrected);
+    assert.equal(await copyLink.getAttribute('href'), null);
+    await prepare.press('Enter');
+    await link.waitFor();
+    assert.equal(seenDownloads, 0);
+    const [saved] = await Promise.all([page.waitForEvent('download'), link.press('Enter')]);
+    assert.equal(saved.suggestedFilename(), 'symind-quick-review-copy.json');
+    const editedPath = join(editReviewTemp, saved.suggestedFilename());
+    await saved.saveAs(editedPath);
+    assert.deepEqual(JSON.parse(await readFile(editedPath, 'utf8')), deck([{ ...first, answer: corrected }, ...ten.slice(1)]));
+    assert.deepEqual(await readFile(realSource), original);
+    await discard.press('Enter');
+    await choose(editedPath);
+    await start.press('Enter');
+    const quizAnswer = panel.locator('#quick-review-answer');
+    const quizHint = panel.locator('#quick-review-hint');
+    assert.equal(await quizHint.textContent(), '');
+    assert.equal(await quizAnswer.textContent(), '');
+    assert.equal(await copyFields.count(), 0);
+    await panel.getByRole('button', { name: 'Reveal answer', exact: true }).press('Enter');
+    assert.equal(await quizAnswer.textContent(), corrected);
+    await panel.getByRole('button', { name: 'Clear review', exact: true }).press('Enter');
+
+    await revealTools();
+    await choose(realSource);
+    await openEditor(10);
+    await prepare.press('Enter');
+    await link.waitFor();
+    await tools.locator('summary').press('Enter');
+    await page.waitForFunction(() => document.querySelectorAll('#quick-review-copy-fields textarea').length === 0);
+    assert.equal(await copyLink.getAttribute('href'), null);
+    await revealTools();
+    await choose(realSource);
+    await openEditor(10);
+    await prepare.press('Enter');
+    await link.waitFor();
+    await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await assertOwnerPresentationCleared(page);
+    assert.equal(await copyFields.count(), 0);
+    assert.equal(await copyLink.getAttribute('href'), null);
+    assert.equal(seenDownloads, 1);
+    await noIo();
+    console.log('Browser Quick Review edit copy: explicit local download, original and quiz isolation, lock clearing and zero IDB/HTTP.');
+  } finally {
+    await editReviewContext.close();
+    await rm(editReviewTemp, { recursive: true, force: true });
   }
 
   const practiceContext = await browser.newContext({
