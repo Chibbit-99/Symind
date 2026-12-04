@@ -17,6 +17,13 @@
   const detail = document.querySelector('#note-detail');
   const detailTitle = document.querySelector('#note-detail-title');
   const detailBody = document.querySelector('#note-detail-body');
+  const findOpen = document.querySelector('#note-find-open');
+  const findForm = document.querySelector('#note-find-form');
+  const findInput = document.querySelector('#note-find-input');
+  const findStatus = document.querySelector('#note-find-status');
+  const findPrevious = document.querySelector('#note-find-previous');
+  const findNext = document.querySelector('#note-find-next');
+  const findClose = document.querySelector('#note-find-close');
   const edit = document.querySelector('#note-edit');
   const remove = document.querySelector('#note-remove');
   const removeReview = document.querySelector('#note-remove-review');
@@ -42,6 +49,97 @@
   let previousPage;
   let nextPage;
 
+  const maxMatches = 256;
+  let findStops = [];
+  let findIndex = 0;
+  let findText = '';
+  let findCapped = false;
+  const readingNote = () => !!selected && !detail.hidden && !panel.hidden;
+
+  function resetFind(restoreFocus = false) {
+    findStops = [];
+    findIndex = 0;
+    findText = '';
+    findCapped = false;
+    findInput.value = '';
+    findStatus.textContent = '';
+    findPrevious.disabled = true;
+    findNext.disabled = true;
+    findForm.hidden = true;
+    findOpen.setAttribute('aria-expanded', 'false');
+    detailBody.textContent = readingNote() ? selected.body : '';
+    if (restoreFocus && readingNote()) findOpen.focus();
+  }
+
+  function markFind(scroll) {
+    const body = selected.body;
+    const from = findStops[findIndex];
+    const through = from + findText.length;
+    const match = document.createElement('mark');
+    match.textContent = body.slice(from, through);
+    detailBody.replaceChildren(document.createTextNode(body.slice(0, from)), match,
+      document.createTextNode(body.slice(through)));
+    const scope = findCapped ? `the first ${maxMatches} listed matches (more exist)` : `${findStops.length}`;
+    findStatus.textContent = `Match ${findIndex + 1} of ${scope}.`;
+    if (scroll) match.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  function collectMatches() {
+    if (!readingNote() || findForm.hidden) return;
+    findStops = [];
+    findIndex = 0;
+    findText = findInput.value;
+    findCapped = false;
+    findPrevious.disabled = true;
+    findNext.disabled = true;
+    detailBody.textContent = selected.body;
+    if (!findText) { findStatus.textContent = ''; return; }
+    if (findText.length > 160) { findStatus.textContent = 'Use up to 160 characters.'; return; }
+
+    const body = selected.body;
+    let at = body.indexOf(findText);
+    while (at !== -1 && findStops.length < maxMatches) {
+      findStops.push(at);
+      at = body.indexOf(findText, at + findText.length);
+    }
+    findCapped = at !== -1;
+    if (!findStops.length) { findStatus.textContent = 'No exact matches.'; return; }
+    findPrevious.disabled = findStops.length === 1;
+    findNext.disabled = findStops.length === 1;
+    markFind(false);
+  }
+
+  function moveFind(direction) {
+    if (!readingNote() || findForm.hidden) return;
+    if (findText !== findInput.value) collectMatches();
+    if (!findStops.length) return;
+    findIndex = (findIndex + direction + findStops.length) % findStops.length;
+    markFind(true);
+  }
+
+  findOpen.addEventListener('click', () => {
+    if (!readingNote()) return;
+    findForm.hidden = false;
+    findOpen.setAttribute('aria-expanded', 'true');
+    findInput.focus();
+  });
+  findInput.addEventListener('input', collectMatches);
+  findInput.addEventListener('keydown', event => {
+    if (findForm.hidden || event.isComposing) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      resetFind(true);
+    } else if (event.key === 'Enter' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      moveFind(event.shiftKey ? -1 : 1);
+    }
+  });
+  findForm.addEventListener('submit', event => { event.preventDefault(); });
+  findClose.addEventListener('click', () => { resetFind(true); });
+  findPrevious.addEventListener('click', () => { moveFind(-1); });
+  findNext.addEventListener('click', () => { moveFind(1); });
+  window.addEventListener('pagehide', () => { resetFind(); });
+
   const editing = () => !editForm.hidden;
   const clearConflict = () => {
     conflict.hidden = true;
@@ -59,10 +157,10 @@
     revision = undefined;
     clearConflict();
     detailTitle.textContent = '';
-    detailBody.textContent = '';
+    detail.hidden = true;
+    resetFind();
     document.querySelector('#note-latest-title').textContent = '';
     document.querySelector('#note-latest-body').textContent = '';
-    detail.hidden = true;
     results.replaceChildren();
     clearPages();
   }
@@ -122,8 +220,8 @@
     clearRemoval();
     selected = note;
     detailTitle.textContent = note.title;
-    detailBody.textContent = note.body;
     detail.hidden = false;
+    resetFind();
     if (focus) detail.focus();
   }
 
@@ -350,7 +448,10 @@
       if (scope && !dayStillCurrent(scope)) { invalidateDay(); return; }
       if (!result) return;
       clearRemoval();
-      if (!editing()) detail.hidden = true;
+      if (!editing()) {
+        detail.hidden = true;
+        resetFind();
+      }
       lastFilter = input.operation === 'browse' ? { ...input, cursor: null } : input;
       showListing(result, input, scope);
     });
