@@ -4,6 +4,7 @@ import {
 } from './planner-store.ts';
 import type { DraftChange, DraftTask, ReviewedSubjectRename, StudyBlock, StudyBlockChange, StudyHours } from './planner-store.ts';
 import type { SavedFileDeadlineScope } from './calendar.ts';
+import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS } from './manual-deadline-ics.ts';
 import { nextStudyAction } from './next-study-action.ts';
 import { wireDeadlinePrepPlan, wireManualStudyWeek, wireStudySlot } from './study-slot.ts';
 import { summarizeManualSubjects, wireSubjectsSummary } from './subjects-summary.ts';
@@ -483,6 +484,115 @@ function wireNextStudyAction(panel: HTMLElement) {
   };
 }
 
+
+function wireManualDeadlineCalendar(panel: HTMLElement) {
+  const open = panel.querySelector<HTMLButtonElement>('#manual-deadline-ics-open');
+  const section = panel.querySelector<HTMLElement>('#manual-deadline-ics-steps');
+  const choices = panel.querySelector<HTMLFieldSetElement>('#manual-deadline-ics-choices');
+  const list = panel.querySelector<HTMLElement>('#manual-deadline-ics-list');
+  const review = panel.querySelector<HTMLButtonElement>('#manual-deadline-ics-review');
+  const reviewed = panel.querySelector<HTMLElement>('#manual-deadline-ics-reviewed');
+  const summary = panel.querySelector<HTMLElement>('#manual-deadline-ics-summary');
+  const download = panel.querySelector<HTMLAnchorElement>('#manual-deadline-ics-download');
+  const cancel = panel.querySelector<HTMLButtonElement>('#manual-deadline-ics-cancel');
+  const status = panel.querySelector<HTMLElement>('#manual-deadline-ics-status');
+  if (!open || !section || !choices || !list || !review || !reviewed || !summary ||
+    !download || !cancel || !status) return (_tasks: readonly DraftTask[] | null) => {};
+
+  let tasks: readonly DraftTask[] | null = null;
+  let objectUrl: string | null = null;
+  const clear = () => {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    objectUrl = null;
+    download.removeAttribute('href');
+    section.hidden = true;
+    choices.hidden = false;
+    choices.disabled = false;
+    reviewed.hidden = true;
+    review.disabled = true;
+    list.replaceChildren();
+    summary.replaceChildren();
+    status.textContent = '';
+    open.disabled = !tasks?.some(isCalendarMarker);
+  };
+
+  const canSelect = () => !panel.hidden && !section.hidden && !choices.hidden && tasks !== null;
+  const rows = () => Array.from(list.querySelectorAll<HTMLInputElement>('input[type=checkbox]'));
+  const checked = () => rows().filter(box => box.checked);
+  const updateSelection = () => {
+    const count = checked().length;
+    for (const box of rows()) box.disabled = !box.checked && count >= MAX_DEADLINES_PER_ICS;
+    review.disabled = count < 1 || count > MAX_DEADLINES_PER_ICS;
+    status.textContent = `${count} of ${MAX_DEADLINES_PER_ICS} possible deadlines selected.`;
+  };
+
+  open.addEventListener('click', () => {
+    if (panel.hidden || !tasks || open.disabled) return;
+    clear();
+    for (const [index, task] of tasks.entries()) {
+      if (!isCalendarMarker(task)) continue;
+      const row = document.createElement('li');
+      const label = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.value = String(index);
+      label.append(input, ` ${task.title} · ${task.dueDate}`);
+      row.append(label);
+      list.append(row);
+    }
+    section.hidden = false;
+    updateSelection();
+    rows()[0]?.focus();
+  });
+  list.addEventListener('change', () => { if (canSelect()) updateSelection(); });
+  review.addEventListener('click', () => {
+    if (!canSelect() || !tasks || review.disabled) return;
+    const selected = checked();
+    if (selected.length < 1 || selected.length > MAX_DEADLINES_PER_ICS) return;
+    const source = tasks;
+    const markers = selected.flatMap(box => {
+      const task = source[Number(box.value)];
+      return task ? [{ title: task.title, dueDate: task.dueDate }] : [];
+    });
+    if (markers.length !== selected.length) return;
+    try {
+      const file = buildManualDeadlineIcs(markers, new Date());
+      objectUrl = URL.createObjectURL(new Blob([file], { type: 'text/calendar;charset=utf-8' }));
+    } catch {
+      status.textContent = 'Could not prepare the selected deadlines. Nothing was downloaded.';
+      return;
+    }
+    for (const marker of markers) {
+      const item = document.createElement('li');
+      item.textContent = `${marker.title} · ${marker.dueDate}`;
+      summary.append(item);
+    }
+    choices.hidden = true;
+    list.replaceChildren();
+    download.href = objectUrl;
+    reviewed.hidden = false;
+    status.textContent = 'Review the selected titles and dates before downloading.';
+    cancel.focus();
+  });
+  download.addEventListener('click', event => {
+    if (!objectUrl || panel.hidden || section.hidden || reviewed.hidden || !tasks) event.preventDefault();
+  });
+  cancel.addEventListener('click', () => {
+    if (panel.hidden || section.hidden) return;
+    clear();
+    status.textContent = 'Calendar export discarded.';
+    open.focus();
+  });
+  window.addEventListener('pagehide', clear);
+  return (next: readonly DraftTask[] | null) => {
+    if (next === tasks) return;
+    const restoreFocus = next !== null && section.contains(document.activeElement);
+    tasks = next;
+    clear();
+    if (restoreFocus && !open.disabled) open.focus();
+  };
+}
+
 function wireManualPlannerCopy(panel: HTMLElement) {
   const prepare = panel.querySelector<HTMLButtonElement>('#manual-planner-copy-prepare');
   const cancel = panel.querySelector<HTMLButtonElement>('#manual-planner-copy-cancel');
@@ -816,6 +926,7 @@ export function wirePlanner() {
   });
   const agenda = wireWeeklyAgenda(panel);
   const nextAction = wireNextStudyAction(panel);
+  const updateDeadlineCalendar = wireManualDeadlineCalendar(panel);
   let tasks: DraftTask[] = [];
   let agendaTasksReady = false;
   let agendaBlocks: StudyBlock[] | null = null;
@@ -1011,6 +1122,7 @@ export function wirePlanner() {
     drawnDay = today;
     drawAgenda(now);
     if (agendaTasksReady) {
+      updateDeadlineCalendar(tasks);
       prep?.setTasks(tasks);
       manualWeek?.setTasks(tasks);
       const full = tasks.length >= MAX_DRAFTS ? ' Remove a draft to make room.' : '';
@@ -1480,6 +1592,7 @@ export function wirePlanner() {
     const attempt = ++session;
     panel.hidden = !visible;
     showManualCopy(null);
+    updateDeadlineCalendar(null);
     clearCopyInspection();
     clearRestore();
     studyHours?.reset();

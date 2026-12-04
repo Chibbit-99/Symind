@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS, newCalendarMarkerUid } from '../apps/web/src/manual-deadline-ics.ts';
+import { previewCalendar } from '../packages/shared/src/calendar.ts';
+
+const now = new Date('2027-03-10T11:12:13.456+13:00');
+const encoder = new TextEncoder();
+const fixtureIds = () => {
+  let next = 0;
+  return () => '12345678-1234-4123-8123-' + String(++next).padStart(12, '0');
+};
+const marker = { title: 'Synthetic exam, topic; \\ notes 🧪', dueDate: '2028-02-29' };
+
+test('exports only date-only transparent markers and escapes literal text', () => {
+  const privateFields = { ...marker, subject: 'discard this subject', id: 'local-id', sourceUrl: 'https://invalid.test/' };
+  const result = buildManualDeadlineIcs([privateFields], now, fixtureIds());
+  assert.deepEqual(result.split('\r\n'), [
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Symind//Manual deadline markers//EN',
+    'BEGIN:VEVENT', 'UID:12345678-1234-4123-8123-000000000001', 'DTSTAMP:20270309T221213Z',
+    'DTSTART;VALUE=DATE:20280229', 'TRANSP:TRANSPARENT', 'SUMMARY:Synthetic exam\\, topic\\; \\\\ notes 🧪',
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ]);
+  const parsed = previewCalendar(encoder.encode(result));
+  assert.equal(parsed.skipped, 0);
+  assert.deepEqual(parsed.items.map(item => [item.kind, item.title, item.when]), [['event', marker.title,
+    { kind: 'date', value: marker.dueDate }]]);
+});
+
+test('folds UTF-8 without splitting codepoints and cannot inject content lines via a title', () => {
+  const title = '🧪'.repeat(39) + '漢字'.repeat(19) + '\r\nATTENDEE:fake@example.test\nx\ry';
+  const file = buildManualDeadlineIcs([{ ...marker, title }], now, fixtureIds());
+  assert.doesNotMatch(file.replaceAll('\r\n', ''), /[\r\n]/);
+  const physical = file.split('\r\n');
+  assert.ok(physical.some(line => line.startsWith(' ')));
+  assert.ok(physical.every(line => encoder.encode(line).byteLength <= 75));
+  assert.ok(physical.every(line => !/[\p{Cs}\uFFFD]/u.test(line)));
+  assert.equal(physical.filter(line => line.startsWith('ATTENDEE:')).length, 0);
+  assert.ok(file.replaceAll('\r\n ', '').includes('SUMMARY:' + title.replace(/\r\n|\r|\n/g, '\\n')));
+  assert.equal(previewCalendar(encoder.encode(file)).items[0]?.title, title.replace(/\r\n|\r|\n/g, ' '));
+});
+
+test('bounds counts, validates real dates and text, refuses duplicate/invalid UIDs and invalid stamp', () => {
+  const maximum = Array.from({ length: MAX_DEADLINES_PER_ICS }, (_, i) => ({ ...marker, title: 'Marker ' + i }));
+  assert.equal(previewCalendar(encoder.encode(buildManualDeadlineIcs(maximum, now, fixtureIds()))).items.length, 10);
+  for (const rows of [[], [...maximum, marker], [{ ...marker, dueDate: '2027-02-29' }],
+    [{ ...marker, dueDate: '2028-2-9' }], [{ ...marker, title: 'x\u0000y' }], [{ ...marker, title: 'x\uD800y' }],
+    [{ ...marker, title: 'a'.repeat(161) }]]) {
+    assert.throws(() => buildManualDeadlineIcs(rows, now, fixtureIds()), { message: 'Choose up to ten valid manual deadlines.' });
+  }
+  assert.equal(isCalendarMarker({ ...marker, dueDate: '9999-12-31' }), true);
+  assert.throws(() => buildManualDeadlineIcs([marker], new Date('bad'), fixtureIds()));
+  assert.throws(() => buildManualDeadlineIcs([marker], now, () => 'injected\r\nx'));
+  const once = fixtureIds()();
+  assert.throws(() => buildManualDeadlineIcs([marker, marker], now, () => once));
+  assert.match(newCalendarMarkerUid(), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+});
