@@ -3760,6 +3760,118 @@ try {
       await assertFocused(got);
     }
 
+
+    const initialStructured = panel.getByRole('button', { name: 'Use separate fields instead', exact: true });
+    const toPaste = panel.getByRole('button', { name: 'Use pasted pairs instead', exact: true });
+    const field = (name, n) => reviewPage.locator('#quick-review-structured-editor [data-review-row]').nth(n - 1)
+      .locator('input[data-' + name + ']');
+    const assertFieldsEmpty = async () => {
+      assert.deepEqual(await reviewPage.locator('#quick-review-structured-editor input').evaluateAll(fields =>
+        fields.map(input => input.value)), Array(9).fill(''));
+    };
+    const structuredViewport = reviewPage.viewportSize();
+    await reviewPage.setViewportSize({ width: 320, height: 780 });
+    await reviewPage.waitForFunction(() => {
+      const add = document.querySelector('#draft-form fieldset');
+      const hours = document.querySelector('#study-hours-form fieldset');
+      const blocks = document.querySelector('#study-block-form fieldset');
+      const calendar = document.getElementById('calendar-saved-meta');
+      return [add, hours, blocks].every(el => el instanceof HTMLFieldSetElement && !el.disabled) &&
+        Boolean(calendar?.textContent);
+    });
+    const structuredStorage = await reviewPage.evaluateHandle(() => {
+      const open = IDBFactory.prototype.open;
+      const tx = IDBDatabase.prototype.transaction;
+      let count = 0;
+      IDBFactory.prototype.open = function (...args) { count++; return open.apply(this, args); };
+      IDBDatabase.prototype.transaction = function (...args) { count++; return tx.apply(this, args); };
+      return { count: () => count, restore: () => {
+        IDBFactory.prototype.open = open;
+        IDBDatabase.prototype.transaction = tx;
+      } };
+    });
+    try {
+      await input.fill('Synthetic discarded pasted prompt | Synthetic discarded pasted answer');
+      await initialStructured.press('Enter');
+      await assertFocused(field('prompt', 1));
+      assert.equal(await input.inputValue(), '');
+      assert.equal(await input.isVisible(), false);
+      await assertFieldsEmpty();
+      await field('prompt', 1).fill('Synthetic discard this structured input');
+      await toPaste.press('Enter');
+      await assertFocused(input);
+      await assertFieldsEmpty();
+      assert.equal(await input.inputValue(), '');
+
+      await initialStructured.press('Enter');
+      const firstPrompt = 'Synthetic structured | question\tA';
+      const firstAnswer = 'Synthetic structured <literal> | answer\tA';
+      const firstHint = 'Synthetic structured | hint\tA';
+      await field('prompt', 1).fill(firstPrompt);
+      await field('answer', 1).fill(firstAnswer);
+      await field('hint', 1).fill(firstHint);
+      await field('prompt', 2).fill('Synthetic structured question B');
+      await startReview.press('Enter');
+      await assertFocused(field('answer', 2));
+      await status.getByText(/^Check the answer for question 2:/).waitFor();
+      assert.equal(await field('hint', 1).inputValue(), firstHint);
+      await field('answer', 2).fill('Synthetic structured solution B');
+      await field('hint', 3).fill('Synthetic incomplete third');
+      await startReview.press('Enter');
+      await assertFocused(field('prompt', 3));
+      await status.getByText(/^Check the prompt for question 3:/).waitFor();
+      await field('hint', 3).fill('');
+      await startReview.press('Enter');
+      await assertFocused(prompt);
+      assert.equal(await prompt.textContent(), firstPrompt);
+      await status.getByText('Card 1 of 2.', { exact: true }).waitFor();
+      assert.equal(await hint.textContent(), '');
+      assert.equal(await answer.textContent(), '');
+      assert.doesNotMatch(await body.innerHTML(), /<literal>|structured \| hint/);
+      await assertScoringHidden();
+      await assertFieldsEmpty();
+      await revealHint.press('Enter');
+      await assertFocused(hint);
+      assert.equal(await hint.textContent(), firstHint);
+      assert.equal(await answer.textContent(), '');
+      await reveal.press('Enter');
+      assert.equal(await answer.textContent(), firstAnswer);
+      assert.equal(await answer.locator('literal').count(), 0);
+      await got.press('Enter');
+      await status.getByText('Card 2 of 2.', { exact: true }).waitFor();
+      assert.equal(await hint.textContent(), '');
+      assert.equal(await answer.textContent(), '');
+      await panel.getByRole('button', { name: 'Clear review', exact: true }).press('Enter');
+      await assertFocused(input);
+
+      await initialStructured.press('Enter');
+      for (let n = 1; n <= 3; n++) {
+        await field('prompt', n).fill('Synthetic structured prompt ' + n);
+        await field('answer', n).fill('Synthetic structured answer ' + n);
+      }
+      await startReview.press('Enter');
+      await status.getByText('Card 1 of 3.', { exact: true }).waitFor();
+      await assertScoringHidden();
+      await reviewPage.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+      assert.equal(await body.isVisible(), false);
+      assert.equal(await prompt.textContent(), '');
+      assert.equal(await answer.textContent(), '');
+      await assertFieldsEmpty();
+      await initialStructured.press('Enter');
+      await field('prompt', 3).fill('Synthetic unsaved before pagehide');
+      await reviewPage.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+      assert.equal(await input.isVisible(), true);
+      await assertFieldsEmpty();
+      assert.equal(await reviewPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      assert.equal(await structuredStorage.evaluate(probe => probe.count()), 0);
+      assert.deepEqual(requests, []);
+    } finally {
+      await structuredStorage.evaluate(probe => probe.restore());
+      await structuredStorage.dispose();
+      await reviewPage.setViewportSize(structuredViewport);
+    }
+    console.log('Browser structured Quick Review: two or three literal pairs, keyboard errors, hidden answers/hints, mode and pagehide clearing, zero IDB/HTTP.');
+
     const reviewViewport = reviewPage.viewportSize();
     const longPrompt = 'W'.repeat(240);
     const longAnswer = '<i>' + 'M'.repeat(233) + '</i>';
@@ -4019,11 +4131,23 @@ try {
     assert.equal(await hint.textContent(), '');
     console.log('Browser Quick review: literal hints and answers, opt-in retry, keyboard, privacy and lifecycle clearing passed.');
 
+    await initialStructured.press('Enter');
+    await field('prompt', 1).fill('Synthetic unsaved structured prompt before lock');
+    await field('answer', 1).fill('Synthetic unsaved structured answer before lock');
+    await reviewPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await panel.waitFor({ state: 'hidden' });
+    await assertFieldsEmpty();
+    await reviewPage.getByLabel('Owner access token').fill(token);
+    await reviewPage.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await panel.waitFor();
+    await assertFieldsEmpty();
+    assert.equal(await input.isVisible(), true);
     await input.fill('Synthetic unsent | Unsaved answer');
     await reviewPage.getByRole('button', { name: 'Sign out' }).click();
     await reviewPage.getByText('Signed out.', { exact: true }).waitFor();
     assert.equal(await reviewPage.locator('#quick-review').isVisible(), false);
     assert.equal(await input.inputValue(), '');
+    await assertFieldsEmpty();
     assert.deepEqual(externalRequests, []);
     console.log('Browser quick review: literal answers, reveal/score guards, no requests and navigation/sign-out clearing passed.');
   } finally {
