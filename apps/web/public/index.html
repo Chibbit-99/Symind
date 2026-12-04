@@ -437,6 +437,11 @@
               <ul id="manual-week-choices"></ul>
               <label for="manual-week-minutes">Minutes per deadline (5–120)</label>
               <input id="manual-week-minutes" type="number" min="5" max="120" step="1" value="25" required>
+              <label for="manual-week-skip-date">Skip a date</label>
+              <select id="manual-week-skip-date" aria-describedby="manual-week-skip-help">
+                <option value="">None</option>
+              </select>
+              <p id="manual-week-skip-help">Applies only to this preview. The skipped date is not saved.</p>
               <button type="submit">Preview manual week</button>
             </fieldset>
           </form>

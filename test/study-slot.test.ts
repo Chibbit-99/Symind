@@ -191,3 +191,26 @@ test('weekly review requires unchanged slots and rejects an elapsed session or m
   assert.equal(manualWeekIsCurrent(plan, hours, [block('09:00', '09:05', '2027-03-10')], 30, now), false);
   assert.equal(manualWeekIsCurrent(plan, hours, [], 31, now), false);
 });
+
+test('manual week can skip one exact local date without allocating on the due date or affecting the regular slot finder', () => {
+  const now = at('2027-03-10', '08:00:00');
+  const tasks = [deadline('today-only', '2027-03-11'), deadline('more-time', '2027-03-12')];
+  const ids = tasks.map(task => task.id);
+  const ordinary = previewManualStudyWeek(tasks, ids, hours, [], 30, now);
+  assert.deepEqual(ordinary?.map(item => item.slot?.day), ['2027-03-10', '2027-03-10']);
+  const skipped = previewManualStudyWeek(tasks, ids, hours, [], 30, now, '2027-03-10');
+  assert(skipped);
+  assert.deepEqual(skipped.map(item => item.slot), [
+    null, { kind: 'slot', day: '2027-03-11', start: '09:00', end: '09:30' },
+  ]);
+  assert.equal(manualWeekIsCurrent(skipped, hours, [], 30, now, '2027-03-10'), true);
+  assert.equal(manualWeekIsCurrent(skipped, hours, [], 30, now), false);
+  assert.equal(manualWeekIsCurrent(skipped, hours, [], 30, at('2027-03-11', '08:00:00'), '2027-03-10'), false);
+  for (const invalid of ['2027-03-09', '2027-03-17', '2027-02-30', 'skip']) {
+    assert.equal(previewManualStudyWeek(tasks, ids, hours, [], 30, now, invalid), null);
+  }
+  assert.deepEqual(previewManualStudyWeek(tasks, ids, hours, [], 30, now, '2027-03-16'), ordinary);
+  assert.deepEqual(findStudySlot(hours, [], 30, '', now), {
+    kind: 'slot', day: '2027-03-10', start: '09:00', end: '09:30',
+  });
+});
