@@ -92,6 +92,74 @@ test('missing setup, cross-origin access, incorrect tokens and expired or rotate
   assert(!local.headers.get('Set-Cookie')?.includes('; Secure'));
 });
 
+test('Canvas Today keeps its private bounded DTO and one cache read through the shared observation', async t => {
+  const { raw, env } = fixture();
+  t.after(() => raw.close());
+  const canvas = 'https://symind-fixture.instructure.com';
+  const observed = Date.now() - 60_000;
+  const due = new Date(observed + 86_400_000).toISOString().slice(0, 10);
+  raw.exec(`
+    INSERT INTO connections (id, kind, label, encrypted_config)
+    VALUES ('canvas-pilot', 'ical', 'Synthetic Canvas', 'synthetic-not-a-credential');
+  `);
+  raw.prepare(`
+    INSERT INTO canvas_working_cache (connection_id, config_revision, attempted_at, succeeded_at, records_json)
+    VALUES ('canvas-pilot', 1, ?, ?, ?)
+  `).run(observed, observed, JSON.stringify([
+    {
+      uid: 'lesson-a', title: 'Synthetic calendar review', kind: 'deadline',
+      when: { kind: 'date', value: due }, sourceUrl: `${canvas}/calendar?month=03&extra=omit#assignment_31`,
+    },
+    {
+      uid: 'lesson-b', title: 'Synthetic private link removed', kind: 'deadline',
+      when: { kind: 'date', value: due }, sourceUrl: `${canvas}/feeds/calendars/synthetic-private.ics`,
+    },
+    {
+      uid: 'lesson-c', title: 'Synthetic event excluded', kind: 'event',
+      when: { kind: 'date', value: due }, sourceUrl: null,
+    },
+  ]));
+  let cacheQueries = 0;
+  const db = {
+    ...env.DB,
+    prepare(sql: string) {
+      if (sql.includes('canvas_working_cache')) cacheQueries++;
+      return env.DB.prepare(sql);
+    },
+  };
+  const routeEnv = { ...env, DB: db, CANVAS_ORIGIN: canvas };
+  const path = `${origin}/api/owner/today/canvas`;
+  assert.equal((await worker.fetch(new Request(path), routeEnv)).status, 401);
+  assert.equal(cacheQueries, 0);
+
+  const logged = await worker.fetch(new Request(`${origin}/api/owner/login`, {
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: env.OWNER_ACCESS_TOKEN }),
+  }), routeEnv);
+  assert.equal(logged.status, 200);
+  const cookie = logged.headers.get('Set-Cookie')?.split(';')[0] ?? '';
+  async function read() {
+    const response = await worker.fetch(new Request(path, { headers: { Cookie: cookie } }), routeEnv);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    return response.json();
+  }
+  const paused = { state: 'paused', lastSuccess: observed, nextCheckAt: null, timeZone: 'UTC', deadlines: [
+    { title: 'Synthetic calendar review', due: { kind: 'date', value: due }, sourceUrl: `${canvas}/calendar?month=03#assignment_31` },
+    { title: 'Synthetic private link removed', due: { kind: 'date', value: due }, sourceUrl: null },
+  ] };
+  assert.deepEqual(await read(), paused);
+  assert.equal(cacheQueries, 1);
+  raw.prepare("UPDATE canvas_working_cache SET attempted_at = ?, diagnostic = 'too_large'").run(observed + 1);
+  assert.deepEqual(await read(), { ...paused, state: 'capacity' });
+  assert.equal(cacheQueries, 2);
+  raw.exec("UPDATE connections SET enabled = 0 WHERE id = 'canvas-pilot'");
+  assert.deepEqual(await read(), {
+    state: 'disconnected', timeZone: 'UTC', nextCheckAt: null, lastSuccess: null, deadlines: [],
+  });
+  assert.equal(cacheQueries, 3);
+});
+
 test('inbox is private, bounded, safely linked and keeps read state across repeated updates', async t => {
   const { raw, env } = fixture();
   t.after(() => raw.close());

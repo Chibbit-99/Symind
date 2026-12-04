@@ -1,3 +1,4 @@
+import type { ConnectorReadObservation } from '../../../packages/shared/src/contracts.ts';
 import type { SessionDb } from './auth.ts';
 import { CANVAS_CONNECTION_ID } from './canvas-config.ts';
 import type { CanvasRecord, Snapshot } from './canvas-snapshot.ts';
@@ -46,6 +47,27 @@ export function prioritizeCanvasRecords(source: CanvasRecord[], now: number, tim
 
 export function projectCanvasRecords(source: CanvasRecord[], now: number, timeZone: string) {
   return prioritizeCanvasRecords(source, now, timeZone, true).slice(0, maxRecords);
+}
+
+type CanvasObservationRow = {
+  attempted_at: number | null;
+  succeeded_at: number | null;
+  diagnostic: string | null;
+  records_json: string | null;
+};
+
+export function projectCanvasObservation(row: CanvasObservationRow, now: number, timeZone: string):
+  ConnectorReadObservation<typeof CANVAS_CONNECTION_ID, CanvasRecord> {
+  const lastSuccess = row.succeeded_at;
+  const outcome = row.diagnostic === 'too_large' ? 'capacity' : row.diagnostic ? 'failed' :
+    lastSuccess === null ? 'waiting' : 'available';
+  return {
+    sourceId: CANVAS_CONNECTION_ID,
+    attemptedAt: row.attempted_at,
+    lastSuccess,
+    outcome,
+    records: projectCanvasRecords(JSON.parse(row.records_json ?? '[]') as CanvasRecord[], now, timeZone),
+  };
 }
 
 export function canvasCachePayload(input: CanvasRecord[], observedAt: number, timeZone: string) {
@@ -97,12 +119,13 @@ export async function readCanvasWorkingSet(db: SessionDb, now: number, timeZone:
       WHERE conn.id = ? AND conn.enabled = 1 AND conn.config_revision = cache.config_revision
   `).bind(CANVAS_CONNECTION_ID).first<Stored>();
   if (!result) return null;
-  const lastSuccess = result.succeeded_at;
+  const observation = projectCanvasObservation(result, now, timeZone);
+  const { lastSuccess } = observation;
   return {
     attemptedAt: result.attempted_at,
     lastSuccess,
     diagnostic: result.diagnostic,
-    stale: lastSuccess === null || Boolean(result.diagnostic) || now - lastSuccess >= 36 * 3_600_000,
-    records: projectCanvasRecords(JSON.parse(result.records_json) as CanvasRecord[], now, timeZone),
+    stale: observation.outcome !== 'available' || lastSuccess === null || now - lastSuccess >= 36 * 3_600_000,
+    records: observation.records,
   };
 }
