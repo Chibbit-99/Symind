@@ -2312,6 +2312,7 @@ try {
     const preview = week.getByRole('button', { name: 'Preview manual week', exact: true });
     const options = week.getByRole('checkbox');
     const minutes = week.getByRole('spinbutton', { name: 'Minutes per deadline (5–120)', exact: true });
+    const skipDate = week.getByRole('combobox', { name: 'Skip a date', exact: true });
     const status = week.getByRole('status');
     const rows = week.getByRole('list', { name: 'Manual weekly suggestions', exact: true }).getByRole('listitem');
     const reviewOpen = week.getByRole('button', { name: 'Review adding these sessions', exact: true });
@@ -2403,6 +2404,49 @@ try {
       assert.equal(await title.inputValue(), 'Synthetic unsaved manual block');
       assert.equal(await weekPage.locator('#study-block-list li').count(), 1);
       assert.equal(await solo.getByRole('status').textContent(), soloResult);
+      assert.equal(await skipDate.inputValue(), '');
+      assert.deepEqual(await skipDate.getByRole('option').allTextContents(), [
+        'None', '2027-03-10', '2027-03-11', '2027-03-12', '2027-03-13', '2027-03-14', '2027-03-15', '2027-03-16',
+      ]);
+      await assertNarrowOwnerReflow(weekPage, [
+        week.locator('label[for="manual-week-skip-date"]'), week.locator('#manual-week-skip-help'),
+      ]);
+      await minutes.focus();
+      await weekPage.keyboard.press('Tab');
+      await assertFocused(skipDate);
+      // A native select can compute overflow: clip independently of its rendered bounds.
+      const skipBounds = await skipDate.evaluate(element => {
+        const { left, right } = element.getBoundingClientRect();
+        return { left, right, width: innerWidth, client: element.clientWidth, scroll: element.scrollWidth };
+      });
+      assert.ok(skipBounds.client > 0 && skipBounds.scroll <= skipBounds.client &&
+        skipBounds.left >= 0 && skipBounds.right <= skipBounds.width, 'The complete date control must fit at 320px.');
+
+      await skipDate.selectOption('2027-03-11');
+      assert.equal(await rows.count(), 0);
+      await preview.press('Enter');
+      await reviewOpen.press('Enter');
+      await review.getByText(/Skipped 2027-03-11 for this preview\./).waitFor();
+      await skipDate.evaluate(select => { select.value = '2027-03-10'; });
+      await confirm.press('Enter');
+      await status.getByText('The reviewed plan is no longer current. Nothing was added. Preview it again.', { exact: true }).waitFor();
+      assert.equal(await rows.count(), 0);
+
+      await skipDate.selectOption('2027-03-11');
+      await preview.press('Enter');
+      await reviewOpen.press('Enter');
+      await skipDate.selectOption('2027-03-10');
+      await review.waitFor({ state: 'hidden' });
+      await weekPage.locator('#manual-week-review-confirm').dispatchEvent('click');
+      assert.equal(await rows.count(), 0);
+      await preview.press('Enter');
+      await status.getByText(/Suggested 0 of 3 sessions\. 3 did not fit\. Skipped 2027-03-10\./).waitFor();
+      assert.deepEqual(await rows.allTextContents(), orderedLabels.map(label => label + ' · No session fit before the due date.'));
+      assert.equal(await reviewOpen.isVisible(), false);
+      assert.deepEqual(await weekPage.evaluate(() => window.weekTrace.calls), []);
+      assert.deepEqual(requests, []);
+      await skipDate.selectOption('');
+      await preview.press('Enter');
       await reviewOpen.press('Enter');
       await assertFocused(cancel);
       await review.getByText('Add 2 manual study block(s) to this browser only. 1 requested session(s) that did not fit will not be added.',
@@ -2500,8 +2544,10 @@ try {
     });
     try {
       await minutes.fill('30');
+      await skipDate.selectOption('2027-03-11');
       await preview.press('Enter');
       await reviewOpen.press('Enter');
+      await review.getByText(/Skipped 2027-03-11 for this preview\./).waitFor();
       await confirm.press('Enter');
       await status.getByText('Added 2 manual study block(s) in this browser. No calendar was changed.', { exact: true }).waitFor();
       assert.equal(await weekPage.locator('#study-block-list li').count(), 3);
@@ -2516,6 +2562,8 @@ try {
     await reloadOwnerPage();
     await chooseAll();
     assert.equal(await weekPage.locator('#study-block-list li').count(), 3);
+    assert.equal(await skipDate.inputValue(), '', 'Reload does not keep the reviewed exclusion.');
+    await skipDate.selectOption('2027-03-11');
     await minutes.fill('5');
     await preview.press('Enter');
     await reviewOpen.press('Enter');
@@ -2527,6 +2575,7 @@ try {
         await weekPage.locator('#manual-week-review-confirm').dispatchEvent('click');
         await assertOwnerPresentationCleared(weekPage);
         assert.equal(await weekPage.locator('#manual-week-minutes').inputValue(), '25');
+        assert.equal(await weekPage.locator('#manual-week-skip-date').inputValue(), '');
         assert.deepEqual(requests, []);
       } finally {
         weekPage.off('request', observe);

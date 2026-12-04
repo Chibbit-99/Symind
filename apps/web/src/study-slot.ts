@@ -40,7 +40,7 @@ function firstValidGap(
 }
 
 export function findStudySlot(
-  hours: StudyHours, blocks: readonly StudyBlock[], duration: number, byDate: string, now: Date,
+  hours: StudyHours, blocks: readonly StudyBlock[], duration: number, byDate: string, now: Date, skipDay = '',
 ): SlotResult {
   if (!Number.isInteger(duration) || duration < 5 || duration > 120) return { kind: 'invalid-duration' };
   if (byDate !== '' && !isLocalDay(byDate)) return { kind: 'invalid-date' };
@@ -54,6 +54,7 @@ export function findStudySlot(
   for (let offset = 0; offset < 7; offset++) {
     const day = localDay(now, offset);
     if (byDate && day > byDate) break;
+    if (day === skipDay) continue;
     const nextDayOffset = new Date(`${localDay(now, offset + 1)}T12:00:00`).getTimezoneOffset();
     let cursor = offset === 0 ? Math.max(opens, currentMinute) : opens;
     for (const block of ordered) {
@@ -105,7 +106,7 @@ function weeklyCandidates(tasks: readonly DraftTask[], now: Date): DraftTask[] {
 
 export function previewManualStudyWeek(
   tasks: readonly DraftTask[], selectedIds: readonly string[], hours: StudyHours,
-  blocks: readonly StudyBlock[], duration: number, now: Date,
+  blocks: readonly StudyBlock[], duration: number, now: Date, skipDay = '',
 ) {
   if (selectedIds.length === 0 || selectedIds.length > MAX_WEEK_DEADLINES ||
       !Number.isInteger(duration) || duration < 5 || duration > 120 || blocks.length > MAX_STUDY_BLOCKS) return null;
@@ -115,11 +116,12 @@ export function previewManualStudyWeek(
   if (selected.length !== chosen.size || new Set(selected.map(task => task.id)).size !== chosen.size) return null;
 
   const dates = Array.from({ length: 7 }, (_, offset) => localDay(now, offset));
+  if (skipDay && !dates.includes(skipDay)) return null;
   const reserved = [...blocks];
   return selected.map((task, index) => {
     // A deadline has only a date. Never assume any time is free on its due day.
     const lastBeforeDue = dates.findLast(date => date < task.dueDate);
-    const suggestion = lastBeforeDue ? findStudySlot(hours, reserved, duration, lastBeforeDue, now) : null;
+    const suggestion = lastBeforeDue ? findStudySlot(hours, reserved, duration, lastBeforeDue, now, skipDay) : null;
     const slot = suggestion?.kind === 'slot' ? suggestion : null;
     if (slot) {
       // Temporary busy intervals only. These are never offered as saved blocks.
@@ -130,15 +132,15 @@ export function previewManualStudyWeek(
 }
 
 type ManualWeekPlan = NonNullable<ReturnType<typeof previewManualStudyWeek>>;
-type WeekSnapshot = { plan: ManualWeekPlan; hours: StudyHours; blocks: StudyBlock[]; duration: number };
+type WeekSnapshot = { plan: ManualWeekPlan; hours: StudyHours; blocks: StudyBlock[]; duration: number; skipDay: string };
 type SaveWeek = (review: ReviewedStudyWeek, mayWrite: () => boolean) =>
   Promise<'added' | 'stale' | 'capacity' | 'invalid' | 'blocked' | 'failed'>;
 
 export function manualWeekIsCurrent(
-  plan: ManualWeekPlan, hours: StudyHours, blocks: readonly StudyBlock[], duration: number, now: Date,
+  plan: ManualWeekPlan, hours: StudyHours, blocks: readonly StudyBlock[], duration: number, now: Date, skipDay = '',
 ): boolean {
   const tasks = plan.map(row => row.task);
-  const recalculated = previewManualStudyWeek(tasks, tasks.map(task => task.id), hours, blocks, duration, now);
+  const recalculated = previewManualStudyWeek(tasks, tasks.map(task => task.id), hours, blocks, duration, now, skipDay);
   return Boolean(recalculated?.length === plan.length && plan.every(({ task, slot }, index) => {
     const current = recalculated[index];
     if (current?.task.id !== task.id) return false;
@@ -153,6 +155,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
   const fieldset = form?.querySelector('fieldset');
   const choices = form?.querySelector<HTMLElement>('#manual-week-choices');
   const duration = form?.querySelector<HTMLInputElement>('#manual-week-minutes');
+  const skipDate = form?.querySelector<HTMLSelectElement>('#manual-week-skip-date');
   const status = panel.querySelector<HTMLElement>('#manual-week-status');
   const results = panel.querySelector<HTMLElement>('#manual-week-results');
   const openReview = panel.querySelector<HTMLButtonElement>('#manual-week-review-open');
@@ -161,7 +164,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
   const reviewRows = panel.querySelector<HTMLElement>('#manual-week-review-rows');
   const cancel = panel.querySelector<HTMLButtonElement>('#manual-week-review-cancel');
   const confirm = panel.querySelector<HTMLButtonElement>('#manual-week-review-confirm');
-  if (!form || !fieldset || !choices || !duration || !status || !results ||
+  if (!form || !fieldset || !choices || !duration || !skipDate || !status || !results ||
       !openReview || !reviewPanel || !reviewScope || !reviewRows || !cancel || !confirm) return null;
 
   let tasks: DraftTask[] | undefined;
@@ -171,6 +174,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
   let shown: WeekSnapshot | null = null;
   let reviewed: WeekSnapshot | null = null;
   let pending: object | null = null;
+  let firstSkipDate = '';
   const selection = () => [...choices.querySelectorAll<HTMLInputElement>('input:checked')].map(input => input.value);
   const updateReview = () => {
     openReview.hidden = !shown?.plan.some(row => row.slot !== null);
@@ -194,13 +198,22 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
   const current = (snapshot: WeekSnapshot) => {
     const ids = selection();
     return !panel.hidden && document.visibilityState === 'visible' && shown === snapshot &&
-      duration.valueAsNumber === snapshot.duration && ids.length === snapshot.plan.length &&
+      duration.valueAsNumber === snapshot.duration && skipDate.value === snapshot.skipDay && ids.length === snapshot.plan.length &&
       snapshot.plan.every(row => ids.includes(row.task.id)) &&
-      manualWeekIsCurrent(snapshot.plan, snapshot.hours, snapshot.blocks, snapshot.duration, new Date());
+      manualWeekIsCurrent(snapshot.plan, snapshot.hours, snapshot.blocks, snapshot.duration, new Date(), snapshot.skipDay);
   };
   const refresh = () => {
     const previous = new Set(selection());
-    const available = panel.hidden || failed ? [] : weeklyCandidates(tasks ?? [], new Date());
+    const now = new Date();
+    const today = localDay(now);
+    if (today !== firstSkipDate) {
+      firstSkipDate = today;
+      const chosen = skipDate.value;
+      const dates = Array.from({ length: 7 }, (_, offset) => localDay(now, offset));
+      skipDate.replaceChildren(new Option('None', ''), ...dates.map(day => new Option(day, day)));
+      skipDate.value = dates.includes(chosen) ? chosen : '';
+    }
+    const available = panel.hidden || failed ? [] : weeklyCandidates(tasks ?? [], now);
     choices.replaceChildren(...available.map(task => {
       const row = document.createElement('li');
       const label = document.createElement('label');
@@ -238,10 +251,11 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
       status.focus();
       return;
     }
-    const plan = previewManualStudyWeek(tasks, ids, hours, blocks, duration.valueAsNumber, now);
+    const skipDay = skipDate.value;
+    const plan = previewManualStudyWeek(tasks, ids, hours, blocks, duration.valueAsNumber, now, skipDay);
     if (!plan) {
       refresh();
-      if (!fieldset.disabled) clearResult('The selected deadlines or session length are no longer valid. Review and preview again.');
+      if (!fieldset.disabled) clearResult('The selected deadlines, session length or skipped date are no longer valid. Review and preview again.');
       status.focus();
       return;
     }
@@ -257,12 +271,13 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
       hours: { ...hours },
       blocks: blocks.map(block => ({ ...block })),
       duration: duration.valueAsNumber,
+      skipDay,
     };
     closeReview();
     results.replaceChildren(...rows);
     const checked = wallTime(now.getHours() * 60 + now.getMinutes());
     status.textContent = `Suggested ${placed} of ${plan.length} sessions. ${plan.length - placed} did not fit. ` +
-      `Checked ${localDay(now)} at ${checked} local time. Nothing was added.`;
+      (skipDay ? `Skipped ${skipDay}. ` : '') + `Checked ${localDay(now)} at ${checked} local time. Nothing was added.`;
     status.focus();
   });
   const stale = 'The reviewed plan is no longer current. Nothing was added. Preview it again.';
@@ -279,7 +294,8 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     if (!items.length) return;
     reviewed = snapshot;
     reviewScope.textContent = `Add ${items.length} manual study block(s) to this browser only. ` +
-      `${snapshot.plan.length - items.length} requested session(s) that did not fit will not be added.`;
+      `${snapshot.plan.length - items.length} requested session(s) that did not fit will not be added.` +
+      (snapshot.skipDay ? ` Skipped ${snapshot.skipDay} for this preview.` : '');
     reviewRows.replaceChildren(...items);
     updateReview();
     cancel.focus();
@@ -333,6 +349,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
   });
   window.addEventListener('pagehide', () => {
     for (const input of choices.querySelectorAll<HTMLInputElement>('input')) input.checked = false;
+    skipDate.value = '';
     pending = null;
     form.reset();
     clearResult();
@@ -347,6 +364,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
       failed = false;
       pending = null;
       choices.replaceChildren();
+      skipDate.value = '';
       form.reset();
       refresh();
     },
