@@ -453,9 +453,20 @@
             <input id="goal-time" type="time" value="08:00" required>
             <label for="goal-zone">Time zone (for example, Australia/Sydney)</label>
             <input id="goal-zone" type="text" maxlength="64" required>
-            <button type="submit">Arm weekday schedule</button>
+            <button type="submit">Review weekday schedule</button>
           </fieldset>
         </form>
+        <section id="goal-review" aria-labelledby="goal-review-heading" hidden>
+          <h3 id="goal-review-heading">Review weekday schedule</h3>
+          <p id="goal-review-schedule"></p>
+          <p id="goal-review-source">When a check runs, Symind reads the approved Canvas feed and may add deadline updates to Inbox.
+            It does not change Canvas or your calendar.</p>
+          <p id="goal-review-dispatch"></p>
+          <div class="draft-controls">
+            <button type="button" id="goal-review-cancel">Cancel review</button>
+            <button type="button" id="goal-review-confirm" aria-describedby="goal-review-schedule goal-review-source goal-review-dispatch">Confirm schedule</button>
+          </div>
+        </section>
         <p id="goal-pause-help">Pausing stops future scheduled checks for this goal. It keeps the feed and previous
           Inbox and Activity entries. It does not undo a completed check or cancel a fetch already in progress.</p>
         <button id="goal-pause" type="button" aria-describedby="goal-pause-help" hidden>Pause schedule</button>

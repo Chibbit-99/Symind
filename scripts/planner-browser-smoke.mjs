@@ -32,7 +32,8 @@ async function assertOwnerPresentationCleared(page) {
     'manual-planner-inspect-status', 'manual-planner-inspect-hours', 'manual-planner-inspect-deadlines',
     'manual-planner-inspect-blocks', 'manual-planner-inspect-more-deadlines', 'manual-planner-inspect-more-blocks',
     'manual-planner-restore-status',
-    'calendar-items', 'canvas-status', 'goal-status', 'today-canvas-deadlines', 'today-canvas-freshness',
+    'calendar-items', 'canvas-status', 'goal-status', 'goal-review-schedule', 'goal-review-dispatch',
+    'today-canvas-deadlines', 'today-canvas-freshness',
     'inbox-items', 'activity-items', 'focus-status', 'quick-review-prompt', 'quick-review-answer', 'quick-review-status']) {
     assert.equal(await page.locator('#' + item).textContent(), '', 'Owner content must be cleared: ' + item);
   }
@@ -960,6 +961,25 @@ try {
   assert.equal(metadata.headers()['cache-control'], 'no-store');
   assert.deepEqual(await metadata.json(), { available: true, saved: true, ready: true });
   const goal = async () => (await context.request.get(origin + goalApi)).json();
+  const reviewButton = goalsPanel.getByRole('button', { name: 'Review weekday schedule', exact: true });
+  const goalReview = goalsPanel.getByRole('region', { name: 'Review weekday schedule', exact: true });
+  const reviewCancel = goalReview.getByRole('button', { name: 'Cancel review', exact: true });
+  const reviewConfirm = page.locator('#school-goal #goal-review-confirm');
+  const goalTime = goalsPanel.getByLabel('Check time');
+  const goalZone = goalsPanel.getByLabel('Time zone (for example, Australia/Sydney)');
+  const reviewSchedule = async action => {
+    await reviewButton.press('Enter');
+    await goalReview.getByRole('button', { name: action, exact: true }).waitFor();
+    await assertFocused(reviewCancel);
+  };
+  const scheduleWrites = [];
+  const recordScheduleWrite = request => {
+    if (request.url() === origin + goalApi && request.method() === 'POST') {
+      scheduleWrites.push(request.postDataJSON());
+    }
+  };
+  page.on('request', recordScheduleWrite);
+
   // The real local database seeds a paused Canvas goal to exercise Activity.
   // Check the no-goal Arm presentation separately without changing seeded state.
   await page.route(origin + goalApi, route => route.fulfill({ json: {
@@ -969,8 +989,18 @@ try {
   await page.getByText('Private feed saved. Manage automatic checks in Goals.').waitFor();
   await goalsPanel.getByText('No weekday schedule is saved. Automatic Canvas checks are disabled for this deployment.',
     { exact: true }).waitFor();
-  assert.equal(await goalsPanel.getByRole('button', { name: 'Arm weekday schedule', exact: true }).isEnabled(), true);
+  assert.equal(await reviewButton.isEnabled(), true);
+  assert.equal(await goalReview.isVisible(), false);
+  await reviewSchedule('Arm weekday schedule');
+  await goalReview.getByText('Automatic checks are currently disabled for this deployment. Saving only records the schedule.',
+    { exact: true }).waitFor();
+  assert.match((await goalReview.locator('#goal-review-source').textContent()).replace(/\s+/g, ' '),
+    /reads the approved Canvas feed.*add deadline updates to Inbox.*does not change Canvas or your calendar/);
+  await reviewCancel.press('Enter');
+  await assertFocused(reviewButton);
+  assert.equal(await goalReview.isVisible(), false);
   assert.equal(await goalsPanel.getByRole('button', { name: 'Pause schedule', exact: true }).count(), 0);
+  assert.deepEqual(scheduleWrites, []);
   const seeded = await goal();
   assert.equal(seeded.sourceReady, true);
   assert.equal(seeded.dispatchEnabled, false);
@@ -984,16 +1014,29 @@ try {
   assert.equal((await context.request.post(origin + goalApi, {
     headers: { Origin: 'https://other.example.test' }, data: create,
   })).status(), 403);
-  await page.getByLabel('Check time').fill(create.localTime);
-  await page.getByLabel('Time zone (for example, Australia/Sydney)').fill(create.timeZone);
-  const scheduleWrites = [];
-  const recordScheduleWrite = request => {
-    if (request.url() === origin + goalApi && request.method() === 'POST') {
-      scheduleWrites.push(request.postDataJSON().action);
-    }
-  };
-  page.on('request', recordScheduleWrite);
-  await goalsPanel.getByRole('button', { name: 'Resume weekday schedule', exact: true }).click();
+  await goalTime.fill(create.localTime);
+  await goalZone.fill('Synthetic/InvalidZone');
+  await reviewButton.press('Enter');
+  await goalsPanel.getByText('Use a valid time and time zone, such as Australia/Sydney.', { exact: true }).waitFor();
+  assert.equal(await goalReview.isVisible(), false);
+  await goalZone.fill(create.timeZone);
+  await reviewSchedule('Resume weekday schedule');
+  await goalReview.getByText('Monday to Friday at 07:45 in America/New_York. School holidays are not skipped.',
+    { exact: true }).waitFor();
+  await reviewCancel.press('Enter');
+  assert.equal(await goalTime.inputValue(), create.localTime);
+  assert.equal(await goalZone.inputValue(), create.timeZone);
+  assert.deepEqual(scheduleWrites, []);
+
+  await reviewSchedule('Resume weekday schedule');
+  await goalTime.evaluate(input => { input.value = '08:15'; }); // No change event: Confirm must compare even then.
+  await reviewConfirm.dispatchEvent('click');
+  await goalsPanel.getByText('Draft changed. Review the schedule again before saving.', { exact: true }).waitFor();
+  assert.equal(await goalReview.isVisible(), false);
+  assert.deepEqual(scheduleWrites, []);
+  await goalTime.fill(create.localTime);
+  await reviewSchedule('Resume weekday schedule');
+  await reviewConfirm.press('Enter');
   await goalsPanel.getByText(disabledSchedule, { exact: true }).waitFor();
   assert.equal(await goalsPanel.getByText('Next planned check:', { exact: false }).count(), 0);
   await canvasToday.getByText('No Canvas snapshot has synced yet.', { exact: true }).waitFor();
@@ -1029,17 +1072,83 @@ try {
   assert.equal(await canvasToday.getByText('Synthetic paused snapshot', { exact: true }).count(), 1);
   assert.match(await canvasToday.locator('#today-canvas-freshness').textContent(), /^Last synced /);
 
-  await goalsPanel.getByRole('button', { name: 'Resume weekday schedule', exact: true }).click();
+  await reviewSchedule('Resume weekday schedule');
+  await reviewConfirm.press('Enter');
   await goalsPanel.getByText(disabledSchedule, { exact: true }).waitFor();
   await canvasToday.getByText('No Canvas snapshot has synced yet.', { exact: true }).waitFor();
   assert.equal(await canvasToday.getByText('Synthetic paused snapshot', { exact: true }).count(), 0);
-  assert.equal(await goalsPanel.getByRole('button', { name: 'Update weekday schedule', exact: true }).isEnabled(), true);
+  assert.equal(await reviewButton.isEnabled(), true);
   const resumed = await goal();
   assert.equal(resumed.goal.status, 'active');
   assert.equal(resumed.goal.revision, paused.goal.revision + 1);
+  assert.deepEqual(scheduleWrites, [create, { action: 'pause' }, create]);
+
+  const update = { ...create, localTime: '07:55' };
+  await goalTime.fill(update.localTime);
+  await reviewSchedule('Update weekday schedule');
+  await goalReview.getByText('Monday to Friday at 07:55 in America/New_York. School holidays are not skipped.',
+    { exact: true }).waitFor();
+  await reviewConfirm.click();
+  await goalsPanel.getByText(disabledSchedule, { exact: true }).waitFor();
+  const updated = await goal();
+  assert.equal(updated.goal.localTime, update.localTime);
+  assert.equal(updated.goal.revision, resumed.goal.revision + 1);
+  assert.deepEqual(scheduleWrites, [create, { action: 'pause' }, create, update]);
+
+  // Inspect the enabled review projection using only an intercepted local GET.
+  const refreshGoal = () => page.evaluate(() => { document.dispatchEvent(new Event('symind-canvas-settings')); });
+  await page.route(origin + goalApi, route => {
+    assert.equal(route.request().method(), 'GET');
+    return route.fulfill({ json: { ...updated, dispatchEnabled: true } });
+  }, { times: 1 });
+  await refreshGoal();
+  await goalsPanel.getByText('Schedule armed. Next planned check:', { exact: false }).waitFor();
+  await reviewSchedule('Update weekday schedule');
+  await goalReview.getByText('This deployment allows automatic checks. Saving the schedule does not run a check now.',
+    { exact: true }).waitFor();
+  await page.route(origin + goalApi, route => {
+    assert.equal(route.request().method(), 'GET');
+    return route.fulfill({ status: 503, json: {} });
+  }, { times: 1 });
+  await refreshGoal();
+  await goalsPanel.getByText('Goal settings are unavailable. Reload this page before reviewing another schedule change.',
+    { exact: true }).waitFor();
+  assert.equal(await reviewButton.isDisabled(), true);
+  assert.equal(await pause.isEnabled(), true, 'Pause remains available even when a refresh fails.');
+  assert.equal(await goalReview.isVisible(), false);
+  await reviewConfirm.dispatchEvent('click');
+  assert.deepEqual(scheduleWrites, [create, { action: 'pause' }, create, update]);
+
+  await refreshGoal();
+  await goalsPanel.getByText(disabledSchedule, { exact: true }).waitFor();
+  await reviewSchedule('Update weekday schedule');
+  await page.route(origin + goalApi, route => {
+    assert.equal(route.request().method(), 'GET');
+    return route.fulfill({ json: { sourceReady: false, dispatchEnabled: false, goal: null } });
+  }, { times: 1 });
+  await refreshGoal();
+  await goalsPanel.getByText('Save an approved Canvas feed first. Automatic Canvas checks are disabled for this deployment.',
+    { exact: true }).waitFor();
+  assert.equal(await goalReview.isVisible(), false);
+  assert.equal(await reviewButton.isDisabled(), true);
+  await reviewConfirm.dispatchEvent('click');
+  assert.deepEqual(scheduleWrites, [create, { action: 'pause' }, create, update]);
+
+  await refreshGoal();
+  await goalsPanel.getByText(disabledSchedule, { exact: true }).waitFor();
+  await reviewSchedule('Update weekday schedule');
+  await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+  await assertOwnerPresentationCleared(page);
+  assert.equal(await goalReview.isVisible(), false);
+  assert.equal(await reviewConfirm.textContent(), 'Confirm schedule');
+  await reviewConfirm.dispatchEvent('click');
+  assert.deepEqual(scheduleWrites, [create, { action: 'pause' }, create, update]);
   page.off('request', recordScheduleWrite);
-  assert.deepEqual(scheduleWrites, ['save', 'pause', 'save']);
-  console.log('Browser Canvas schedule: unscheduled, disabled dispatch, pause, saved snapshot and resume are described accurately.');
+  await ownerToken.fill(token);
+  await ownerToken.press('Enter');
+  await goalsPanel.getByText(disabledSchedule, { exact: true }).waitFor();
+  assert.equal(await goalReview.isVisible(), false);
+  console.log('Browser Canvas schedule: exact review, no writes until confirm, update, pause, stale error and lock passed.');
 
   const disconnect = page.getByRole('button', { name: 'Disconnect Canvas' });
   const disconnectHelp = page.locator('#canvas-disconnect-help');
