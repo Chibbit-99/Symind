@@ -63,9 +63,11 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
         } else earliest.textContent = 'No active deadlines.';
         const action = document.createElement('button');
         action.type = 'button';
-        action.textContent = row.subject === null ? 'Show all manual deadlines' : 'Show subject deadlines';
+        action.textContent = row.subject === null ? 'Show unassigned deadlines' : 'Show subject deadlines';
         if (row.subject !== null) action.setAttribute('aria-label', 'Show deadlines for subject: ' + row.subject);
-        action.addEventListener('click', () => openLocalList(row.subject));
+        action.addEventListener('click', () => {
+          if (content.contains(action)) openLocalList(row.subject);
+        });
         item.append(heading, counts, earliest, action);
         nodes.append(item);
       }

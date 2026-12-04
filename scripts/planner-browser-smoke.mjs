@@ -393,7 +393,9 @@ try {
   assert.deepEqual(blockRequests, [], 'Updating the local agenda must not make network requests.');
 
   const manualSubject = 'No subject assigned <plain>';
+  const lookalikeSubject = 'No subject assigned';
   const namedTitle = 'Synthetic named deadline';
+  const lookalikeTitle = 'Synthetic literal subject deadline';
   const unassignedTitle = 'Synthetic unassigned deadline';
   const addLocalDraft = async (name, subject) => {
     await weeklyDraft.getByLabel('Title').fill(name);
@@ -403,29 +405,114 @@ try {
     await page.locator('#draft-groups').getByText(name, { exact: false }).waitFor();
   };
   await addLocalDraft(namedTitle, manualSubject);
+  await addLocalDraft(lookalikeTitle, lookalikeSubject);
   await addLocalDraft(unassignedTitle, '');
+  for (const title of [namedTitle, unassignedTitle]) {
+    await page.getByRole('button', { name: 'Mark done: ' + title, exact: true }).press('Enter');
+    await page.getByRole('button', { name: 'Reopen: ' + title, exact: true }).waitFor();
+  }
+
   const namedSubject = subjectRow('Subject: ' + manualSubject);
+  const exactLookalike = subjectRow('Subject: ' + lookalikeSubject);
   const withoutSubject = subjectRow('No subject assigned');
   await namedSubject.waitFor();
+  await exactLookalike.waitFor();
   await withoutSubject.waitFor();
-  assert.equal(await subjectList.getByRole('listitem').count(), 2);
+  assert.equal(await subjectList.getByRole('listitem').count(), 3);
   assert.equal(await subjectList.locator('plain').count(), 0);
-  page.on('request', trackBlocks);
-  await namedSubject.getByRole('button', { name: 'Show deadlines for subject: ' + manualSubject, exact: true }).click();
-  assert.equal(await page.getByLabel('Filter by subject').inputValue(), manualSubject);
-  assert.equal(await page.locator('#draft-groups').getByText(unassignedTitle, { exact: false }).count(), 0);
-  assert.equal(await withoutSubject.isVisible(), true);
-  await withoutSubject.getByRole('button', { name: 'Show all manual deadlines' }).click();
-  assert.equal(await page.getByLabel('Filter by subject').inputValue(), '');
-  await page.locator('#draft-groups').getByText(unassignedTitle, { exact: false }).waitFor();
-  page.off('request', trackBlocks);
-  assert.deepEqual(blockRequests, [], 'Subjects navigation must not make network requests.');
-  for (const draft of [namedTitle, unassignedTitle]) {
+  const subjectFilter = page.getByLabel('Filter by subject');
+  const subjectListRows = page.locator('#draft-groups');
+  const cleanupButton = page.locator('#draft-cleanup-review');
+  const renamePanel = page.locator('#subject-rename-form');
+  const keepDraft = weeklyDraft.getByLabel('Title');
+  await keepDraft.fill('Synthetic unsaved Subjects input');
+  const subjectsRequests = [];
+  const observeSubjects = request => subjectsRequests.push(request.method());
+  let readScopedTransactions;
+  try {
+    readScopedTransactions = await page.evaluateHandle(() => {
+      const tx = IDBDatabase.prototype.transaction;
+      const open = IDBFactory.prototype.open;
+      let count = 0;
+      IDBDatabase.prototype.transaction = function (...args) { count++; return tx.apply(this, args); };
+      IDBFactory.prototype.open = function (...args) { count++; return open.apply(this, args); };
+      return {
+        count: () => count,
+        restore: () => {
+          IDBDatabase.prototype.transaction = tx;
+          IDBFactory.prototype.open = open;
+        },
+      };
+    });
+    page.on('request', observeSubjects);
+    await namedSubject.getByRole('button', { name: 'Show deadlines for subject: ' + manualSubject, exact: true }).click();
+    await assertFocused(subjectFilter);
+    assert.equal(await subjectFilter.inputValue(), manualSubject);
+    assert.equal(await subjectListRows.getByText(unassignedTitle, { exact: false }).count(), 0);
+    const staleNamedRow = await subjectListRows.getByRole('button', { name: 'Edit: ' + namedTitle, exact: true }).elementHandle();
+    assert.ok(staleNamedRow);
+
+    await exactLookalike.getByRole('button', { name: 'Show deadlines for subject: ' + lookalikeSubject, exact: true }).press('Enter');
+    assert.equal(await subjectFilter.inputValue(), lookalikeSubject);
+    assert.equal(await subjectListRows.getByText(lookalikeTitle, { exact: false }).count(), 1);
+    assert.equal(await subjectListRows.getByText(unassignedTitle, { exact: false }).count(), 0);
+
+    await subjectFilter.selectOption({ label: 'All subjects' });
+    await cleanupButton.press('Enter');
+    await assertFocused(page.locator('#draft-cleanup-cancel'));
+    const staleCleanup = page.locator('#draft-cleanup-confirm');
+    await withoutSubject.getByRole('button', { name: 'Show unassigned deadlines', exact: true }).press('Enter');
+    await assertFocused(subjectFilter);
+    assert.equal(await subjectFilter.locator('option:checked').textContent(), 'Unassigned deadlines only');
+    await subjectListRows.getByText(unassignedTitle, { exact: false }).waitFor();
+    assert.equal(await subjectListRows.locator('li').count(), 1);
+    assert.equal(await subjectListRows.getByText(namedTitle, { exact: false }).count(), 0);
+    assert.equal(await subjectListRows.getByText(lookalikeTitle, { exact: false }).count(), 0);
+    assert.equal(await cleanupButton.isDisabled(), true);
+    assert.equal(await renamePanel.isVisible(), false);
+    assert.equal(await staleCleanup.isVisible(), false);
+    await staleCleanup.dispatchEvent('click');
+    await staleNamedRow.evaluate(button => button.dispatchEvent(new MouseEvent('click')));
+    await staleNamedRow.dispose();
+    assert.equal(await page.locator('#draft-edit-form').isVisible(), false);
+    assert.equal(await keepDraft.inputValue(), 'Synthetic unsaved Subjects input');
+
+    const search = page.getByRole('searchbox', { name: 'Search manual deadlines', exact: true });
+    await search.fill(namedTitle);
+    assert.equal(await subjectListRows.locator('li').count(), 0);
+    await search.fill('UNASSIGNED');
+    assert.equal(await subjectListRows.locator('li').count(), 1);
+    assert.equal(await subjectListRows.getByText(unassignedTitle, { exact: false }).count(), 1);
+    await search.fill('');
+    assert.equal(await readScopedTransactions.evaluate(probe => probe.count()), 0);
+    assert.deepEqual(subjectsRequests, [], 'Subjects selection and search must not make network requests.');
+  } finally {
+    page.off('request', observeSubjects);
+    if (readScopedTransactions) {
+      await readScopedTransactions.evaluate(probe => probe.restore());
+      await readScopedTransactions.dispose();
+    }
+  }
+
+  await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+  await assertOwnerPresentationCleared(page);
+  assert.equal(await page.locator('#draft-subject-filter').inputValue(), '');
+  await ownerToken.fill(token);
+  const subjectRecovery = [canvasApi, goalApi, inboxApi, todayApi, activityApi].map(path =>
+    page.waitForResponse(response => response.url() === origin + path && response.request().method() === 'GET')
+      .then(async response => { assert.equal(await response.finished(), null); }));
+  await Promise.all([...subjectRecovery, ownerToken.press('Enter')]);
+  await subjectListRows.getByRole('button', { name: 'Reopen: ' + unassignedTitle, exact: true }).waitFor();
+  assert.equal(await subjectFilter.inputValue(), '');
+  assert.equal(await subjectListRows.getByRole('button', { name: 'Reopen: ' + namedTitle, exact: true }).count(), 1);
+  assert.equal(await subjectListRows.getByText(lookalikeTitle, { exact: false }).count(), 1);
+  for (const draft of [namedTitle, lookalikeTitle, unassignedTitle]) {
     page.once('dialog', dialog => dialog.accept());
     await page.getByRole('button', { name: 'Remove: ' + draft, exact: true }).click();
-    await page.locator('#draft-groups').getByText(draft, { exact: false }).waitFor({ state: 'detached' });
+    await subjectListRows.getByText(draft, { exact: false }).waitFor({ state: 'detached' });
   }
   await subjects.getByText('No manual deadlines saved in this browser.', { exact: true }).waitFor();
+  console.log('Browser Subjects: exact unassigned and literal-named scopes, keyboard/focus, search, guarded bulk actions, zero I/O and lock reset passed.');
 
   const longestTitle = 'W'.repeat(160);
   const longestSubject = 'M'.repeat(60);
