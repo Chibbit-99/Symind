@@ -4646,9 +4646,11 @@ try {
     await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
     await release();
     await assertOwnerPresentationCleared(page);
-    assert.equal(await picker.inputValue(), '');
-    assert.equal(await tools.locator('#quick-review-file-status').textContent(), '');
-    assert.equal(await start.isVisible(), false);
+    // The accessibility-scoped controls above no longer resolve once the
+    // owner view is hidden. Inspect the same controls in the cleared DOM.
+    assert.equal(await page.locator('#quick-review-file-input').inputValue(), '');
+    assert.equal(await page.locator('#quick-review-file-status').textContent(), '');
+    assert.equal(await page.locator('#quick-review-file-start').evaluate(button => button.hidden), true);
     await noIo();
     console.log('Browser reusable Quick Review: explicit native download and chooser, fresh local open, limits, literal reveal and zero requests or IDB.');
   } finally {
