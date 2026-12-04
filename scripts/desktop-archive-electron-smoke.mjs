@@ -536,6 +536,55 @@ async function runSmoke() {
         document.querySelector('#note-title').value,
       ]`), [false, unsavedEdit, unsavedCreate]);
 
+
+      progress('searching trial note text within the selected last-edited date');
+      const toggleSearchDay = async () => {
+        await inNotes("document.querySelector('#note-search-in-day').focus(); undefined;");
+        const space = { key: ' ', code: 'Space', windowsVirtualKeyCode: 32 };
+        await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...space, type: 'keyDown' });
+        await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...space, type: 'keyUp' });
+      };
+      assert.equal(await inNotes("document.querySelector('#note-search-in-day').checked"), false);
+      await toggleSearchDay();
+      assert.equal(await inNotes("document.querySelector('#note-search-in-day').checked"), true);
+      await inNotes(`
+        document.querySelector('#note-day').value = '';
+        document.querySelector('#note-query').value = 'opening';
+        undefined;
+      `);
+      const beforeInvalidDaySearch = bridgeInvocations;
+      await enterOn('#note-query');
+      await expectNotesStatus('Choose a valid last-edited date to limit text search.');
+      assert.equal(await inNotes("document.activeElement.id"), 'note-day');
+      assert.equal(bridgeInvocations, beforeInvalidDaySearch, 'A missing date must not invoke a global search.');
+
+      await inNotes(`document.querySelector('#note-day').value = ${JSON.stringify(selectedDate)}; undefined;`);
+      await enterOn('#note-query');
+      await expectNotesStatus(`Showing 30 matching notes last edited on ${selectedDate}.`);
+      assert.deepEqual(await visibleTitles(), datedTop);
+      assert.equal(await inNotes("document.querySelector('#notes-pages').hidden"), true);
+      assert.equal(await inNotes("document.querySelector('#notes-results').textContent.includes('Visible only after opening')"), false);
+      assert.deepEqual(await inNotes(`[
+        document.querySelector('#note-edit-form').hidden,
+        document.querySelector('#note-edit-body').value,
+        document.querySelector('#note-title').value,
+      ]`), [false, unsavedEdit, unsavedCreate]);
+
+      await inNotes("document.querySelector('#note-query').value = 'outside'; undefined;");
+      await enterOn('#note-query');
+      await expectNotesStatus(`No matching notes last edited on ${selectedDate}.`);
+      assert.deepEqual(await visibleTitles(), []);
+      await toggleSearchDay();
+      await expectNotesStatus('Date search scope changed. Search again.');
+      assert.equal(await inNotes("document.querySelector('#note-search-in-day').checked"), false);
+      await enterOn('#note-query');
+      await expectNotesStatus('Showing 2 notes.');
+      assert.deepEqual(await visibleTitles(), ['Synthetic note after selected date', 'Synthetic note before selected date']);
+      await enterOn('#note-day-submit');
+      await expectNotesStatus(`Showing 30 notes last edited on ${selectedDate}.`);
+      assert.deepEqual(await visibleTitles(), datedTop);
+      assert.deepEqual(await readFile(archivePath), archiveBefore);
+
       // Deliberately leave the old page visible while silently changing the
       // date to exercise the action-time guard, not just the input listener.
       await inNotes(`(() => {
