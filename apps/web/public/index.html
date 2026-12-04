@@ -31,6 +31,9 @@
           <input id="owner-token" type="password" required autocomplete="off" spellcheck="false" maxlength="43">
           <button type="submit">Sign in</button>
         </form>
+        <p id="owner-lock-help" hidden>Locking clears private views and discards unsaved inputs in this tab only.
+          It does not sign you out or lock other tabs. Reloading may reopen private views.</p>
+        <button id="owner-lock" type="button" aria-describedby="owner-lock-help" hidden>Lock this tab</button>
         <button id="owner-logout" type="button" hidden>Sign out</button>
       </section>
       <nav id="desk-nav" aria-label="Study desk" hidden>

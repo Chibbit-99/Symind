@@ -2600,6 +2600,120 @@ try {
     await bootstrapRace.close();
   }
 
+  const localLockContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  try {
+    const outside = [];
+    await localLockContext.route('**/*', route => {
+      const candidate = new URL(route.request().url()).origin;
+      if (candidate === origin) return route.continue();
+      outside.push(candidate);
+      return route.abort();
+    });
+    const locker = await localLockContext.newPage();
+    locker.setDefaultTimeout(8_000);
+    await locker.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
+    await locker.goto(origin);
+    await locker.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    const input = locker.getByLabel('Owner access token', { exact: true });
+    const signIn = locker.getByRole('button', { name: 'Sign in', exact: true });
+    const lock = locker.getByRole('button', { name: 'Lock this tab', exact: true });
+    const lockWarning = locker.locator('#owner-lock-help');
+    const localNotice = 'This tab is locked locally. You are not signed out, other tabs are unchanged, and reloading may reopen private views. ' +
+      'Sign in here to reopen this tab, or choose Sign out to end the session.';
+    await input.fill(token);
+    const startup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await locker.waitForResponse(candidate =>
+        candidate.url() === origin + path && candidate.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await Promise.all([...startup, signIn.press('Enter')]);
+    const form = locker.getByRole('form', { name: 'Add a manual deadline', exact: true });
+    const title = form.getByLabel('Title', { exact: true });
+    await title.fill('Synthetic saved draft survives lock');
+    await form.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
+    const retained = 'Mark done: Synthetic saved draft survives lock';
+    await locker.getByRole('button', { name: retained, exact: true }).waitFor();
+    await title.fill('Synthetic unsaved input must clear');
+    const quick = locker.getByRole('region', { name: 'Quick review', exact: true });
+    await quick.getByLabel('Review pairs', { exact: true }).fill('Synthetic private question | Synthetic hidden answer');
+    await quick.getByRole('button', { name: 'Start review', exact: true }).press('Enter');
+    await locker.locator('#quick-review-prompt').getByText('Synthetic private question', { exact: true }).waitFor();
+    assert.equal(await lockWarning.isVisible(), true);
+    assert.match(await lockWarning.textContent(), /discards unsaved inputs in this tab only/);
+    assert.match(await lockWarning.textContent(), /does not sign you out or lock other tabs\. Reloading may reopen private views/);
+    assert.equal(await lock.getAttribute('aria-describedby'), 'owner-lock-help');
+
+    const other = await localLockContext.newPage();
+    try {
+      await other.goto(origin);
+      await other.getByRole('button', { name: retained, exact: true }).waitFor();
+      const calls = [];
+      const observe = request => calls.push(request.method());
+      locker.on('request', observe);
+      try {
+        await locker.evaluate(() => {
+          const native = IDBDatabase.prototype.transaction;
+          IDBDatabase.prototype.transaction = function (names, mode, options) {
+            const real = native.call(this, names, mode, options);
+            if (this.name !== 'symind-browser-drafts' || mode !== 'readonly') return real;
+            IDBDatabase.prototype.transaction = native;
+            const held = { objectStore: real.objectStore.bind(real) };
+            real.oncomplete = () => { window.releaseLocalLockRead = () => held.oncomplete?.(); };
+            real.onabort = () => held.onabort?.();
+            return held;
+          };
+        });
+        await locker.getByRole('button', { name: 'Prepare local copy', exact: true }).press('Enter');
+        await locker.waitForFunction(() => typeof window.releaseLocalLockRead === 'function');
+        await localLockContext.setOffline(true);
+        await locker.getByText('Browser offline', { exact: true }).waitFor();
+        await lock.press('Enter');
+        await locker.getByText(localNotice, { exact: true }).waitFor();
+        await assertFocused(input);
+        await assertOwnerPresentationCleared(locker);
+        assert.equal(await locker.locator('#draft-form [name=title]').inputValue(), '');
+        assert.equal(await lock.isVisible(), false);
+        assert.equal(await lockWarning.isVisible(), false);
+        await locker.evaluate(() => { window.releaseLocalLockRead(); });
+        assert.equal(await locker.locator('#manual-planner-copy-download').getAttribute('href'), null);
+        await other.getByText('Signed in as the owner.', { exact: true }).waitFor();
+        await other.getByRole('button', { name: retained, exact: true }).waitFor();
+
+        await localLockContext.setOffline(false);
+        await locker.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
+        await other.reload();
+        await other.getByText('Signed in as the owner.', { exact: true }).waitFor();
+        await other.getByRole('button', { name: retained, exact: true }).waitFor();
+        await locker.getByText(localNotice, { exact: true }).waitFor();
+        await assertOwnerPresentationCleared(locker);
+        assert.deepEqual(calls, [], 'A local lock and reconnect must not sign out, reauthenticate, or refresh private data.');
+      } finally {
+        locker.off('request', observe);
+        await localLockContext.setOffline(false);
+      }
+      const wrong = (token[0] === 'A' ? 'B' : 'A') + token.slice(1);
+      await input.fill(wrong);
+      await signIn.press('Enter');
+      await locker.getByText('That access token is not valid. ' + localNotice, { exact: true }).waitFor();
+      await assertOwnerPresentationCleared(locker);
+      await input.fill(token);
+      await signIn.press('Enter');
+      await locker.getByRole('button', { name: retained, exact: true }).waitFor();
+      assert.equal(await title.inputValue(), '');
+      await lock.press('Enter');
+      await locker.getByText(localNotice, { exact: true }).waitFor();
+      await locker.getByRole('button', { name: 'Sign out', exact: true }).press('Enter');
+      await locker.getByText('Signed out.', { exact: true }).waitFor();
+      await other.reload();
+      await other.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    } finally { await other.close(); }
+    assert.deepEqual(outside, []);
+    console.log('Browser local lock: offline clearing, late local read, reconnect, unaffected second tab and explicit session actions passed.');
+  } finally {
+    await localLockContext.close();
+  }
+
   const handoffContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'America/Los_Angeles' });
   try {
     const offOrigin = [];
