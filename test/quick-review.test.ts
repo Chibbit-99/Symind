@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  addQuickReviewHints, advanceQuickRecall, beginQuickReview, parseQuickReview, parseStructuredQuickReview, quickReviewView, retryQuickReview,
-  revealQuickReview, revealQuickReviewHint, scoreQuickReview, startQuickFeedback,
+  addQuickReviewHints, advanceQuickRecall, beginQuickReview, encodeQuickReviewFile, parseQuickReview, parseQuickReviewFile,
+  parseStructuredQuickReview, quickReviewView, retryQuickReview, revealQuickReview, revealQuickReviewHint, scoreQuickReview,
+  startQuickFeedback,
 } from '../apps/web/src/quick-review.ts';
 
 test('accepts bounded manual pipes or pasted tab-separated pairs, preserving literal text', () => {
@@ -227,4 +228,47 @@ test('recall mode is bounded and optional; a default session never has a feedbac
   const one = advanceQuickRecall(beginQuickReview([card], false, true));
   const done = scoreQuickReview(revealQuickReview(startQuickFeedback(one)), 'needs-practice');
   assert.deepEqual(quickReviewView(done), { kind: 'done', total: 1, got: 0, needsPractice: 1 });
+});
+
+test('portable review round-trips only authored text, including literal delimiters and Unicode', () => {
+  const cards = [
+    { prompt: 'What | changes?\t物理', answer: '<b>Momentum</b> | 運動量', hint: 'Try \t a vector', score: 44 },
+    { prompt: 'Local second question', answer: 'Synthetic y' },
+  ];
+  const json = encodeQuickReviewFile(cards);
+  const bytes = new TextEncoder().encode(json);
+  assert.deepEqual(JSON.parse(json), {
+    kind: 'symind-quick-review', version: 1, cards: [
+      { prompt: cards[0]?.prompt, answer: cards[0]?.answer, hint: cards[0]?.hint },
+      { prompt: 'Local second question', answer: 'Synthetic y' },
+    ],
+  });
+  const parsed = parseQuickReviewFile(bytes);
+  assert(parsed);
+  const review = beginQuickReview(parsed);
+  assert.deepEqual(quickReviewView(review), { kind: 'card', number: 1, total: 2, prompt: cards[0]?.prompt, hasHint: true });
+  assert.deepEqual(quickReviewView(revealQuickReviewHint(review)), {
+    kind: 'card', number: 1, total: 2, prompt: cards[0]?.prompt, hasHint: true, hint: cards[0]?.hint,
+  });
+  const padded = json + ' '.repeat(32 * 1024 - bytes.byteLength);
+  assert.equal(parseQuickReviewFile(new TextEncoder().encode(padded))?.length, 2);
+  assert.equal(parseQuickReviewFile(new TextEncoder().encode(padded + ' ')), null);
+});
+
+test('portable review refuses unsupported fields, versions, malformed encoding and excessive cards', () => {
+  const row = { prompt: 'A', answer: 'B' };
+  const pack = { kind: 'symind-quick-review', version: 1, cards: [row] };
+  const encode = new TextEncoder();
+  const read = (value: unknown) => parseQuickReviewFile(encode.encode(JSON.stringify(value)));
+  assert.deepEqual(read(pack), [row]);
+  assert.equal(read({ ...pack, cards: Array.from({ length: 10 }, () => row) })?.length, 10);
+  for (const invalid of [
+    null, [pack], { ...pack, version: '1' }, { ...pack, version: 2 }, { ...pack, kind: 'unrelated' },
+    { ...pack, history: [] }, { ...pack, cards: [] }, { ...pack, cards: Array.from({ length: 11 }, () => row) },
+    ...[null, [], {}, { prompt: 'A', answer: 7 }, { ...row, hint: null }, { ...row, id: 'not-a-card-field' },
+      { ...row, answer: '  ' }, { ...row, hint: '' }, { ...row, hint: 'Too\u0000late' },
+      { ...row, answer: '字'.repeat(241) }].map(card => ({ ...pack, cards: [card] })),
+  ]) assert.equal(read(invalid), null);
+  assert.equal(parseQuickReviewFile(new Uint8Array([0x7b, 0xc3, 0x28, 0x7d])), null);
+  assert.equal(parseQuickReviewFile(encode.encode('{')), null);
 });

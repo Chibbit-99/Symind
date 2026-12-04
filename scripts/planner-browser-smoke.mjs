@@ -4451,6 +4451,210 @@ try {
     await reviewContext.close();
   }
 
+
+  const prepareReviewFileBrowser = async reviewFileContext => {
+    await reviewFileContext.route('**/*', route =>
+      new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    const page = await reviewFileContext.newPage();
+    page.setDefaultTimeout(8_000);
+    await page.goto(origin);
+    await page.bringToFront();
+    await page.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    await page.getByLabel('Owner access token').fill(token);
+    const startup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await page.waitForResponse(candidate =>
+        candidate.url() === origin + path && candidate.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await Promise.all([...startup, page.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+    await page.locator('#study-block-capacity').getByText(/Last loaded count/).waitFor();
+    await page.locator('#calendar-saved-meta').getByText('No calendar saved in this browser.', { exact: true }).waitFor();
+    const requests = [];
+    page.on('request', request => {
+      if (/^https?:/.test(request.url())) requests.push(request.method());
+    });
+    await page.evaluate(() => {
+      const open = IDBFactory.prototype.open;
+      const transaction = IDBDatabase.prototype.transaction;
+      window.quickReviewFileStorage = 0;
+      IDBFactory.prototype.open = function (...args) {
+        window.quickReviewFileStorage++;
+        return open.apply(this, args);
+      };
+      IDBDatabase.prototype.transaction = function (...args) {
+        window.quickReviewFileStorage++;
+        return transaction.apply(this, args);
+      };
+    });
+    const panel = page.getByRole('region', { name: 'Quick review', exact: true });
+    const tools = panel.locator('#quick-review-files');
+    const revealTools = async () => {
+      await tools.locator('summary').press('Enter');
+      await tools.getByText(/A download contains the authored prompts, answers and hints as plaintext/).waitFor();
+    };
+    const noIo = async () => {
+      assert.deepEqual(requests, [], 'Review-file operations must not send HTTP requests.');
+      assert.equal(await page.evaluate(() => window.quickReviewFileStorage), 0, 'No browser database may open or start a transaction.');
+    };
+    return { page, panel, tools, revealTools, noIo };
+  };
+
+  const reusableCards = [
+    { prompt: 'Synthetic Δ | α\tβ', answer: '<b>Literal answer</b> | 運動量', hint: 'Synthetic distinct hint' },
+    { prompt: 'Synthetic secondary question', answer: 'Synthetic secondary answer' },
+  ];
+  let reviewFileBytes;
+  const exportReviewContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC', acceptDownloads: true,
+    viewport: { width: 320, height: 780 } });
+  try {
+    const { page, panel, tools, revealTools, noIo } = await prepareReviewFileBrowser(exportReviewContext);
+    await panel.getByLabel('Review pairs', { exact: true }).fill('Discarded mode prompt | Discarded mode answer');
+    await panel.getByLabel('Optional hints', { exact: true }).fill('Discarded mode hint');
+    await panel.getByRole('button', { name: 'Use separate fields instead', exact: true }).press('Enter');
+    await panel.getByLabel('Prompt 1', { exact: true }).fill(reusableCards[0].prompt);
+    await panel.getByLabel('Answer 1', { exact: true }).fill(reusableCards[0].answer);
+    await panel.getByLabel('Hint 1 (optional)', { exact: true }).fill(reusableCards[0].hint);
+    await panel.getByLabel('Prompt 2', { exact: true }).fill(reusableCards[1].prompt);
+    await panel.getByLabel('Answer 2', { exact: true }).fill(reusableCards[1].answer);
+    await panel.getByLabel('Keep missed cards in this tab for one optional retry round').check();
+    await revealTools();
+    const prepare = tools.getByRole('button', { name: 'Prepare authored review file', exact: true });
+    const link = tools.getByRole('link', { name: 'Download review JSON', exact: true });
+    let downloadEvents = 0;
+    page.on('download', () => { downloadEvents++; });
+    assert.equal(await link.isVisible(), false);
+    await prepare.press('Enter');
+    await tools.getByText('2 card(s) ready to download. The JSON file is plaintext.', { exact: true }).waitFor();
+    assert.equal(downloadEvents, 0);
+    await assertNarrowOwnerReflow(page, [tools]);
+    const [file] = await Promise.all([page.waitForEvent('download'), link.press('Enter')]);
+    assert.equal(file.suggestedFilename(), 'symind-quick-review.json');
+    reviewFileBytes = await readFile(await file.path());
+    assert.deepEqual(JSON.parse(reviewFileBytes.toString('utf8')), {
+      kind: 'symind-quick-review', version: 1, cards: reusableCards,
+    });
+    assert.equal(await panel.getByLabel('Answer 1', { exact: true }).inputValue(), reusableCards[0].answer);
+    await panel.getByLabel('Answer 1', { exact: true }).fill('Synthetic changed answer, old file expired');
+    assert.equal(await link.isVisible(), false);
+    assert.equal(await tools.locator('#quick-review-file-download').getAttribute('href'), null);
+    assert.equal(downloadEvents, 1);
+    await noIo();
+  } finally {
+    await exportReviewContext.close();
+  }
+
+  const openReviewContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC', viewport: { width: 320, height: 780 } });
+  try {
+    const { page, panel, tools, revealTools, noIo } = await prepareReviewFileBrowser(openReviewContext);
+    const authored = panel.getByLabel('Review pairs', { exact: true });
+    await revealTools();
+    const picker = tools.getByLabel('Open a local review file', { exact: true });
+    const start = tools.getByRole('button', { name: 'Start file review', exact: true });
+    const cancel = tools.getByRole('button', { name: 'Clear file preview', exact: true });
+    const prompt = panel.locator('#quick-review-prompt');
+    const hint = panel.locator('#quick-review-hint');
+    const answer = panel.locator('#quick-review-answer');
+    const invalid = tools.getByText(/Choose a valid Symind review JSON file: up to 32 KiB/);
+    const choose = async bytes => {
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), picker.click()]);
+      await chooser.setFiles({ name: 'symind-quick-review.json', mimeType: 'application/json', buffer: bytes });
+    };
+    const ready = async () => {
+      await tools.getByText('2 card(s) ready. Start when you want to review them.', { exact: true }).waitFor();
+      assert.equal(await start.isVisible(), true);
+      assert.equal(await authored.inputValue(), '');
+      assert.equal(await prompt.textContent(), '');
+      assert.equal(await hint.textContent(), '');
+      assert.equal(await answer.textContent(), '');
+    };
+    await authored.fill('Synthetic dirty prompt | Synthetic dirty answer');
+    assert.equal(await picker.isDisabled(), true);
+    assert.equal(await authored.inputValue(), 'Synthetic dirty prompt | Synthetic dirty answer');
+    await authored.fill('');
+    await choose(Buffer.alloc(32 * 1024 + 1, ' '));
+    await invalid.waitFor();
+    assert.equal(await start.isVisible(), false);
+    await choose(Buffer.from(JSON.stringify({ kind: 'symind-quick-review', version: 1,
+      cards: [{ prompt: 'A', answer: 'B', source: 'not a recognized card field' }] })));
+    await invalid.waitFor();
+    assert.equal(await start.isVisible(), false);
+    await choose(reviewFileBytes);
+    await ready();
+    await assertNarrowOwnerReflow(page, [tools]);
+    await authored.fill('Synthetic dirty editor | Still unmodified');
+    await tools.getByText('File preview cleared because the editor changed.', { exact: true }).waitFor();
+    assert.equal(await start.isVisible(), false);
+    assert.equal(await authored.inputValue(), 'Synthetic dirty editor | Still unmodified');
+    await authored.fill('');
+
+    await page.evaluate(() => {
+      const read = File.prototype.arrayBuffer;
+      File.prototype.arrayBuffer = function () {
+        if (!window.holdQuickReviewFile) return read.call(this);
+        window.holdQuickReviewFile = false;
+        return new Promise((resolve, reject) => {
+          window.releaseQuickReviewFile = () => read.call(this).then(resolve, reject);
+        });
+      };
+    });
+    const hold = async () => {
+      await page.evaluate(() => {
+        window.holdQuickReviewFile = true;
+        window.releaseQuickReviewFile = undefined;
+      });
+      await choose(reviewFileBytes);
+      await page.waitForFunction(() => typeof window.releaseQuickReviewFile === 'function');
+      await tools.getByText('Reading the review file on this device…', { exact: true }).waitFor();
+    };
+    const release = () => page.evaluate(async () => {
+      await window.releaseQuickReviewFile();
+      await new Promise(resolve => requestAnimationFrame(resolve));
+    });
+    await hold();
+    await cancel.press('Enter');
+    await assertFocused(picker);
+    await release();
+    await tools.getByText('File preview cleared. No review started.', { exact: true }).waitFor();
+    assert.equal(await start.isVisible(), false);
+
+    await hold();
+    await tools.locator('summary').press('Enter');
+    await picker.waitFor({ state: 'hidden' });
+    await release();
+    await revealTools();
+    assert.equal(await picker.inputValue(), '');
+    assert.equal(await start.isVisible(), false);
+
+    await choose(reviewFileBytes);
+    await ready();
+    await start.press('Enter');
+    await assertFocused(prompt);
+    assert.equal(await prompt.textContent(), reusableCards[0].prompt);
+    assert.equal(await hint.textContent(), '');
+    assert.equal(await answer.textContent(), '');
+    await panel.getByRole('button', { name: 'Reveal hint', exact: true }).press('Enter');
+    assert.equal(await hint.textContent(), reusableCards[0].hint);
+    assert.equal(await answer.textContent(), '');
+    await panel.getByRole('button', { name: 'Reveal answer', exact: true }).press('Enter');
+    assert.equal(await answer.textContent(), reusableCards[0].answer);
+    assert.equal(await answer.locator('b').count(), 0);
+    await panel.getByRole('button', { name: 'Clear review', exact: true }).press('Enter');
+
+    await revealTools();
+    await hold();
+    await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await release();
+    await assertOwnerPresentationCleared(page);
+    assert.equal(await picker.inputValue(), '');
+    assert.equal(await tools.locator('#quick-review-file-status').textContent(), '');
+    assert.equal(await start.isVisible(), false);
+    await noIo();
+    console.log('Browser reusable Quick Review: explicit native download and chooser, fresh local open, limits, literal reveal and zero requests or IDB.');
+  } finally {
+    await openReviewContext.close();
+  }
+
   const practiceContext = await browser.newContext({
     serviceWorkers: 'block', timezoneId: 'UTC', viewport: { width: 320, height: 760 },
   });

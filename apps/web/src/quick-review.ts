@@ -11,6 +11,7 @@ type ParseResult = { ok: true; cards: Card[] } |
 
 const MAX_TEXT = 5000;
 const MAX_CARDS = 10;
+const MAX_REVIEW_FILE_BYTES = 32 * 1024;
 const MAX_FIELD = 240;
 const MAX_HINT_TEXT = MAX_CARDS * MAX_FIELD + (MAX_CARDS - 1) * 2;
 type HintResult = { ok: true; cards: readonly Card[] } |
@@ -19,6 +20,39 @@ type HintResult = { ok: true; cards: readonly Card[] } |
 
 function validReviewField(value: string, allowTabs = false): boolean {
   return value.length <= MAX_FIELD && !/\p{Cc}/u.test(allowTabs ? value.replace(/\t/g, '') : value);
+}
+
+const reviewFileKind = 'symind-quick-review';
+const plainRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
+export function encodeQuickReviewFile(cards: readonly Card[]): string {
+  return JSON.stringify({ kind: reviewFileKind, version: 1, cards: cards.map(({ prompt, answer, hint }) =>
+    hint === undefined ? { prompt, answer } : { prompt, answer, hint }) }) + '\n';
+}
+
+export function parseQuickReviewFile(bytes: Uint8Array): readonly Card[] | null {
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_REVIEW_FILE_BYTES) return null;
+  try {
+    const file: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
+    if (!plainRecord(file) || Object.keys(file).length !== 3 ||
+      !Object.hasOwn(file, 'kind') || !Object.hasOwn(file, 'version') || !Object.hasOwn(file, 'cards') ||
+      file.kind !== reviewFileKind || file.version !== 1 || !Array.isArray(file.cards) ||
+      file.cards.length === 0 || file.cards.length > MAX_CARDS) return null;
+    const cards: Card[] = [];
+    for (const row of file.cards as unknown[]) {
+      if (!plainRecord(row) || Object.keys(row).some(key => key !== 'prompt' && key !== 'answer' && key !== 'hint') ||
+        !Object.hasOwn(row, 'prompt') || !Object.hasOwn(row, 'answer') ||
+        typeof row.prompt !== 'string' || typeof row.answer !== 'string' ||
+        !row.prompt.trim() || !row.answer.trim() || !validReviewField(row.prompt, true) ||
+        !validReviewField(row.answer, true)) return null;
+      if (Object.hasOwn(row, 'hint')) {
+        if (typeof row.hint !== 'string' || !row.hint.trim() || !validReviewField(row.hint, true)) return null;
+        cards.push({ prompt: row.prompt, answer: row.answer, hint: row.hint });
+      } else cards.push({ prompt: row.prompt, answer: row.answer });
+    }
+    return cards;
+  } catch { return null; }
 }
 
 type StructuredRow = { prompt: string; answer: string; hint: string };
@@ -182,13 +216,60 @@ export function wireQuickReview() {
   const needsPractice = scoring?.querySelector<HTMLButtonElement>('#quick-review-needs');
   const clear = panel?.querySelector<HTMLButtonElement>('#quick-review-clear');
   const retry = panel?.querySelector<HTMLButtonElement>('#quick-review-retry');
+  const files = panel?.querySelector<HTMLDetailsElement>('#quick-review-files');
+  const prepareFile = files?.querySelector<HTMLButtonElement>('#quick-review-file-prepare');
+  const download = files?.querySelector<HTMLAnchorElement>('#quick-review-file-download');
+  const fileInput = files?.querySelector<HTMLInputElement>('#quick-review-file-input');
+  const startFile = files?.querySelector<HTMLButtonElement>('#quick-review-file-start');
+  const cancelFile = files?.querySelector<HTMLButtonElement>('#quick-review-file-cancel');
+  const fileStatus = files?.querySelector<HTMLElement>('#quick-review-file-status');
   if (!panel || !form || !input || !hints || !modeButton || !pastedEditor || !structuredEditor ||
       structuredInputs.length !== 3 || !keepMissed || !recallFirst || !status || !card || !prompt ||
       !recallNext || !feedback || !hint || !revealHint || !answer || !reveal || !scoring || !got ||
-      !needsPractice || !clear || !retry) return (_visible: boolean) => {};
+      !needsPractice || !clear || !retry || !files || !prepareFile || !download || !fileInput || !startFile ||
+      !cancelFile || !fileStatus) return (_visible: boolean) => {};
 
   let review: Review | null = null;
   let useFields = false;
+  let fileEpoch = 0;
+  let loading = false;
+  let imported: readonly Card[] | null = null;
+  let downloadUrl: string | null = null;
+  let preparedJson: string | null = null;
+  const editorClean = () => !input.value && !hints.value &&
+    structuredInputs.every(row => !row.prompt.value && !row.answer.value && !row.hint.value);
+  const fileToolsAvailable = () => !panel.hidden && files.open && !files.hidden && review === null &&
+    document.visibilityState === 'visible';
+  const drawFiles = () => {
+    const active = review !== null;
+    files.hidden = active;
+    fileInput.disabled = active || !editorClean();
+    prepareFile.disabled = active || loading || imported !== null;
+    startFile.hidden = imported === null;
+    startFile.disabled = imported === null || active;
+    cancelFile.hidden = !loading && imported === null;
+    download.hidden = downloadUrl === null || active;
+  };
+  const clearDownload = () => {
+    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+    downloadUrl = null;
+    preparedJson = null;
+    download.removeAttribute('href');
+    download.hidden = true;
+  };
+  const clearImported = () => {
+    fileEpoch++;
+    imported = null;
+    loading = false;
+    fileInput.value = '';
+    drawFiles();
+  };
+  const clearFiles = () => {
+    clearDownload();
+    clearImported();
+    fileStatus.textContent = '';
+  };
+
   const setEditor = (fields: boolean) => {
     useFields = fields;
     pastedEditor.hidden = fields;
@@ -241,16 +322,20 @@ export function wireQuickReview() {
     clear.textContent = view?.kind === 'done' ? 'Start over' : 'Clear review';
     retry.hidden = view?.kind !== 'done' || !view.canRetry;
     retry.disabled = retry.hidden;
+    drawFiles();
   };
   const reset = () => {
     review = null;
     clearEditor();
+    clearFiles();
+    files.open = false;
     setEditor(false);
     draw();
   };
   modeButton.addEventListener('click', () => {
     if (panel.hidden || review !== null) return;
     clearEditor();
+    clearFiles();
     setEditor(!useFields);
     status.textContent = '';
     (useFields ? structuredInputs[0]?.prompt : input)?.focus();
@@ -259,45 +344,152 @@ export function wireQuickReview() {
   const start = (cards: readonly Card[]) => {
     review = beginQuickReview(cards, keepMissed.checked, recallFirst.checked);
     clearEditor();
+    clearFiles();
+    files.open = false;
     draw();
     prompt.focus();
+  };
+
+  const readAuthoredCards = (report: boolean): readonly Card[] | null => {
+    if (useFields) {
+      const result = parseStructuredQuickReview(structuredInputs.map(({ prompt, answer, hint }) =>
+        ({ prompt: prompt.value, answer: answer.value, hint: hint.value })));
+      if (result.ok) return result.cards;
+      if (report && result.code === 'bad-field') {
+        status.textContent = 'Check the ' + result.field + ' for question ' + result.row +
+          ': prompts and answers are required, and each field can contain up to 240 characters.';
+        structuredInputs[result.row - 1]?.[result.field].focus();
+      }
+      return null;
+    }
+    const parsed = parseQuickReview(input.value);
+    if (!parsed.ok) {
+      if (report) {
+        if (parsed.code === 'bad-line') {
+          status.textContent = 'Check line ' + parsed.line + ': use one separator and up to 240 characters per side.';
+        } else if (parsed.code === 'empty') status.textContent = 'Enter at least one prompt and answer.';
+        else if (parsed.code === 'too-many') status.textContent = 'Use at most 10 pairs.';
+        else status.textContent = 'Use no more than 5,000 characters.';
+      }
+      return null;
+    }
+    const withHints = addQuickReviewHints(parsed.cards, hints.value);
+    if (!withHints.ok) {
+      if (report) {
+        if (withHints.code === 'bad-line') {
+          status.textContent = 'Check hint line ' + withHints.line + ': use up to 240 characters without control characters.';
+        } else if (withHints.code === 'too-many') status.textContent = 'Use at most one hint line for each pair.';
+        else status.textContent = 'Use at most 2,418 characters for hints.';
+        hints.focus();
+      }
+      return null;
+    }
+    return withHints.cards;
   };
 
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (panel.hidden || review !== null) return;
-    if (useFields) {
-      const result = parseStructuredQuickReview(structuredInputs.map(({ prompt, answer, hint }) =>
-        ({ prompt: prompt.value, answer: answer.value, hint: hint.value })));
-      if (result.ok) start(result.cards);
-      else if (result.code === 'bad-field') {
-        status.textContent = 'Check the ' + result.field + ' for question ' + result.row +
-          ': prompts and answers are required, and each field can contain up to 240 characters.';
-        structuredInputs[result.row - 1]?.[result.field].focus();
-      }
-      return;
-    }
-    const parsed = parseQuickReview(input.value);
-    if (!parsed.ok) {
-      if (parsed.code === 'bad-line') {
-        status.textContent = 'Check line ' + parsed.line + ': use one separator and up to 240 characters per side.';
-      } else if (parsed.code === 'empty') status.textContent = 'Enter at least one prompt and answer.';
-      else if (parsed.code === 'too-many') status.textContent = 'Use at most 10 pairs.';
-      else status.textContent = 'Use no more than 5,000 characters.';
-      return;
-    }
-    const withHints = addQuickReviewHints(parsed.cards, hints.value);
-    if (!withHints.ok) {
-      if (withHints.code === 'bad-line') {
-        status.textContent = 'Check hint line ' + withHints.line + ': use up to 240 characters without control characters.';
-      } else if (withHints.code === 'too-many') status.textContent = 'Use at most one hint line for each pair.';
-      else status.textContent = 'Use at most 2,418 characters for hints.';
-      hints.focus();
-      return;
-    }
-    start(withHints.cards);
+    const cards = readAuthoredCards(true);
+    if (cards) start(cards);
   });
-  const clearInputError = () => { if (!panel.hidden && review === null) status.textContent = ''; };
+
+  prepareFile.addEventListener('click', () => {
+    if (!fileToolsAvailable() || loading || imported !== null) return;
+    clearDownload();
+    const cards = readAuthoredCards(true);
+    if (!cards) {
+      fileStatus.textContent = 'Enter valid review cards before preparing a file.';
+      return;
+    }
+    preparedJson = encodeQuickReviewFile(cards);
+    try {
+      const blob = new Blob([preparedJson], { type: 'application/json' });
+      if (blob.size > MAX_REVIEW_FILE_BYTES) {
+        clearDownload();
+        fileStatus.textContent = 'The review file would exceed 32 KiB. Shorten the authored cards.';
+        return;
+      }
+      downloadUrl = URL.createObjectURL(blob);
+      download.href = downloadUrl;
+      drawFiles();
+      fileStatus.textContent = `${cards.length} card(s) ready to download. The JSON file is plaintext.`;
+    } catch {
+      clearDownload();
+      fileStatus.textContent = 'Could not prepare a review file. Nothing was downloaded.';
+    }
+  });
+  download.addEventListener('click', event => {
+    const cards = fileToolsAvailable() && downloadUrl && !loading && imported === null ? readAuthoredCards(false) : null;
+    if (!cards || encodeQuickReviewFile(cards) !== preparedJson) {
+      event.preventDefault();
+      clearDownload();
+      fileStatus.textContent = 'The authored cards changed. Prepare a new file to download.';
+    }
+  });
+
+  fileInput.addEventListener('change', async () => {
+    const file = fileInput.files?.[0];
+    if (!file) { clearImported(); fileStatus.textContent = ''; return; }
+    clearDownload();
+    const attempt = ++fileEpoch;
+    imported = null;
+    loading = false;
+    if (!fileToolsAvailable() || !editorClean()) {
+      clearImported();
+      if (fileToolsAvailable()) fileStatus.textContent = 'Clear authored fields before opening a file. Nothing was changed.';
+      return;
+    }
+    const fileError = 'Choose a valid Symind review JSON file: up to 32 KiB, 1–10 cards, 240 characters per field.';
+    const rejectFile = () => {
+      clearImported();
+      fileStatus.textContent = fileError;
+    };
+    if (file.size === 0 || file.size > MAX_REVIEW_FILE_BYTES) { rejectFile(); return; }
+    loading = true;
+    drawFiles();
+    fileStatus.textContent = 'Reading the review file on this device…';
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (attempt !== fileEpoch) return;
+      if (!fileToolsAvailable() || !editorClean() || fileInput.files?.[0] !== file) {
+        clearImported();
+        return;
+      }
+      const cards = parseQuickReviewFile(bytes);
+      if (!cards) { rejectFile(); return; }
+      imported = cards;
+      loading = false;
+      drawFiles();
+      fileStatus.textContent = `${cards.length} card(s) ready. Start when you want to review them.`;
+    } catch {
+      if (attempt === fileEpoch && fileToolsAvailable()) rejectFile();
+    }
+  });
+  startFile.addEventListener('click', () => {
+    if (fileToolsAvailable() && editorClean() && !loading && imported) start(imported);
+  });
+  cancelFile.addEventListener('click', () => {
+    if (!fileToolsAvailable() || (!loading && !imported)) return;
+    clearImported();
+    fileStatus.textContent = 'File preview cleared. No review started.';
+    fileInput.focus();
+  });
+  files.addEventListener('toggle', () => { if (!files.open) clearFiles(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) clearFiles(); });
+
+  const clearInputError = () => {
+    if (panel.hidden || review !== null) return;
+    status.textContent = '';
+    if (loading || imported) {
+      clearImported();
+      fileStatus.textContent = 'File preview cleared because the editor changed.';
+    } else if (downloadUrl) {
+      clearDownload();
+      fileStatus.textContent = 'The authored cards changed. Prepare a new file to download.';
+    }
+    drawFiles();
+  };
   input.addEventListener('input', clearInputError);
   hints.addEventListener('input', clearInputError);
   structuredEditor.addEventListener('input', clearInputError);

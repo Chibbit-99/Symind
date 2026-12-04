@@ -138,7 +138,7 @@
         </section>
         <section id="quick-review" aria-labelledby="quick-review-heading" hidden>
           <h3 id="quick-review-heading">Quick review</h3>
-          <p id="quick-review-help">Review manual questions in this tab. Nothing is saved.
+          <p id="quick-review-help">Review manual questions in this tab. Symind does not save a review history or library.
             Prompt, answer and hint fields can contain up to 240 characters each. Starting clears the editor.</p>
           <form id="quick-review-form" autocomplete="off" aria-describedby="quick-review-help">
             <p id="quick-review-switch-help">Switching entry methods clears any unsaved review inputs.</p>
@@ -191,6 +191,20 @@
               After the last prompt, you can start feedback and reveal hints and answers one at a time.</p>
             <button type="submit">Start review</button>
           </form>
+          <details id="quick-review-files">
+            <summary>Use a local review file</summary>
+            <p id="quick-review-file-warning">A download contains the authored prompts, answers and hints as plaintext.
+              Anyone who can open the file can read them. Symind does not upload or keep a library of these files.</p>
+            <button id="quick-review-file-prepare" type="button" aria-describedby="quick-review-file-warning">Prepare authored review file</button>
+            <a id="quick-review-file-download" download="symind-quick-review.json" aria-describedby="quick-review-file-warning" hidden>Download review JSON</a>
+            <p id="quick-review-file-help">With a blank editor, open a Symind review JSON file up to 32 KiB, with 1–10 cards and
+              up to 240 characters per prompt, answer or hint. Opening a file does not start a review.</p>
+            <label for="quick-review-file-input">Open a local review file</label>
+            <input id="quick-review-file-input" type="file" accept=".json,application/json" aria-describedby="quick-review-file-help">
+            <button id="quick-review-file-start" type="button" hidden disabled>Start file review</button>
+            <button id="quick-review-file-cancel" type="button" hidden>Clear file preview</button>
+            <p id="quick-review-file-status" role="status"></p>
+          </details>
           <p id="quick-review-status" role="status" tabindex="-1"></p>
           <div id="quick-review-card" hidden>
             <p id="quick-review-prompt" tabindex="-1"></p>
