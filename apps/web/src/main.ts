@@ -130,12 +130,13 @@ async function ownerAccess() {
   const submit = form?.querySelector('button');
   if (!status || !form || !input || !logout || !lock || !lockHelp || !submit || !retrySession) return;
 
-  type View = 'signed-in' | 'signed-out' | 'signing-out' | 'locked' | 'local-locked';
+  type View = 'signed-in' | 'signed-out' | 'signing-out' | 'locked' | 'local-locked' | 'history-locked';
   let view: View = 'signed-out';
   // A bootstrap probe (initial or retried) must never override an
   // explicit sign-in, sign-out or local lock.
   let explicitAction = false;
-  let sessionPending = false;
+  let sessionCheck: AbortController | null = null;
+  let loginRequest: AbortController | null = null;
   const beginExplicitAction = () => {
     explicitAction = true;
     retrySession.hidden = true;
@@ -144,6 +145,7 @@ async function ownerAccess() {
     'Reloading or using another tab may still show signed-in data. Retry sign-out or sign in again here.';
   const localLockNotice = 'This tab is locked locally. You are not signed out, other tabs are unchanged, and reloading may reopen private views. ' +
     'Sign in here to reopen this tab, or choose Sign out to end the session.';
+  const historyLockNotice = 'This tab was locked when the page was suspended. Sign in to reopen it. Locking does not delete saved drafts.';
 
   const show = (next: View, message: string) => {
     view = next;
@@ -175,6 +177,8 @@ async function ownerAccess() {
     if (form.hidden || submit.disabled) return;
     beginExplicitAction();
     const previousView = view;
+    const request = new AbortController();
+    loginRequest = request;
     const handoff = heading !== null && form.contains(document.activeElement);
     if (handoff) heading.focus();
     submit.disabled = true;
@@ -184,23 +188,30 @@ async function ownerAccess() {
     const signInFailed = (message: string) => {
       if (previousView === 'locked') show('locked', message + ' ' + unconfirmed);
       else if (previousView === 'local-locked') show('local-locked', message + ' ' + localLockNotice);
+      else if (previousView === 'history-locked') show('history-locked', message + ' ' + historyLockNotice);
       else show('signed-out', message);
       if (handoff && document.activeElement === heading) input.focus();
     };
     try {
       const response = await fetch('/api/owner/login', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token }),
+        signal: request.signal,
       });
+      if (loginRequest !== request) return;
       if (response.ok) {
         const stillHere = handoff && (document.activeElement === heading || form.contains(document.activeElement));
         show('signed-in', 'Signed in as the owner.');
         if (stillHere) today?.focus();
       } else signInFailed(response.status === 401 ? 'That access token is not valid.' : 'Sign-in is unavailable.');
-    } catch { signInFailed('Unable to contact the Worker.'); }
-    finally {
-      submit.disabled = false;
-      logout.disabled = false;
-      lock.disabled = view !== 'signed-in';
+    } catch {
+      if (loginRequest === request) signInFailed('Unable to contact the Worker.');
+    } finally {
+      if (loginRequest === request) {
+        loginRequest = null;
+        submit.disabled = false;
+        logout.disabled = false;
+        lock.disabled = view !== 'signed-in';
+      }
     }
   });
   lock.addEventListener('click', () => {
@@ -231,6 +242,29 @@ async function ownerAccess() {
     }
   });
 
+  // Clear the protected presentation before a possibly retained document freezes.
+  // Returning to that document never restarts a session check or restores its private view.
+  window.addEventListener('pagehide', event => {
+    if (!event.persisted) return;
+    input.value = '';
+    if (view !== 'signed-in' && !loginRequest && !sessionCheck && retrySession.hidden) return;
+
+    const oldLogin = loginRequest;
+    const oldCheck = sessionCheck;
+    loginRequest = null;
+    sessionCheck = null;
+    beginExplicitAction();
+    retrySession.removeAttribute('aria-disabled');
+    submit.disabled = false;
+    if (view === 'locked') show('locked', unconfirmed);
+    else if (view === 'local-locked') show('local-locked', localLockNotice);
+    else if (view !== 'signing-out') {
+      show(view === 'signed-out' ? 'signed-out' : 'history-locked', historyLockNotice);
+    }
+    oldLogin?.abort();
+    oldCheck?.abort();
+  });
+
   const sessionUnavailable = (message: string, temporary: boolean) => {
     if (explicitAction) return;
     const handoff = !temporary && document.activeElement === retrySession;
@@ -240,20 +274,23 @@ async function ownerAccess() {
   };
 
   const checkSession = async (retry: boolean) => {
-    if (explicitAction || sessionPending) return;
-    sessionPending = true;
+    if (explicitAction || sessionCheck) return;
+    const request = new AbortController();
+    sessionCheck = request;
+    const stillCurrent = () => !explicitAction && sessionCheck === request;
     const focusedRetry = retry && document.activeElement === retrySession;
     if (retry) {
       retrySession.setAttribute('aria-disabled', 'true');
       status.textContent = 'Checking sign-in…';
     }
     try {
-      const response = await fetch('/api/owner/session', { cache: 'no-store' });
-      if (explicitAction) return;
+      const response = await fetch('/api/owner/session', { cache: 'no-store', signal: request.signal });
+      if (!stillCurrent()) return;
       if (!response.ok) {
         if (response.status === 429) sessionUnavailable('Session checks are temporarily limited. Try again shortly.', true);
         else if (response.status === 503) {
           const failure: { error?: unknown } | null = await response.json().catch(() => null);
+          if (!stillCurrent()) return;
           if (failure?.error === 'owner_setup_required') {
             sessionUnavailable('Owner sign-in is not configured or is unavailable.', false);
           } else sessionUnavailable('The Worker could not check your session.', true);
@@ -261,7 +298,7 @@ async function ownerAccess() {
         return;
       }
       const state: { authenticated?: unknown } | null = await response.json().catch(() => null);
-      if (explicitAction) return;
+      if (!stillCurrent()) return;
       if (typeof state?.authenticated !== 'boolean') {
         sessionUnavailable('Owner sign-in is not configured or is unavailable.', false);
         return;
@@ -275,10 +312,12 @@ async function ownerAccess() {
         if (handoff) input.focus();
       }
     } catch {
-      sessionUnavailable('Unable to contact the Worker.', true);
+      if (stillCurrent()) sessionUnavailable('Unable to contact the Worker.', true);
     } finally {
-      sessionPending = false;
-      retrySession.removeAttribute('aria-disabled');
+      if (sessionCheck === request) {
+        sessionCheck = null;
+        retrySession.removeAttribute('aria-disabled');
+      }
     }
   };
   retrySession.addEventListener('click', () => {
