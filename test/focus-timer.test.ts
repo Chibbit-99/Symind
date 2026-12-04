@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createFocusTimer, DEFAULT_FOCUS_MINUTES, MAX_FOCUS_MINUTES } from '../apps/web/src/focus-timer.ts';
+import { createFocusTimer, DEFAULT_BREAK_MINUTES, DEFAULT_FOCUS_MINUTES, MAX_BREAK_MINUTES, MAX_FOCUS_MINUTES } from '../apps/web/src/focus-timer.ts';
 
 test('focus duration is an explicit whole number within the supported minute range', () => {
   const timer = createFocusTimer(() => 0);
@@ -46,4 +46,60 @@ test('pause freezes remaining time and reset stops the timer without carrying el
   timer.reset();
   now += 180_000;
   assert.deepEqual(timer.snapshot(), { phase: 'ready', remainingMs: 120_000, minutes: 2 });
+});
+
+test('focus completion only makes a bounded optional break available; no timer restarts on its own', () => {
+  let now = 0;
+  const timer = createFocusTimer(() => now);
+  timer.reset(12);
+  assert.equal(timer.startBreak(DEFAULT_BREAK_MINUTES), false);
+  timer.start();
+  now += 6 * 60_000;
+  assert.equal(timer.startBreak(DEFAULT_BREAK_MINUTES), false);
+  timer.pause();
+  assert.equal(timer.startBreak(DEFAULT_BREAK_MINUTES), false);
+  timer.start();
+  now += 6 * 60_000;
+  assert.deepEqual(timer.snapshot(), { phase: 'complete', remainingMs: 0, minutes: 12 });
+  now += 60 * 60_000;
+  assert.equal(timer.snapshot().phase, 'complete');
+  assert.equal(timer.kind(), 'focus');
+  for (const invalid of [0, -1, 1.5, MAX_BREAK_MINUTES + 1, Infinity, NaN]) {
+    assert.throws(() => timer.startBreak(invalid), /1 to 30/);
+  }
+  assert.equal(timer.snapshot().phase, 'complete');
+  assert.equal(timer.startBreak(DEFAULT_BREAK_MINUTES), true);
+  assert.equal(timer.kind(), 'break');
+  assert.deepEqual(timer.snapshot(), { phase: 'running', remainingMs: 5 * 60_000, minutes: DEFAULT_BREAK_MINUTES });
+  assert.equal(timer.startBreak(MAX_BREAK_MINUTES), false);
+  now += 115_000;
+  timer.pause();
+  now += 30_000;
+  assert.deepEqual(timer.snapshot(), { phase: 'paused', remainingMs: 185_000, minutes: DEFAULT_BREAK_MINUTES });
+  timer.start();
+  now += 185_000;
+  assert.deepEqual(timer.snapshot(), { phase: 'complete', remainingMs: 0, minutes: DEFAULT_BREAK_MINUTES });
+  now += 60 * 60_000;
+  assert.equal(timer.kind(), 'break');
+  assert.equal(timer.snapshot().phase, 'complete');
+  assert.equal(timer.startBreak(DEFAULT_BREAK_MINUTES), false);
+  timer.start();
+  assert.equal(timer.kind(), 'focus');
+  assert.deepEqual(timer.snapshot(), { phase: 'running', remainingMs: 12 * 60_000, minutes: 12 });
+});
+
+test('reset during a break stops the timer and keeps or resets the selected focus duration', () => {
+  let now = 0;
+  const timer = createFocusTimer(() => now);
+  timer.reset(9);
+  timer.start();
+  now += 9 * 60_000;
+  assert.equal(timer.startBreak(MAX_BREAK_MINUTES), true);
+  assert.equal(timer.snapshot().remainingMs, 30 * 60_000);
+  timer.reset();
+  now += 30 * 60_000;
+  assert.equal(timer.kind(), 'focus');
+  assert.deepEqual(timer.snapshot(), { phase: 'ready', remainingMs: 9 * 60_000, minutes: 9 });
+  timer.reset(DEFAULT_FOCUS_MINUTES);
+  assert.deepEqual(timer.snapshot(), { phase: 'ready', remainingMs: 25 * 60_000, minutes: DEFAULT_FOCUS_MINUTES });
 });
