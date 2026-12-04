@@ -2784,6 +2784,86 @@ try {
     await localLockContext.close();
   }
 
+  const eventEndContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  try {
+    const eventEndPage = await eventEndContext.newPage();
+    eventEndPage.setDefaultTimeout(8_000);
+    await eventEndPage.goto(origin);
+    await eventEndPage.getByText('Worker connected', { exact: true }).waitFor();
+    await eventEndPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    const startup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await eventEndPage.waitForResponse(candidate =>
+        candidate.url() === origin + path && candidate.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await eventEndPage.getByLabel('Owner access token').fill(token);
+    await Promise.all([...startup, eventEndPage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+    const region = eventEndPage.getByRole('region', { name: 'Calendar files', exact: true });
+    await region.getByText('No calendar saved in this browser.', { exact: true }).waitFor();
+    const calls = [];
+    const observe = request => calls.push(request.method());
+    const timedTitle = 'Synthetic event with explicit end';
+    const ambiguousTitle = 'Synthetic event with duplicate end';
+    const endIso = '2027-03-11T00:15:00.000Z';
+    const preview = region.locator('#calendar-items');
+    const saved = region.locator('#calendar-saved-items');
+    const assertSaved = async () => {
+      await saved.getByText(timedTitle, { exact: false }).waitFor();
+      await saved.getByText(ambiguousTitle, { exact: false }).waitFor();
+      assert.equal(await saved.locator('time').count(), 0);
+      assert.equal((await saved.textContent()).includes(' · Ends '), false);
+    };
+    eventEndPage.on('request', observe);
+    try {
+      const bytes = Buffer.from([
+        'BEGIN:VCALENDAR', 'VERSION:2.0',
+        'BEGIN:VEVENT', 'UID:explicit-end', 'DTSTART:20270310T230000Z', 'DTEND:20270311T001500Z',
+        `SUMMARY:${timedTitle}`, 'END:VEVENT',
+        'BEGIN:VEVENT', 'UID:ambiguous-end', 'DTSTART:20270310T230000Z', 'DTEND:20270311T001500Z', 'DTEND:20270311T003000Z',
+        `SUMMARY:${ambiguousTitle}`, 'END:VEVENT', 'END:VCALENDAR', '',
+      ].join('\r\n'));
+      await region.getByLabel('Choose a calendar export').setInputFiles({
+        name: 'synthetic-calendar-ends.ics', mimeType: 'text/calendar', buffer: bytes,
+      });
+      const timed = preview.getByRole('listitem').filter({ hasText: timedTitle });
+      const ambiguous = preview.getByRole('listitem').filter({ hasText: ambiguousTitle });
+      await timed.locator('time').waitFor();
+      assert.equal(await timed.locator('time').getAttribute('datetime'), endIso);
+      assert.match(await timed.textContent(), / · Ends /);
+      await ambiguous.waitFor();
+      assert.equal(await ambiguous.locator('time').count(), 0);
+      await region.getByRole('button', { name: 'Save calendar on this browser', exact: true }).click();
+      await region.getByText('Calendar saved on this browser.', { exact: true }).waitFor();
+      await assertSaved();
+      assert.equal(await preview.getByRole('listitem').count(), 0);
+      assert.deepEqual(calls, [], 'Selecting, previewing and saving the local .ics file must not make requests.');
+    } finally {
+      eventEndPage.off('request', observe);
+    }
+
+    await eventEndPage.reload();
+    await assertSaved();
+    const fields = await eventEndPage.evaluate(() => new Promise((resolve, reject) => {
+      const open = indexedDB.open('symind-calendar-import', 1);
+      open.onerror = () => reject(new Error('Synthetic saved calendar is unavailable.'));
+      open.onsuccess = () => {
+        const database = open.result;
+        const tx = database.transaction('imports', 'readonly');
+        const get = tx.objectStore('imports').get('snapshot');
+        tx.oncomplete = () => {
+          database.close();
+          resolve(get.result?.items.map(item => Object.keys(item).sort()));
+        };
+        tx.onabort = () => { database.close(); reject(new Error('Synthetic saved calendar read was aborted.')); };
+      };
+    }));
+    assert.deepEqual(fields, [['kind', 'sourceUrl', 'title', 'when'], ['kind', 'sourceUrl', 'title', 'when']]);
+    console.log('Browser local calendar: valid explicit UTC end preview only, duplicate omitted, unchanged saved snapshot and zero requests.');
+  } finally {
+    await eventEndContext.close();
+  }
+
   const handoffContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'America/Los_Angeles' });
   try {
     const offOrigin = [];

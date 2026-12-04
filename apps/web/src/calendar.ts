@@ -1,4 +1,4 @@
-import type { CalendarPreview, CalendarTime } from '../../../packages/shared/src/calendar.ts';
+import type { CalendarPreview, CalendarPreviewItem, CalendarTime } from '../../../packages/shared/src/calendar.ts';
 import { MAX_CALENDAR_BYTES, MAX_CALENDAR_ITEMS, previewCalendar } from '../../../packages/shared/src/calendar.ts';
 import { calendarStorage } from './calendar-import-store.ts';
 import type { ImportedItem, SavedCalendar } from './calendar-import-store.ts';
@@ -15,11 +15,18 @@ function label(time: CalendarTime): string {
   }
 }
 
-function render(items: ImportedItem[], use?: (title: string, date: string) => void): DocumentFragment {
+function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd'>)[],
+  use?: (title: string, date: string) => void, showPreviewEnd = false): DocumentFragment {
   const rows = document.createDocumentFragment();
   for (const item of items) {
     const li = document.createElement('li');
     li.textContent = `${item.title} · ${item.kind === 'deadline' ? 'Due ' : ''}${label(item.when)}`;
+    if (showPreviewEnd && item.explicitUtcEnd) {
+      const end = document.createElement('time');
+      end.dateTime = item.explicitUtcEnd.value;
+      end.textContent = label(item.explicitUtcEnd);
+      li.append(' · Ends ', end);
+    }
     if (item.sourceUrl) {
       const url = new URL(item.sourceUrl);
       if (url.protocol === 'https:' && !url.username && !url.password) {
@@ -257,7 +264,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (attempt !== change) return;
       const result = previewCalendar(bytes);
-      list.replaceChildren(render(result.items));
+      list.replaceChildren(render(result.items, undefined, true));
       status.textContent = counts(result);
       preview = result;
       controls();

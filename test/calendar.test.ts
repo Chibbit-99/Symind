@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { MAX_CALENDAR_BYTES, previewCalendar } from '../packages/shared/src/calendar.ts';
+import { MAX_CALENDAR_BYTES, parseCalendarSnapshot, previewCalendar } from '../packages/shared/src/calendar.ts';
 
 const encode = (s: string) => new TextEncoder().encode(s);
 const calendar = (...entries: string[]) =>
@@ -42,6 +42,75 @@ test('normalizes UTC and zoned time, preserving floating time and skipping DST g
   ]);
   assert.equal(parsed.items[2]?.kind, 'deadline');
   assert.equal(parsed.skipped, 3);
+});
+
+test('only browser preview shows valid explicit UTC event ends, without guessing other durations', () => {
+  const start = 'DTSTART:20261204T230000Z';
+  const end = 'DTEND:20261205T001500Z';
+  const parsed = previewCalendar(calendar(
+    event('UID:later', start, end),
+    event('UID:missing', start),
+    event('UID:malformed', start, 'DTEND:20261205T006000Z'),
+    event('UID:earlier', start, 'DTEND:20261204T220000Z'),
+    event('UID:equal', start, 'DTEND:20261204T230000Z'),
+    event('UID:duplicate', start, end, end),
+    event('UID:named-end', start, 'DTEND;TZID=UTC:20261205T001500'),
+    event('UID:invalid-utc-zone', start, 'DTEND;TZID=UTC:20261205T001500Z'),
+    event('UID:floating-end', start, 'DTEND:20261205T001500'),
+    event('UID:all-day-end', start, 'DTEND;VALUE=DATE:20261205'),
+    event('UID:named-start', 'DTSTART;TZID=UTC:20261204T230000', end),
+    event('UID:floating-start', 'DTSTART:20261204T230000', end),
+    event('UID:all-day-start', 'DTSTART;VALUE=DATE:20261204', end),
+    event('UID:duration', start, 'DURATION:PT1H'),
+    event('UID:conflicting-duration', start, end, 'DURATION:PT1H'),
+    event('UID:nested', start, 'BEGIN:VALARM', end, 'END:VALARM'),
+    'BEGIN:VTODO\r\nUID:deadline\r\nDUE:20261204T230000Z\r\nDTEND:20261205T001500Z\r\nEND:VTODO',
+  ));
+  assert.equal(parsed.skipped, 0);
+  assert.equal(parsed.items.length, 17);
+  assert.deepEqual(parsed.items.filter(item => Object.hasOwn(item, 'explicitUtcEnd')).map(item => [item.uid, item.explicitUtcEnd]),
+    [['later', { kind: 'instant', value: '2026-12-05T00:15:00.000Z', timeZone: 'UTC' }]]);
+});
+
+test('keeps the winning event revision while conflicting equal revisions lose only their preview end', () => {
+  const start = 'DTSTART:20261204T230000Z';
+  const end = 'DTEND:20261205T001500Z';
+  const anotherEnd = 'DTEND:20261205T002000Z';
+  const result = previewCalendar(calendar(
+    event('UID:same-end', start, end),
+    event('UID:same-end', start, end),
+    event('UID:ambiguous-end', start, end),
+    event('UID:ambiguous-end', start, anotherEnd),
+    event('UID:ambiguous-end', start, end),
+    event('UID:newer', 'SEQUENCE:1', start, end),
+    event('UID:newer', 'SEQUENCE:2', start),
+    event('UID:cancelled', 'SEQUENCE:1', start, end),
+    event('UID:cancelled', 'SEQUENCE:2', 'STATUS:CANCELLED'),
+    event('UID:recurring', start, end, 'RRULE:FREQ=DAILY'),
+  ));
+  assert.deepEqual(result.items.map(item => [item.uid, item.sequence, Boolean(item.explicitUtcEnd)]),
+    [['same-end', 0, true], ['ambiguous-end', 0, false], ['newer', 2, false]]);
+  assert.equal(result.skipped, 2);
+});
+
+test('standard and pilot Worker parses ignore preview ends and retain their previous bounded record shape', () => {
+  const start = 'DTSTART:20261204T230000Z';
+  const end = 'DTEND:20261205T001500Z';
+  const input = calendar(event('UID:continued', start, end, 'SUMMARY:Synthetic event'),
+    event('UID:duplicate', start, end, end), event('UID:duration', start, end, 'DURATION:PT2H'),
+    event('UID:ambiguous', start, end), event('UID:ambiguous', start, 'DTEND:20261205T003000Z'));
+  const previous = calendar(event('UID:continued', start, 'SUMMARY:Synthetic event'),
+    event('UID:duplicate', start), event('UID:duration', start),
+    event('UID:ambiguous', start), event('UID:ambiguous', start));
+  for (const profile of ['standard', 'pilot'] as const) {
+    const parsed = parseCalendarSnapshot(input, profile);
+    assert.deepEqual(parsed, parseCalendarSnapshot(previous, profile));
+    assert.equal(parsed.skipped, 0);
+    assert.equal(parsed.items.length, 4);
+    assert.deepEqual(Object.keys(parsed.items[0] ?? {}).sort(), ['kind', 'sequence', 'sourceUrl', 'title', 'uid', 'when']);
+  }
+  assert.throws(() => parseCalendarSnapshot(calendar(...Array.from({ length: 49 }, (_, i) =>
+    event(`UID:over-${i}`, start, end))), 'pilot'), /48/);
 });
 
 test('suppresses cancelled, unsupported and ambiguous entries without reviving stale versions', () => {
