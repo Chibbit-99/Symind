@@ -11,6 +11,14 @@ import { manualAgendaForWeek, wireWeeklyAgenda } from './weekly-agenda.ts';
 import type { AgendaHours } from './weekly-agenda.ts';
 
 type PlannerStore = Awaited<ReturnType<typeof openDraftStore>>;
+const MAX_DEADLINE_SEARCH = 160;
+const searchText = (value: string) => value.normalize('NFC').toLowerCase().normalize('NFC');
+function deadlineSearchQuery(value: string): string | null {
+  if (value.length > MAX_DEADLINE_SEARCH || /\p{Cc}/u.test(value)) return null;
+  return searchText(value.trim());
+}
+const matchesDeadline = (task: DraftTask, query: string) =>
+  searchText(task.title).includes(query) || searchText(task.subject).includes(query);
 export type PrepareCalendarDeadline = (title: string, date: string) => 'prepared' | 'dirty' | 'unavailable';
 
 function wireStudyHours(panel: HTMLElement, receive: (hours: StudyHours | null) => void, onReadError: () => void) {
@@ -721,6 +729,9 @@ export function wirePlanner() {
   const snoozeDate = snoozeForm?.querySelector<HTMLInputElement>('[name=until]');
   const cancelSnooze = snoozeForm?.querySelector<HTMLButtonElement>('#draft-snooze-cancel');
   const filter = document.querySelector<HTMLSelectElement>('#draft-subject-filter');
+  const search = document.querySelector<HTMLInputElement>('#draft-search');
+  const clearSearch = document.querySelector<HTMLButtonElement>('#draft-search-clear');
+  const searchStatus = document.getElementById('draft-search-status');
   const renameForm = document.querySelector<HTMLFormElement>('#subject-rename-form');
   const renameFields = renameForm?.querySelector('fieldset');
   const renameName = renameForm?.querySelector<HTMLInputElement>('#subject-rename-name');
@@ -743,7 +754,8 @@ export function wirePlanner() {
   if (!panel || !form || !fieldset || !due || !titleInput || !subjectInput ||
     !editForm || !editFields || !editTitle || !editSubject ||
     !editDue || !cancelEdit || !snoozeForm || !snoozeFields || !snoozeTitle || !snoozeDate || !cancelSnooze ||
-    !filter || !renameForm || !renameFields || !renameName || !renameReviewPanel || !renameScope || !renameItems ||
+    !filter || !search || !clearSearch || !searchStatus ||
+    !renameForm || !renameFields || !renameName || !renameReviewPanel || !renameScope || !renameItems ||
     !renameCancel || !renameConfirm || !status || !retry || !draftCapacity || !blockCapacity || !content ||
     !cleanupTrigger || !cleanup || !cleanupScope || !cleanupItems || !cleanupCancel || !cleanupConfirm) {
     return {
@@ -828,14 +840,29 @@ export function wirePlanner() {
   let snoozing: string | null = null;
   let cleanupReview: { subject: string; tasks: DraftTask[] } | null = null;
   let renameReview: ReviewedSubjectRename | null = null;
+  let appliedQuery: string | null = '';
+  // `null` is invalid, rather than a blank query that would show all rows.
+  const bulkBlockedBySearch = () => appliedQuery !== '' || search.value.trim() !== '';
+  const deadlineInSearchScope = (id: string) => {
+    if (!bulkBlockedBySearch()) return true;
+    const query = appliedQuery;
+    return Boolean(query && query === deadlineSearchQuery(search.value) && tasks.some(task =>
+      task.id === id && (!filter.value || task.subject === filter.value) && matchesDeadline(task, query)));
+  };
+  const rowCanAct = (button: HTMLButtonElement, id: string) =>
+    !busy && !panel.hidden && !content.inert && content.contains(button) && deadlineInSearchScope(id);
   const updateCleanupControls = () => {
     const subject = filter.value;
     const reviewing = cleanupReview !== null || renameReview !== null;
     const unavailable = panel.hidden || !store || !agendaTasksReady || busy || editing !== null || snoozing !== null;
-    cleanupTrigger.disabled = unavailable || reviewing || !tasks.some(task => task.completed && (!subject || task.subject === subject));
+    const searching = bulkBlockedBySearch();
+    cleanupTrigger.disabled = unavailable || reviewing || searching ||
+      !tasks.some(task => task.completed && (!subject || task.subject === subject));
     cleanup.hidden = cleanupReview === null;
     renameForm.hidden = panel.hidden || renameReview !== null || !subject || !tasks.some(task => task.subject === subject);
-    renameFields.disabled = unavailable || reviewing;
+    renameFields.disabled = unavailable || reviewing || searching;
+    search.disabled = unavailable || reviewing;
+    clearSearch.disabled = search.disabled || search.value === '';
     renameReviewPanel.hidden = renameReview === null;
     content.inert = reviewing;
   };
@@ -947,15 +974,26 @@ export function wirePlanner() {
     const subjects = [...new Set(subjectNames.filter(Boolean))].sort((a, b) => a.localeCompare(b));
     filter.replaceChildren(new Option('All subjects', ''), ...subjects.map(subject => new Option(subject, subject)));
     filter.value = subjects.includes(active) ? active : '';
+    drawManualRows(today);
+  };
+
+  const drawManualRows = (today: string) => {
     const groups = tasksForView(tasks, today, filter.value);
     const headings = { due: 'Due today or overdue', later: 'Upcoming', snoozed: 'Snoozed', completed: 'Completed' };
     const nodes = document.createDocumentFragment();
+    const query = appliedQuery;
+    let total = 0;
+    let shown = 0;
     for (const key of ['due', 'later', 'snoozed', 'completed'] as const) {
-      if (!groups[key].length) continue;
+      const group = groups[key];
+      total += group.length;
+      const visible = query === '' ? group : query === null ? [] : group.filter(task => matchesDeadline(task, query));
+      shown += visible.length;
+      if (!visible.length) continue;
       const heading = document.createElement('h3');
       heading.textContent = headings[key];
       const ul = document.createElement('ul');
-      for (const task of groups[key]) {
+      for (const task of visible) {
         const li = document.createElement('li');
         const text = document.createElement('span');
         text.textContent = `${task.title} · Due ${task.dueDate}${task.subject ? ` · ${task.subject}` : ''}` +
@@ -968,6 +1006,7 @@ export function wirePlanner() {
           button.textContent = label;
           button.setAttribute('aria-label', `${label}: ${task.title}`);
           button.addEventListener('click', () => {
+            if (!rowCanAct(button, task.id)) return;
             const change = typeof action === 'function' ? action() : action;
             if (change.kind !== 'remove' || window.confirm(`Remove this draft from this browser?\n\n${task.title}`)) {
               void apply(change, button.getAttribute('aria-label') ?? '');
@@ -980,7 +1019,9 @@ export function wirePlanner() {
         edit.textContent = 'Edit';
         edit.setAttribute('aria-label', `Edit: ${task.title}`);
         edit.dataset.editDraft = task.id;
-        edit.addEventListener('click', () => openEdit(task));
+        edit.addEventListener('click', () => {
+          if (rowCanAct(edit, task.id)) openEdit(task);
+        });
         controls.append(edit);
         if (task.completed) control('Reopen', { kind: 'reopen', id: task.id });
         else {
@@ -995,7 +1036,9 @@ export function wirePlanner() {
           custom.textContent = 'Snooze to date';
           custom.setAttribute('aria-label', `Snooze to date: ${task.title}`);
           custom.dataset.snoozeDraft = task.id;
-          custom.addEventListener('click', () => openSnooze(task));
+          custom.addEventListener('click', () => {
+            if (rowCanAct(custom, task.id)) openSnooze(task);
+          });
           controls.append(custom);
         }
         control('Remove', { kind: 'remove', id: task.id });
@@ -1006,18 +1049,36 @@ export function wirePlanner() {
     }
     if (!nodes.childNodes.length) {
       const empty = document.createElement('p');
-      empty.textContent = filter.value ? 'No drafts match this subject. Choose All subjects to see other drafts.' :
+      empty.textContent = query !== '' ? 'No manual deadlines match this search.' :
+        filter.value ? 'No drafts match this subject. Choose All subjects to see other drafts.' :
         'No drafts yet. Add a deadline to get started.';
       nodes.append(empty);
     }
     content.replaceChildren(nodes);
+    const summary = query === null ? 'Use up to 160 characters without control characters.' :
+      query ? `Showing ${shown} of ${total} manual deadlines in this subject view.` : '';
+    if (searchStatus.textContent !== summary) searchStatus.textContent = summary;
     updateCleanupControls();
   };
+
+  search.addEventListener('input', () => {
+    if (search.disabled || panel.hidden) return;
+    appliedQuery = deadlineSearchQuery(search.value);
+    drawManualRows(localDay(new Date()));
+  });
+  clearSearch.addEventListener('click', () => {
+    if (clearSearch.disabled || search.disabled || panel.hidden) return;
+    search.value = '';
+    appliedQuery = '';
+    drawManualRows(localDay(new Date()));
+    search.focus();
+  });
 
   renameForm.addEventListener('submit', event => {
     event.preventDefault();
     if (document.visibilityState !== 'visible' || panel.hidden || renameForm.hidden || renameFields.disabled ||
-      !store || busy || !agendaTasksReady || editing || snoozing !== null || cleanupReview || renameReview) return;
+      !store || busy || !agendaTasksReady || editing || snoozing !== null || cleanupReview || renameReview ||
+      bulkBlockedBySearch()) return;
     const from = filter.value;
     let to: string;
     try { to = validateSubjectRename(from, renameName.value); }
@@ -1055,7 +1116,7 @@ export function wirePlanner() {
   renameConfirm.addEventListener('click', async () => {
     const review = renameReview;
     if (!review || document.visibilityState !== 'visible' || panel.hidden || renameReviewPanel.hidden ||
-      !store || busy || !agendaTasksReady || editing || snoozing !== null || cleanupReview) return;
+      !store || busy || !agendaTasksReady || editing || snoozing !== null || cleanupReview || bulkBlockedBySearch()) return;
     if (review.from !== filter.value || review.to !== renameName.value.trim()) {
       clearSubjectRename(false);
       status.textContent = 'The selected subject or new name changed. Nothing was renamed; review again.';
@@ -1069,7 +1130,8 @@ export function wirePlanner() {
     status.textContent = 'Renaming the reviewed deadlines in this browser…';
     try {
       const result = await store.renameSubject(review, () => attempt === session && !panel.hidden &&
-        document.visibilityState === 'visible' && filter.value === review.from && renameName.value.trim() === review.to);
+        document.visibilityState === 'visible' && !bulkBlockedBySearch() &&
+        filter.value === review.from && renameName.value.trim() === review.to);
       if (attempt !== session) return;
       tasks = result;
       renameForm.reset();
@@ -1087,7 +1149,8 @@ export function wirePlanner() {
   });
 
   cleanupTrigger.addEventListener('click', () => {
-    if (cleanupTrigger.disabled || panel.hidden || !store || busy || editing || snoozing !== null || cleanupReview || renameReview) return;
+    if (cleanupTrigger.disabled || panel.hidden || !store || busy || editing || snoozing !== null ||
+      cleanupReview || renameReview || bulkBlockedBySearch()) return;
     const subject = filter.value;
     const completed = tasksForView(tasks, localDay(new Date()), subject).completed;
     if (completed.length === 0 || completed.length > MAX_DRAFTS) return;
@@ -1112,7 +1175,8 @@ export function wirePlanner() {
   });
   cleanupConfirm.addEventListener('click', async () => {
     const review = cleanupReview;
-    if (!review || panel.hidden || !store || busy || editing || snoozing !== null || review.subject !== filter.value) return;
+    if (!review || panel.hidden || !store || busy || editing || snoozing !== null || review.subject !== filter.value ||
+      bulkBlockedBySearch()) return;
     const attempt = session;
     busy = true;
     clearCleanup();
@@ -1136,7 +1200,8 @@ export function wirePlanner() {
   });
 
   const apply = async (change: DraftChange, focusLabel = '', customSnooze = false) => {
-    if (busy || !store || panel.hidden || cleanupReview || renameReview) return;
+    if (busy || !store || panel.hidden || cleanupReview || renameReview ||
+      (change.kind !== 'add' && !deadlineInSearchScope(change.id))) return;
     const attempt = session;
     busy = true;
     updateCleanupControls();
@@ -1383,6 +1448,9 @@ export function wirePlanner() {
       store?.close();
       store = null;
       tasks = [];
+      appliedQuery = '';
+      search.value = '';
+      searchStatus.textContent = '';
       clearSubjectRename(true);
       clearCleanup();
       clearEdit();
