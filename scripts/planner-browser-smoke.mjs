@@ -23,6 +23,7 @@ async function assertOwnerPresentationCleared(page) {
   }
   for (const item of ['draft-groups', 'subjects-summary', 'subjects-status', 'weekly-agenda-days', 'weekly-preferred-status',
     'next-study-status', 'study-block-list', 'study-slot-status', 'draft-capacity', 'study-block-capacity',
+    'deadline-prep-status', 'deadline-prep-results',
     'calendar-saved-items', 'calendar-saved-meta', 'saved-calendar-agenda-status', 'saved-calendar-agenda-imported',
     'saved-calendar-agenda-items', 'weekly-saved-file-status', 'draft-cleanup-scope', 'draft-cleanup-items', 'manual-planner-copy-status',
     'manual-planner-inspect-status', 'manual-planner-inspect-hours', 'manual-planner-inspect-deadlines',
@@ -1575,6 +1576,152 @@ try {
     console.log('Browser manual deadlines: edit, cancel, keyboard focus, reload persistence and sign-out privacy passed.');
   } finally {
     await editContext.close();
+  }
+
+  const prepContext = await browser.newContext({ timezoneId: 'UTC', serviceWorkers: 'block' });
+  try {
+    const outside = [];
+    await prepContext.route('**/*', route => {
+      const candidate = new URL(route.request().url()).origin;
+      if (candidate === origin) return route.continue();
+      outside.push(candidate);
+      return route.abort();
+    });
+    const prepPage = await prepContext.newPage();
+    prepPage.setDefaultTimeout(8_000);
+    await prepPage.clock.setFixedTime(new Date('2027-03-10T09:30:00Z'));
+    await prepPage.goto(origin);
+    await prepPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    await prepPage.getByLabel('Owner access token').fill(token);
+    const startup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await prepPage.waitForResponse(candidate =>
+        candidate.url() === origin + path && candidate.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await Promise.all([...startup, prepPage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+    const prep = prepPage.getByRole('region', { name: 'Preview prep sessions for a deadline', exact: true });
+    const prepForm = prep.getByRole('form', { name: 'Manual deadline prep preview', exact: true });
+    const deadline = prepForm.locator('select[name="deadline"]');
+    const minutes = prep.getByLabel('Session length (minutes)', { exact: true });
+    const count = prepForm.locator('select[name="sessions"]');
+    const run = prep.getByRole('button', { name: 'Preview prep sessions', exact: true });
+    const status = prep.getByRole('status');
+    const results = prep.getByRole('listitem');
+    const title = 'Synthetic manual deadline <prep> '.padEnd(160, 'W');
+    const completed = 'Synthetic completed deadline not for prep';
+    const manual = prepPage.getByRole('form', { name: 'Add a manual deadline' });
+    const seed = async label => {
+      await manual.getByLabel('Title', { exact: true }).fill(label);
+      await manual.getByLabel('Due date', { exact: true }).fill('2027-03-13');
+      await manual.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
+      await prepPage.getByRole('button', { name: 'Mark done: ' + label, exact: true }).waitFor();
+    };
+    await seed(title);
+    await seed(completed);
+    await prepPage.getByRole('button', { name: 'Mark done: ' + completed, exact: true }).press('Enter');
+    await prepPage.getByRole('button', { name: 'Reopen: ' + completed, exact: true }).waitFor();
+    await status.getByText('Save preferred study hours before previewing prep sessions.', { exact: true }).waitFor();
+    assert.equal(title.length, 160);
+    const hours = prepPage.getByRole('form', { name: 'Preferred study hours', exact: true });
+    await hours.getByLabel('Start time', { exact: true }).fill('09:00');
+    await hours.getByLabel('End time', { exact: true }).fill('11:00');
+    await hours.getByRole('button', { name: 'Save study hours', exact: true }).press('Enter');
+    await prepPage.getByText('Preferred study hours saved in this browser.', { exact: true }).waitFor();
+    const blocks = prepPage.getByRole('form', { name: 'Add a study block', exact: true });
+    await blocks.getByLabel('Block title', { exact: true }).fill('Synthetic busy Wednesday-plus-one');
+    await blocks.getByLabel('Block date', { exact: true }).fill('2027-03-11');
+    await blocks.getByLabel('Block start', { exact: true }).fill('09:00');
+    await blocks.getByLabel('Block end', { exact: true }).fill('11:00');
+    await blocks.getByRole('button', { name: 'Add study block', exact: true }).press('Enter');
+    await prepPage.locator('#study-block-status').getByText('Study block saved in this browser.', { exact: true }).waitFor();
+    const single = prepPage.getByRole('region', { name: 'Find a study slot', exact: true });
+    await single.getByRole('button', { name: 'Find slot', exact: true }).press('Enter');
+    await single.getByRole('button', { name: 'Use these times', exact: true }).waitFor();
+    const singleBefore = await single.getByRole('status').textContent();
+    const blockTitle = blocks.getByLabel('Block title', { exact: true });
+    await blockTitle.fill('Synthetic unsaved block remains');
+    const requests = [];
+    const observe = request => requests.push(request.method());
+    prepPage.on('request', observe);
+    await prepPage.evaluate(() => {
+      const open = IDBFactory.prototype.open, transaction = IDBDatabase.prototype.transaction;
+      window.prepTrace = { calls: [], restore: () => {
+        IDBFactory.prototype.open = open;
+        IDBDatabase.prototype.transaction = transaction;
+      } };
+      IDBFactory.prototype.open = function (...args) {
+        window.prepTrace.calls.push('open');
+        return open.apply(this, args);
+      };
+      IDBDatabase.prototype.transaction = function (...args) {
+        window.prepTrace.calls.push('transaction');
+        return transaction.apply(this, args);
+      };
+    });
+    try {
+      assert.equal(await deadline.getByRole('option', { name: new RegExp(completed) }).count(), 0);
+      await prepPage.setViewportSize({ width: 320, height: 780 });
+      const deadlineLabel = prep.locator('label').filter({ has: prepPage.locator('select[name="deadline"]') });
+      await assertNarrowOwnerReflow(prepPage, [prep, prep.locator('fieldset'), deadlineLabel]);
+      for (const [control, name] of [[deadline, 'Manual deadline'], [count, 'Number of sessions']]) {
+        assert.deepEqual(await control.evaluate(element => Array.from(element.labels ?? [], label =>
+          [...label.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join('').trim())),
+        [name], 'Native select must retain its associated label.');
+      }
+      assert.equal(await deadline.evaluate(element => {
+        const control = element.getBoundingClientRect();
+        const labelBounds = element.closest('label').getBoundingClientRect();
+        return control.width > 0 && control.left >= labelBounds.left && control.right <= labelBounds.right + 1;
+      }), true, 'The native deadline control must fit inside its label.');
+      const choiceLabel = title + ' · Due 2027-03-13';
+      assert.ok((await deadline.locator('option').allTextContents()).includes(choiceLabel));
+      await deadline.press('Home');
+      await deadline.press('ArrowDown');
+      assert.equal(await deadline.evaluate(element => element.selectedOptions[0]?.textContent), choiceLabel);
+      await deadline.press('Tab');
+      await assertFocused(minutes);
+      await minutes.fill('30');
+      await count.selectOption('3');
+      await run.press('Enter');
+      await status.getByText('Found 2 of 3 requested sessions before 2027-03-13. 1 did not fit in the date window. Nothing was added.',
+        { exact: true }).waitFor();
+      assert.deepEqual(await results.allTextContents(), [
+        '2027-03-10 · 09:30–10:00 local time', '2027-03-12 · 09:00–09:30 local time',
+      ]);
+      assert.equal(await blockTitle.inputValue(), 'Synthetic unsaved block remains');
+      assert.equal(await prepPage.locator('#study-block-list li').count(), 1);
+      assert.equal(await single.getByRole('status').textContent(), singleBefore);
+      await minutes.fill('35');
+      assert.equal(await results.count(), 0);
+      await run.press('Enter');
+      await results.first().waitFor();
+      await prepPage.getByRole('button', { name: 'Refresh preferred time estimates', exact: true }).press('Enter');
+      assert.equal(await results.count(), 0);
+      assert.deepEqual(await prepPage.evaluate(() => window.prepTrace.calls), []);
+      assert.deepEqual(requests, [], 'Preview and refresh must not use IndexedDB or HTTP.');
+    } finally {
+      prepPage.off('request', observe);
+      await prepPage.evaluate(() => { window.prepTrace.restore(); delete window.prepTrace; });
+    }
+
+    await run.press('Enter');
+    await results.first().waitFor();
+    await prepPage.getByRole('button', { name: 'Mark done: ' + title, exact: true }).press('Enter');
+    await status.getByText('Add a future, open manual deadline that is not snoozed.', { exact: true }).waitFor();
+    assert.equal(await results.count(), 0);
+    await prepPage.getByRole('button', { name: 'Reopen: ' + title, exact: true }).press('Enter');
+    await deadline.selectOption({ label: title + ' · Due 2027-03-13' });
+    await run.press('Enter');
+    await results.first().waitFor();
+    await prepPage.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await prepPage.getByText('Signed out.', { exact: true }).waitFor();
+    await assertOwnerPresentationCleared(prepPage);
+    assert.equal((await prepPage.locator('#deadline-prep-form select[name=deadline]').textContent()).includes(title), false);
+    assert.deepEqual(outside, []);
+    console.log('Browser prep preview: one gap per day, due-day cutoff, exact shortfall, no IO, unchanged single slot and lock cleared.');
+  } finally {
+    await prepContext.close();
   }
 
   const cleanupContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
