@@ -6,6 +6,8 @@ type Protocol = Parameters<typeof decodeByokTextReply>[0];
 type Reply = ReturnType<typeof decodeByokTextReply>;
 type PacketFailure = 'invalid-envelope' | 'rejected' | 'rate-limited' | 'unavailable' | 'too-large';
 type PacketReply = Reply | { ok: false; code: PacketFailure };
+type AcceptedHead = { ok: true; protocol: Protocol };
+type EnvelopeHead = AcceptedHead | { ok: false; code: Exclude<PacketFailure, 'too-large'> };
 type EncodedRequest = { ok: true; bytes: Uint8Array } |
   { ok: false; code: 'invalid-text' | 'invalid-output-limit' | 'invalid-request' | 'too-large' };
 
@@ -63,14 +65,10 @@ export function encodeByokTextRequest(built: BuiltText): EncodedRequest {
   } catch { return { ok: false, code: 'invalid-request' }; }
 }
 
-/**
- * Pure decoding of already-held response bytes. This is not a bounded
- * socket/stream reader or evidence that contacting a provider is safe.
- * In particular, non-success response bodies are never read or parsed.
- */
-export function decodeByokTextEnvelope(
-  protocol: Protocol, status: unknown, contentType: unknown, bodyBytes: unknown,
-): PacketReply {
+// Classify primitive head values without opening or inspecting any body.
+export function validateByokTextEnvelopeHead(
+  protocol: unknown, status: unknown, contentType: unknown,
+): EnvelopeHead {
   if ((protocol !== 'openai-chat-completions' && protocol !== 'anthropic-messages') ||
     typeof status !== 'number' || !Number.isInteger(status) || status < 100 || status > 599) {
     return { ok: false, code: 'invalid-envelope' };
@@ -82,6 +80,19 @@ export function decodeByokTextEnvelope(
     !jsonMime.test(contentType.trim())) {
     return { ok: false, code: 'invalid-envelope' };
   }
+  return { ok: true, protocol };
+}
+
+/**
+ * Pure decoding of already-held response bytes. This is not a bounded
+ * socket/stream reader or evidence that contacting a provider is safe.
+ * In particular, non-success response bodies are never read or parsed.
+ */
+export function decodeByokTextEnvelope(
+  protocol: Protocol, status: unknown, contentType: unknown, bodyBytes: unknown,
+): PacketReply {
+  const head = validateByokTextEnvelopeHead(protocol, status, contentType);
+  if (!head.ok) return head;
   try {
     if (!(bodyBytes instanceof Uint8Array)) return { ok: false, code: 'invalid-envelope' };
     const length: unknown = typedByteLength?.call(bodyBytes);

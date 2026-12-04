@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BYOK_RESPONSE_BYTE_LIMIT, decodeByokTextEnvelope } from '../apps/worker/src/byok-http-envelope.ts';
-import { collectByokResponseBytes } from '../apps/worker/src/byok-response-bytes.ts';
+import { collectByokResponseBytes, readByokTextResponse } from '../apps/worker/src/byok-response-bytes.ts';
 
 const marker = 'SYNTHETIC_PRIVATE_MARKER_NOT_A_KEY';
 const encoder = new TextEncoder();
@@ -140,4 +140,108 @@ test('feeds the unchanged envelope with exact synthetic bytes for both protocols
     assert.deepEqual(cancelled, []);
   }
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+const chatProtocol = 'openai-chat-completions';
+const messagesProtocol = 'anthropic-messages';
+const json = 'application/json';
+const syntheticReply = 'Synthetic literal 日本語 🌱';
+const chat = { object: 'chat.completion',
+  choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: syntheticReply } }] };
+
+test('classifies protocol, status and MIME before abort or opening a lazy body', async () => {
+  const abort = new AbortController();
+  abort.abort(new Error(marker));
+  const unopened = streamFrom([encoder.encode(marker)]);
+  let attempts = 0;
+  const factory = () => { attempts++; return unopened.stream; };
+  for (const [protocol, status, mime, code] of [
+    [marker, 429, json, 'invalid-envelope'],
+    [chatProtocol, '200', json, 'invalid-envelope'],
+    [chatProtocol, 304, marker, 'rejected'],
+    [chatProtocol, 307, json, 'rejected'],
+    [messagesProtocol, 401, json, 'rejected'],
+    [chatProtocol, 429, marker, 'rate-limited'],
+    [messagesProtocol, 503, json, 'unavailable'],
+    [chatProtocol, 200, 'text/event-stream', 'invalid-envelope'],
+    [messagesProtocol, 200, 'application/json\r\n', 'invalid-envelope'],
+    [chatProtocol, 200, json, 'aborted'],
+  ] as const) {
+    assert.deepEqual(await readByokTextResponse(protocol, status, mime, abort.signal, factory), { ok: false, code });
+    if (code !== 'aborted') {
+      assert.deepEqual(await readByokTextResponse(protocol, status, mime, signal(), factory), { ok: false, code });
+    }
+  }
+  assert.equal(attempts, 0);
+  assert.equal(unopened.pulls(), 0);
+  assert.deepEqual(unopened.cancelled, []);
+  assert.equal(unopened.stream.locked, false);
+});
+
+test('opens an accepted body exactly once and composes the original bounded codecs', async context => {
+  const fetch = context.mock.method(globalThis, 'fetch', () => { throw new Error('Unexpected network call.'); });
+  const messages = { type: 'message', role: 'assistant', stop_reason: 'end_turn',
+    content: [{ type: 'text', text: syntheticReply }] };
+  for (const [protocol, packet] of [[chatProtocol, chat], [messagesProtocol, messages]] as const) {
+    const bytes = encoder.encode(JSON.stringify(packet));
+    const { stream, cancelled, pulls } = streamFrom(Array.from(bytes, byte => Uint8Array.of(byte)));
+    let opens = 0;
+    assert.deepEqual(await readByokTextResponse(protocol, 200, 'Application/JSON; charset="utf-8"', signal(),
+      () => { opens++; return stream; }), { ok: true, value: syntheticReply });
+    assert.equal(opens, 1);
+    assert.equal(pulls(), bytes.length);
+    assert.equal(stream.locked, false);
+    assert.deepEqual(cancelled, []);
+  }
+  const exact = new Uint8Array(BYOK_RESPONSE_BYTE_LIMIT).fill(0x20);
+  exact.set(encoder.encode(JSON.stringify(chat)));
+  const bounded = streamFrom([exact]);
+  assert.deepEqual(await readByokTextResponse(chatProtocol, 200, json, signal(), () => bounded.stream),
+    { ok: true, value: syntheticReply });
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('rejects malformed factories and oversized bodies with fixed errors and no raw data', async () => {
+  const over = streamFrom([new Uint8Array(BYOK_RESPONSE_BYTE_LIMIT), Uint8Array.of(1), marker]);
+  const malformed = streamFrom([encoder.encode('{"synthetic":"' + marker + '"')]);
+  for (const [factory, expected] of [
+    [() => null, 'stream-error'],
+    [() => { throw new Error(marker); }, 'stream-error'],
+    [() => over.stream, 'too-large'],
+    [() => malformed.stream, 'invalid-envelope'],
+  ] as const) {
+    const result = await readByokTextResponse(chatProtocol, 200, json, signal(), factory);
+    assert.deepEqual(result, { ok: false, code: expected });
+    assert(!JSON.stringify(result).includes(marker));
+  }
+  assert.deepEqual(over.cancelled, [undefined]);
+  assert.equal(over.pulls(), 2);
+  assert.equal(over.stream.locked, false);
+  assert.equal(malformed.stream.locked, false);
+});
+
+test('abort during a composed read cancels the reader and ignores a held stream completion', { timeout: 3000 }, async () => {
+  const controller = new AbortController();
+  const pullStarted = Promise.withResolvers<void>();
+  const holdPull = Promise.withResolvers<void>();
+  const holdCancel = Promise.withResolvers<void>();
+  const cancellations: unknown[] = [];
+  const stream = new ReadableStream({
+    pull() { pullStarted.resolve(); return holdPull.promise; },
+    cancel(reason) { cancellations.push(reason); return holdCancel.promise; },
+  }, { highWaterMark: 0 });
+  let opens = 0;
+  try {
+    const task = readByokTextResponse(chatProtocol, 200, json, controller.signal, () => { opens++; return stream; });
+    await pullStarted.promise;
+    controller.abort(new Error(marker));
+    assert.deepEqual(await task, { ok: false, code: 'aborted' });
+    assert.equal(opens, 1);
+    assert.deepEqual(cancellations, [undefined]);
+    assert.equal(stream.locked, false);
+    holdCancel.reject(new Error(marker));
+  } finally {
+    holdCancel.resolve();
+    holdPull.resolve();
+  }
 });
