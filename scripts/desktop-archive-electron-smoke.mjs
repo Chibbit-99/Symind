@@ -245,7 +245,7 @@ async function runSmoke() {
     const treeBeforeVerify = (await readdir(folder, { recursive: true })).sort();
     const badBackup = 'Could not verify a detached Symind SQLite backup. Choose a closed copy separate from the current archive. No files were changed.';
     assert.deepEqual(await foreign.webContents.executeJavaScript("window.symindArchive.run('verify-backup')"), { status: 'denied' });
-    assert.deepEqual(await contents.executeJavaScript("window.symindArchive.run('verify-backup', '/not/allowed')"), { status: 'unsupported' });
+    assert.deepEqual(await contents.executeJavaScript("window.symindArchive.run({command: 'verify-backup', path: '/not/allowed'})"), { status: 'unsupported' });
     assert.equal(backupCheckDialogs, 0);
     await clickArchive('verify-backup', 'Cancelled. No changes were made.');
     backupCheckSource = archivePath;
