@@ -32,6 +32,9 @@ export type CalendarItem = {
 type Property = { value: string; parameters: ReadonlyMap<string, string> };
 const noParameters = new Map<string, string>();
 export type CalendarPreview = { items: CalendarItem[]; skipped: number };
+type Instant = Extract<CalendarTime, { kind: 'instant' }>;
+export type CalendarPreviewItem = CalendarItem & { explicitUtcEnd?: Instant };
+type BrowserCalendarPreview = { items: CalendarPreviewItem[]; skipped: number };
 
 function unfold(bytes: Uint8Array, limits: Limits): string[] {
   if (bytes.length > limits.bytes) throw new CalendarBudgetError(`Choose a calendar file of ${limits.bytes / 1024} KiB or less.`);
@@ -178,21 +181,21 @@ const fields = new Set(['UID', 'SEQUENCE', 'SUMMARY', 'URL', 'DTSTART', 'DUE', '
   'RRULE', 'RDATE', 'EXDATE', 'EXRULE', 'RECURRENCE-ID']);
 const recurrenceFields = ['RRULE', 'RDATE', 'EXDATE', 'EXRULE', 'RECURRENCE-ID'];
 
-export function previewCalendar(bytes: Uint8Array): CalendarPreview {
-  return parseCalendar(bytes, PREVIEW_LIMITS);
+export function previewCalendar(bytes: Uint8Array): BrowserCalendarPreview {
+  return parseCalendar(bytes, PREVIEW_LIMITS, true);
 }
 
 export function parseCalendarSnapshot(bytes: Uint8Array, profile: 'standard' | 'pilot' = 'standard'): CalendarPreview {
   return parseCalendar(bytes, profile === 'pilot' ? PILOT_LIMITS : SNAPSHOT_LIMITS);
 }
 
-function parseCalendar(bytes: Uint8Array, limits: Limits): CalendarPreview {
+function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitUtcEnd = false): BrowserCalendarPreview {
   const stack: string[] = [];
   const byId = new Map<string, {
-    sequence: number; item: CalendarItem | null; inactive: boolean; ambiguous?: boolean;
+    sequence: number; item: CalendarItem | null; inactive: boolean; ambiguous?: boolean; explicitUtcEnd?: Instant;
   }>();
   const parseMoment = moments(limits.namedDates);
-  let current: { fields: Map<string, Property>; duplicate: boolean } | null = null;
+  let current: { fields: Map<string, Property>; duplicate: boolean; end?: Property | null; duration?: boolean } | null = null;
   let rootSeen = false;
   let version = false;
   let examined = 0;
@@ -237,26 +240,42 @@ function parseCalendar(bytes: Uint8Array, limits: Limits): CalendarPreview {
       const item: CalendarItem | null = !inactive && when ? {
         uid, kind, when, title: title || 'Untitled', sourceUrl: sourceLink(get('URL')), sequence,
       } : null;
+      // Only an explicit UTC timed start and a later UTC timed end qualify.
+      const end = entry.end;
+      const endTime = item && !entry.duration && item.when.kind === 'instant' &&
+        date?.value.endsWith('Z') && end?.value.endsWith('Z') ? parseMoment(end) : null;
+      const explicitUtcEnd = endTime?.kind === 'instant' && when?.kind === 'instant' &&
+        endTime.value > when.value ? endTime : undefined;
+
       const id = `${kind}:${uid}`;
       const previous = byId.get(id);
-      if (!previous || previous.sequence < sequence) byId.set(id, { sequence, item, inactive });
-      else if (previous.sequence === sequence && (previous.inactive !== inactive ||
-        (!inactive && JSON.stringify(previous.item) !== JSON.stringify(item)))) previous.ambiguous = true;
+      if (!previous || previous.sequence < sequence) {
+        byId.set(id, { sequence, item, inactive, ...(explicitUtcEnd ? { explicitUtcEnd } : {}) });
+      } else if (previous.sequence === sequence) {
+        if (previous.inactive !== inactive ||
+          (!inactive && JSON.stringify(previous.item) !== JSON.stringify(item))) previous.ambiguous = true;
+        // Conflicting end fields alone invalidate the end, not the base event.
+        if (previous.explicitUtcEnd?.value !== explicitUtcEnd?.value) delete previous.explicitUtcEnd;
+      }
     } else if (!stack.length) {
       throw new Error('Choose a single iCalendar export.');
     } else if (limits.strict && stack.length === 1 && key === 'VERSION') {
       if (version || field.value !== '2.0' || field.parameters.size) throw new Error('Unsupported calendar version.');
       version = true;
+    } else if (includeExplicitUtcEnd && stack.length === 2 && stack[1] === 'VEVENT' && current &&
+      (key === 'DTEND' || key === 'DURATION')) {
+      if (key === 'DURATION') current.duration = true;
+      else current.end = current.end === undefined ? field : null;
     } else if (stack.length === 2 && current && fields.has(key)) {
       if (current.fields.has(key) && !recurrenceFields.includes(key)) current.duplicate = true;
       current.fields.set(key, field);
     }
   }
   if (!rootSeen || stack.length || (limits.strict && !version)) throw new Error('The calendar file is incomplete or not an iCalendar export.');
-  const items: CalendarItem[] = [];
+  const items: CalendarPreviewItem[] = [];
   for (const row of byId.values()) {
-    if (row.item && !row.ambiguous) items.push(row.item);
-    else skipped++;
+    if (!row.item || row.ambiguous) skipped++;
+    else items.push(row.explicitUtcEnd ? { ...row.item, explicitUtcEnd: row.explicitUtcEnd } : row.item);
   }
   return { items, skipped };
 }
