@@ -7,6 +7,10 @@
   const query = document.querySelector('#note-query');
   const status = document.querySelector('#notes-status');
   const results = document.querySelector('#notes-results');
+  const pages = document.querySelector('#notes-pages');
+  const previous = document.querySelector('#notes-previous');
+  const next = document.querySelector('#notes-next');
+  const restart = document.querySelector('#notes-restart');
   const detail = document.querySelector('#note-detail');
   const detailTitle = document.querySelector('#note-detail-title');
   const detailBody = document.querySelector('#note-detail-body');
@@ -31,6 +35,8 @@
   let reviewed;
   let lastFilter;
   let removal;
+  let previousPage;
+  let nextPage;
 
   const editing = () => !editForm.hidden;
   const clearConflict = () => {
@@ -54,6 +60,7 @@
     document.querySelector('#note-latest-body').textContent = '';
     detail.hidden = true;
     results.replaceChildren();
+    clearPages();
   }
   function finishEditing() {
     editForm.reset();
@@ -112,6 +119,42 @@
       : `Showing ${notes.length} ${notes.length === 1 ? 'note' : 'notes'}.`;
   }
 
+  function clearPages() {
+    previousPage = null;
+    nextPage = null;
+    pages.hidden = true;
+  }
+
+  function showListing(result, input) {
+    showResults(result.notes, input.operation === 'search');
+    if (input.operation !== 'browse') {
+      clearPages();
+      return;
+    }
+    previousPage = result.previous;
+    nextPage = result.next;
+    pages.hidden = false;
+    const focused = document.activeElement;
+    previous.disabled = previousPage === null;
+    next.disabled = nextPage === null;
+    if ((focused === previous && previous.disabled) || (focused === next && next.disabled)) restart.focus();
+    if (input.cursor && result.notes.length === 0) {
+      status.textContent = 'No notes on this page. Start from newest to refresh.';
+    }
+  }
+
+  async function refreshListing(searchAlso) {
+    if (!lastFilter || (!searchAlso && lastFilter.operation !== 'browse')) return;
+    if (lastFilter.operation === 'browse') {
+      clearPages();
+      results.replaceChildren();
+    }
+    try {
+      const listing = await bridge.run(lastFilter);
+      if (listing?.status === 'complete') showListing(listing, lastFilter);
+    } catch { /* Committed notes changes stay committed if a refresh fails. */ }
+  }
+
   async function act(message, callback) {
     if (pending) return;
     pending = true;
@@ -134,6 +177,7 @@
       // Do not discard changes typed while the save was in progress.
       if (title.value === draft.title && body.value === draft.body) event.target.reset();
       if (!editing()) showNote(result.note, false);
+      await refreshListing(false);
       status.textContent = 'Trial note saved.';
     });
   });
@@ -184,12 +228,7 @@
         return;
       }
       clearRemovedDetail();
-      if (lastFilter) {
-        try {
-          const listing = await bridge.run(lastFilter);
-          if (listing?.status === 'complete') showResults(listing.notes, lastFilter.operation === 'search');
-        } catch { /* Removal is complete even when refresh fails. */ }
-      }
+      await refreshListing(true);
       status.textContent = 'Reviewed trial note removed.';
     });
   });
@@ -224,12 +263,7 @@
         showNote(result.note, false);
         finishEditing();
         edit.focus();
-        if (lastFilter) {
-          try {
-            const listing = await bridge.run(lastFilter);
-            if (listing?.status === 'complete') showResults(listing.notes, lastFilter.operation === 'search');
-          } catch { /* The note was saved; a failed refresh does not change that. */ }
-        }
+        await refreshListing(true);
         status.textContent = 'Changes saved.';
       } finally {
         editTitle.readOnly = false;
@@ -264,14 +298,18 @@
       if (!result) return;
       clearRemoval();
       if (!editing()) detail.hidden = true;
-      lastFilter = input;
-      showResults(result.notes, input.operation === 'search');
+      lastFilter = input.operation === 'browse' ? { operation: 'browse', cursor: null } : input;
+      showListing(result, input);
     });
   }
   document.querySelector('#note-search').addEventListener('submit', event => {
     event.preventDefault();
     load({ operation: 'search', query: query.value });
   });
-  recent.addEventListener('click', () => load({ operation: 'list' }));
+  const browse = cursor => load({ operation: 'browse', cursor });
+  recent.addEventListener('click', () => browse(null));
+  restart.addEventListener('click', () => browse(null));
+  previous.addEventListener('click', () => { if (previousPage) browse(previousPage); });
+  next.addEventListener('click', () => { if (nextPage) browse(nextPage); });
   panel.hidden = false;
 })();

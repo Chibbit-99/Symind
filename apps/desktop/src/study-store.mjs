@@ -9,6 +9,7 @@ const maxNoteBytes = 64 * 1024;
 export const MAX_NOTES_EXPORT_BYTES = 16 * 1024 * 1024;
 const maxExportNotes = 5_000;
 const notesFormat = 'symind-notes';
+export const NOTE_PAGE_SIZE = 30;
 const notesFormatVersion = 1;
 const noteId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -87,6 +88,18 @@ function validId(id) {
 function timestamp(now) {
   if (!Number.isSafeInteger(now) || now < 0) throw new Error('Invalid note timestamp.');
   return now;
+}
+
+// Returns undefined for invalid input and null for the first page.
+export function parseNotePageCursor(input) {
+  if (input === null) return null;
+  if (!input || typeof input !== 'object' || Object.getPrototypeOf(input) !== Object.prototype ||
+      Object.keys(input).length !== 3 ||
+      !['direction', 'updatedAt', 'id'].every(key => Object.hasOwn(input, key)) ||
+      (input.direction !== 'older' && input.direction !== 'newer') ||
+      !Number.isSafeInteger(input.updatedAt) || input.updatedAt < 0 ||
+      typeof input.id !== 'string' || input.id.length !== 36 || !noteId.test(input.id)) return undefined;
+  return { direction: input.direction, updatedAt: input.updatedAt, id: input.id };
 }
 
 // The caller selects the private device-local path. This module has no network,
@@ -234,6 +247,17 @@ function studyStore(db) {
   const recent = db.prepare(`
     SELECT id, title, updated_at AS updatedAt FROM notes ORDER BY updated_at DESC, rowid DESC LIMIT 30
   `);
+  const pageStart = db.prepare(`
+    SELECT id, title, updated_at AS updatedAt FROM notes ORDER BY updated_at DESC, id DESC LIMIT ?
+  `);
+  const pageOlder = db.prepare(`
+    SELECT id, title, updated_at AS updatedAt FROM notes
+    WHERE (updated_at, id) < (?, ?) ORDER BY updated_at DESC, id DESC LIMIT ?
+  `);
+  const pageNewer = db.prepare(`
+    SELECT id, title, updated_at AS updatedAt FROM notes
+    WHERE (updated_at, id) > (?, ?) ORDER BY updated_at ASC, id ASC LIMIT ?
+  `);
   const search = db.prepare(`
     SELECT n.id, n.title, n.updated_at AS updatedAt FROM note_search
     JOIN notes n ON n.rowid = note_search.rowid
@@ -277,6 +301,25 @@ function studyStore(db) {
     },
     read,
     list: () => recent.all().map(row => ({ ...row })),
+    browseRecent(input) {
+      const cursor = parseNotePageCursor(input);
+      if (cursor === undefined) throw new Error('Invalid notes page cursor.');
+      const newer = cursor?.direction === 'newer';
+      const limit = NOTE_PAGE_SIZE + 1;
+      const rows = cursor === null
+        ? pageStart.all(limit)
+        : (newer ? pageNewer : pageOlder).all(cursor.updatedAt, cursor.id, limit);
+      const extra = rows.length > NOTE_PAGE_SIZE;
+      const notes = rows.slice(0, NOTE_PAGE_SIZE).map(row => ({ ...row }));
+      if (newer) notes.reverse();
+      const edge = (direction, row) => row ? { direction, updatedAt: row.updatedAt, id: row.id } : null;
+      // Cursors are ordering boundaries, not live IDs or a database snapshot.
+      return {
+        notes,
+        previous: (newer ? extra : cursor !== null) ? edge('newer', notes[0]) : null,
+        next: (newer || extra) ? edge('older', notes.at(-1)) : null,
+      };
+    },
     update(id, revision, input, now = Date.now()) {
       if (!Number.isSafeInteger(revision) || revision < 1 || revision === Number.MAX_SAFE_INTEGER) throw new Error('Invalid note revision.');
       const { title, body } = noteContent(input);
