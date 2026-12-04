@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
-import { access, cp, lstat, mkdir, open, realpath, writeFile } from 'node:fs/promises';
+import { access, cp, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchAcceptanceExecutable, withAcceptanceProfile } from './desktop-staged-acceptance.mjs';
 import { assertStagedAcceptance } from './desktop-test-package.mjs';
+import { acceptancePayloadReceipt } from './stage-desktop-acceptance.mjs';
 
 const toolPins = {
   appimagetool: 'ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0',
@@ -69,6 +70,25 @@ function runChecked(executable, args, cwd, env, { timeout = 240_000, capture = f
   });
   if (result.error) throw new Error('AppImage test subprocess could not run.');
   return result;
+}
+
+// Only for an AppImage just generated from our bounded synthetic staging tree
+// with the pinned Type 2 runtime. This extracts application files, never AppRun.
+export async function assertExtractedAppImagePayload(image, workspace, env, expected) {
+  const scratch = await mkdtemp(join(workspace, 'verify-app-payload-'));
+  try {
+    const subdir = 'usr/lib/symind-synthetic';
+    const result = runChecked(image, ['--appimage-extract', `${subdir}/resources/app`], scratch,
+      { ...env, HOME: scratch, TMPDIR: scratch }, { timeout: 30_000, capture: true });
+    assert.equal(result.status, 0, 'Could not extract the synthetic AppImage application payload.');
+    const extracted = join(scratch, 'squashfs-root', subdir);
+    assert.equal(await realpath(extracted), extracted, 'AppImage application payload must stay in the private extraction.');
+    const actual = await acceptancePayloadReceipt(extracted);
+    assert.deepEqual(actual, expected, 'Extracted AppImage application files differ from the verified staging tree.');
+    return actual.length;
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
 }
 
 async function buildImage({ tool, runtime, cwd, src, output, env }) {
@@ -142,6 +162,7 @@ async function main() {
     const images = [];
     for (const [staged, version] of [[v1, '0.0.1'], [v2, '0.0.2']]) {
       await assertStagedAcceptance(staged, version);
+      const expectedPayload = await acceptancePayloadReceipt(staged);
       const src = join(cwd, `SymindSynthetic-${version}.AppDir`);
       await createAppDir(src, 'exec "$APPDIR/usr/lib/symind-synthetic/electron" "$@"');
       const appPayload = join(src, 'usr', 'lib', 'symind-synthetic');
@@ -157,8 +178,9 @@ async function main() {
       await mkdir(`${output}.home`);
       await mkdir(`${output}.config`);
       const fingerprint = await packageFingerprint(output);
-      images.push({ path: output, version, fingerprint });
-      console.log(`Built synthetic AppImage ${version}: ${fingerprint.bytes} bytes (not published).`);
+      const extractedAppFiles = await assertExtractedAppImagePayload(output, cwd, env, expectedPayload);
+      images.push({ path: output, version, fingerprint, extractedAppFiles });
+      console.log(`Built synthetic AppImage ${version}: ${fingerprint.bytes} bytes; ${extractedAppFiles} application files matched staging after extraction (not published).`);
     }
     const mounted = await fuseAvailable({ tool, runtime, cwd, env });
     const exercise = async mode => withAcceptanceProfile(async (profile, profileEnv) => {
@@ -184,11 +206,11 @@ async function main() {
     for (const { path, fingerprint } of images) {
       assert.deepEqual(await packageFingerprint(path), fingerprint, 'AppImage bytes changed during acceptance.');
     }
-    for (const { path, version, fingerprint } of images) {
+    for (const { path, version, fingerprint, extractedAppFiles } of images) {
       console.log('Synthetic desktop package receipt: %s', JSON.stringify({
         testOnly: true, kind: 'appimage', platform: 'linux', arch: 'x64', version,
         artifact: basename(path), ...fingerprint,
-        acceptance: { extractAndRun: 'passed', mounted: mounted ? 'passed' : 'not-run' },
+        acceptance: { extractedAppFiles, extractAndRun: 'passed', mounted: mounted ? 'passed' : 'not-run' },
       }));
     }
   });
