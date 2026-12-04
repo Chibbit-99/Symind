@@ -5451,7 +5451,12 @@ try {
         if (this.transaction.db.name === 'symind-calendar-import' && this.transaction.mode === 'readwrite' &&
             key === 'snapshot' && window.lockBeforeCalendarRead) {
           window.lockBeforeCalendarRead = false;
-          queueMicrotask(() => document.getElementById('owner-lock')?.click());
+          queueMicrotask(() => {
+            const stillPending = request.readyState === 'pending';
+            document.getElementById('owner-lock')?.click();
+            window.calendarLockedBeforeResult = stillPending && document.getElementById('desk-nav')?.hidden === true &&
+              document.getElementById('calendar-preview')?.hidden === true;
+          });
         }
         return request;
       };
@@ -5505,6 +5510,11 @@ try {
     await stage(stale, pending);
     await stale.evaluate(() => { window.lockBeforeCalendarRead = true; });
     await save(stale, true).press('Enter');
+    // This operation must open IndexedDB before reaching the hook. Keyboard
+    // dispatch is not evidence that the pending read or the tab lock started.
+    await stale.getByText('This tab is locked locally.', { exact: false }).waitFor();
+    assert.equal(await stale.evaluate(() => window.calendarLockedBeforeResult), true,
+      'The actual tab lock must synchronously clear the owner view before the calendar read result.');
     await assertOwnerPresentationCleared(stale);
     await stale.waitForFunction(() => window.calendarSaveTrace.done === 4);
     assert.deepEqual(await trace(), { done: 4, writes: 1 });
