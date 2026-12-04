@@ -4400,6 +4400,157 @@ try {
   } finally {
     await deniedStorage.close();
   }
+  const activityContext = await browser.newContext({
+    serviceWorkers: 'block', timezoneId: 'UTC', viewport: { width: 320, height: 720 },
+  });
+  try {
+    const activityPage = await activityContext.newPage();
+    activityPage.setDefaultTimeout(8_000);
+    await activityPage.addInitScript(() => {
+      const open = IDBFactory.prototype.open;
+      const transaction = IDBDatabase.prototype.transaction;
+      window.activityStorageCalls = 0;
+      IDBFactory.prototype.open = function (...args) {
+        window.activityStorageCalls++;
+        return open.apply(this, args);
+      };
+      IDBDatabase.prototype.transaction = function (...args) {
+        window.activityStorageCalls++;
+        return transaction.apply(this, args);
+      };
+    });
+
+    const outcomes = ['quiet', 'updated', 'source_failed', 'queued', 'capacity',
+      'dispatch_expired', 'workflow_failed', 'superseded', 'baseline', 'skipped', 'completed', 'started'];
+    const entries = outcomes.map((outcome, index) => {
+      const at = Date.UTC(2027, 2, 15 - index, 9);
+      return { scheduledAt: at, finishedAt: ['queued', 'started'].includes(outcome) ? null : at + 30_000, outcome };
+    });
+    let statusCode = 200;
+    let responseEntries = entries;
+    let activityLoads = 0;
+    const forbidden = [];
+    await activityContext.route('**/*', route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin !== origin || (url.pathname.startsWith('/api/') && !allowed.has(url.pathname)) ||
+        (!['GET', 'HEAD'].includes(request.method()) && url.pathname !== '/api/owner/login')) {
+        forbidden.push(request.method() + ' ' + url.pathname);
+        return route.abort();
+      }
+      if (url.pathname === activityApi) {
+        assert.equal(request.method(), 'GET');
+        activityLoads++;
+        return route.fulfill({ status: statusCode, json: statusCode === 200 ? { entries: responseEntries } : {} });
+      }
+      return route.continue();
+    });
+
+    await activityPage.goto(origin);
+    const region = activityPage.getByRole('region', { name: 'Activity', exact: true });
+    const select = region.getByLabel('Filter scheduled checks', { exact: true });
+    const loadStatus = activityPage.locator('#activity-status');
+    const filterStatus = activityPage.locator('#activity-filter-status');
+    const items = activityPage.locator('#activity-items');
+    const titles = () => items.locator('strong').allTextContents();
+    const resetTitles = ['No deadline changes', 'Deadline update added to Inbox', 'Canvas refresh failed',
+      'Queued', 'Calendar exceeds the pilot limit', 'Check could not start or finish in time',
+      'Scheduled check did not finish', 'Superseded by a schedule or connection change',
+      'First snapshot saved', 'Skipped', 'Completed', 'Started'];
+    const signIn = async () => {
+      await activityPage.getByLabel('Owner access token').fill(token);
+      const reads = [canvasApi, goalApi, inboxApi, todayApi, activityApi].map(path =>
+        activityPage.waitForResponse(response => response.url() === origin + path && response.request().method() === 'GET')
+          .then(async response => {
+            assert.equal(response.status(), 200);
+            assert.equal(await response.finished(), null);
+          }));
+      await Promise.all([...reads, activityPage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+    };
+    await signIn();
+    await activityPage.getByRole('link', { name: 'Activity', exact: true }).click();
+    await filterStatus.getByText('Showing 12 of 12 last-loaded checks.', { exact: true }).waitFor();
+    assert.equal(activityLoads, 1);
+    assert.deepEqual(await titles(), resetTitles);
+    const storageCalls = () => activityPage.evaluate(() => window.activityStorageCalls);
+    // Wait for the independent sign-in planner storage initialization before
+    // measuring the Activity control in this clean browser context.
+    await activityPage.getByText('Manual deadlines in this browser: 0 of 200 saved, including completed and snoozed. Last loaded count.',
+      { exact: true }).waitFor();
+    await activityPage.getByText('Manual study blocks in this browser: 0 of 100 saved. Last loaded count.',
+      { exact: true }).waitFor();
+    await activityPage.locator('#study-hours-form fieldset:enabled').waitFor();
+    await assertNarrowOwnerReflow(activityPage, [region]);
+    const requests = [];
+    const observe = request => requests.push(request.method());
+    activityPage.on('request', observe);
+    const beforeFilter = await storageCalls();
+    await region.getByRole('button', { name: 'Refresh activity', exact: true }).press('Tab');
+    await assertFocused(select);
+    await select.press('ArrowDown');
+    await select.press('Tab');
+    await filterStatus.getByText('Showing 1 of 12 last-loaded checks.', { exact: true }).waitFor();
+    assert.deepEqual(await titles(), resetTitles.slice(1, 2));
+    assert.deepEqual(await items.locator('time').evaluateAll(times => times.map(time => time.dateTime)),
+      [new Date(entries[1].scheduledAt).toISOString(), new Date(entries[1].finishedAt).toISOString()]);
+    await select.selectOption('problems');
+    await filterStatus.getByText('Showing 4 of 12 last-loaded checks.', { exact: true }).waitFor();
+    assert.deepEqual(await titles(), [resetTitles[2], ...resetTitles.slice(4, 7)]);
+    await assertNarrowOwnerReflow(activityPage, [region]);
+    assert.equal(await storageCalls(), beforeFilter);
+    assert.deepEqual(requests, []);
+    activityPage.off('request', observe);
+
+    const refresh = region.getByRole('button', { name: 'Refresh activity', exact: true });
+    statusCode = 503;
+    await refresh.click();
+    await loadStatus.getByText('Could not refresh calendar checks. The last loaded results are still shown.',
+      { exact: true }).waitFor();
+    assert.equal(activityLoads, 2);
+    assert.deepEqual(await titles(), [resetTitles[2], ...resetTitles.slice(4, 7)]);
+    assert.equal(await select.inputValue(), 'problems');
+
+    statusCode = 200;
+    responseEntries = [entries[0]];
+    await refresh.click();
+    await filterStatus.getByText('No matching checks. Last loaded: 1.', { exact: true }).waitFor();
+    assert.equal(activityLoads, 3);
+    assert.equal(await loadStatus.textContent(), '');
+    assert.deepEqual(await titles(), []);
+    await select.selectOption('all');
+    assert.deepEqual(await titles(), [resetTitles[0]]);
+
+    statusCode = 401;
+    await refresh.click();
+    await loadStatus.getByText('Sign in again to see calendar checks.', { exact: true }).waitFor();
+    assert.equal(activityLoads, 4);
+    assert.equal(await select.isDisabled(), true);
+    assert.equal(await select.inputValue(), 'all');
+    assert.equal(await filterStatus.textContent(), '');
+    assert.deepEqual(await titles(), []);
+
+    statusCode = 200;
+    responseEntries = entries;
+    await refresh.click();
+    await filterStatus.getByText('Showing 12 of 12 last-loaded checks.', { exact: true }).waitFor();
+    await select.selectOption('problems');
+    await filterStatus.getByText('Showing 4 of 12 last-loaded checks.', { exact: true }).waitFor();
+    await activityPage.getByRole('button', { name: 'Lock this tab', exact: true }).click();
+    await assertOwnerPresentationCleared(activityPage);
+    assert.equal(await activityPage.locator('#activity-filter').inputValue(), 'all');
+    assert.equal(await activityPage.locator('#activity-filter').isDisabled(), true);
+    assert.equal(await filterStatus.textContent(), '');
+    assert.equal(await loadStatus.textContent(), '');
+    assert.equal(activityLoads, 5);
+    await signIn();
+    await filterStatus.getByText('Showing 12 of 12 last-loaded checks.', { exact: true }).waitFor();
+    assert.equal(activityLoads, 6);
+    assert.deepEqual(await titles(), resetTitles);
+    assert.deepEqual(forbidden, []);
+    console.log('Browser Activity filters: keyboard, narrow reflow, bounded result scope, no storage or network, refresh, 401 and lock passed.');
+  } finally {
+    await activityContext.close();
+  }
 } finally {
   await browser.close();
 }
