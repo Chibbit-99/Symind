@@ -1,4 +1,4 @@
-import { BYOK_RESPONSE_BYTE_LIMIT } from './byok-http-envelope.ts';
+import { BYOK_RESPONSE_BYTE_LIMIT, decodeByokTextEnvelope, validateByokTextEnvelopeHead } from './byok-http-envelope.ts';
 
 type Failure = 'aborted' | 'stream-error' | 'invalid-chunk' | 'too-large' | 'too-many-chunks';
 type Result = { ok: true; bytes: Uint8Array } | { ok: false; code: Failure };
@@ -71,4 +71,32 @@ export async function collectByokResponseBytes(body: ReadableStream<unknown>, si
     try { reader.releaseLock(); }
     catch { /* No stale reader or raw exception leaves this function. */ }
   }
+}
+
+type TextResult = ReturnType<typeof decodeByokTextEnvelope> | { ok: false; code: Failure };
+
+/**
+ * Offline response seam: the lazy factory supplies an in-memory stream only.
+ * It does not send, connect, authorize, schedule retries, or own any socket.
+ */
+export async function readByokTextResponse(
+  protocol: unknown, status: unknown, contentType: unknown, signal: AbortSignal,
+  getBody: () => ReadableStream<unknown> | null,
+): Promise<TextResult> {
+  const head = validateByokTextEnvelopeHead(protocol, status, contentType);
+  if (!head.ok) return head;
+  if (signal.aborted) return { ok: false, code: 'aborted' };
+
+  let body: ReadableStream<unknown> | null;
+  try {
+    body = getBody();
+    if (!(body instanceof ReadableStream)) {
+      return { ok: false, code: signal.aborted ? 'aborted' : 'stream-error' };
+    }
+  } catch { return { ok: false, code: signal.aborted ? 'aborted' : 'stream-error' }; }
+
+  const collected = await collectByokResponseBytes(body, signal);
+  if (!collected.ok) return collected;
+  if (signal.aborted) return { ok: false, code: 'aborted' };
+  return decodeByokTextEnvelope(head.protocol, status, contentType, collected.bytes);
 }
