@@ -24,6 +24,7 @@ async function assertOwnerPresentationCleared(page) {
   for (const item of ['draft-groups', 'subjects-summary', 'subjects-status', 'weekly-agenda-days', 'weekly-preferred-status',
     'next-study-status', 'study-block-list', 'study-slot-status', 'draft-capacity', 'study-block-capacity',
     'subject-rename-scope', 'subject-rename-items', 'study-block-copy-source',
+    'manual-week-status', 'manual-week-results', 'manual-week-choices',
     'deadline-prep-status', 'deadline-prep-results',
     'calendar-saved-items', 'calendar-saved-meta', 'saved-calendar-agenda-status', 'saved-calendar-agenda-imported',
     'saved-calendar-agenda-items', 'weekly-saved-file-status', 'draft-cleanup-scope', 'draft-cleanup-items', 'manual-planner-copy-status',
@@ -1962,6 +1963,150 @@ try {
     console.log('Browser prep preview: one gap per day, due-day cutoff, exact shortfall, no IO, unchanged single slot and lock cleared.');
   } finally {
     await prepContext.close();
+  }
+
+  const weekContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC', viewport: { width: 320, height: 780 } });
+  try {
+    const outside = [];
+    await weekContext.route('**/*', route => {
+      const requestOrigin = new URL(route.request().url()).origin;
+      if (requestOrigin === origin) return route.continue();
+      outside.push(requestOrigin);
+      return route.abort();
+    });
+    const weekPage = await weekContext.newPage();
+    weekPage.setDefaultTimeout(8_000);
+    await weekPage.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
+    await weekPage.goto(origin);
+    await weekPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    const startup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await weekPage.waitForResponse(candidate =>
+        candidate.url() === origin + path && candidate.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await weekPage.getByLabel('Owner access token').fill(token);
+    await Promise.all([...startup, weekPage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+
+    const week = weekPage.getByRole('region', { name: 'Preview a manual study week', exact: true });
+    const preview = week.getByRole('button', { name: 'Preview manual week', exact: true });
+    const options = week.getByRole('checkbox');
+    const minutes = week.getByRole('spinbutton', { name: 'Minutes per deadline (5–120)', exact: true });
+    const status = week.getByRole('status');
+    const rows = week.getByRole('list', { name: 'Manual weekly suggestions', exact: true }).getByRole('listitem');
+    const long = 'Synthetic long deadline <weekly> '.padEnd(160, 'W');
+    const completed = 'Synthetic completed weekly deadline';
+    const deferred = 'Synthetic postponed weekly deadline';
+    const manual = weekPage.getByRole('form', { name: 'Add a manual deadline', exact: true });
+    const seed = async (title, due = '2027-03-11') => {
+      await manual.getByLabel('Title', { exact: true }).fill(title);
+      await manual.getByLabel('Due date', { exact: true }).fill(due);
+      await manual.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
+      await weekPage.getByRole('button', { name: 'Mark done: ' + title, exact: true }).waitFor();
+    };
+    await seed(long);
+    await seed('Synthetic second weekly deadline');
+    await seed('Synthetic third weekly deadline');
+    await seed(completed);
+    await seed(deferred);
+    await seed('Synthetic same-day weekly deadline', '2027-03-10');
+    await seed('Synthetic beyond-window weekly deadline', '2027-03-17');
+    await weekPage.getByRole('button', { name: 'Mark done: ' + completed, exact: true }).press('Enter');
+    await weekPage.getByRole('button', { name: 'Reopen: ' + completed, exact: true }).waitFor();
+    await weekPage.getByRole('button', { name: 'Snooze until tomorrow: ' + deferred, exact: true }).press('Enter');
+    await weekPage.getByRole('button', { name: 'Unsnooze: ' + deferred, exact: true }).waitFor();
+    const hours = weekPage.getByRole('form', { name: 'Preferred study hours', exact: true });
+    await hours.getByLabel('Start time', { exact: true }).fill('09:00');
+    await hours.getByLabel('End time', { exact: true }).fill('10:30');
+    await hours.getByRole('button', { name: 'Save study hours', exact: true }).press('Enter');
+    await weekPage.getByText('Preferred study hours saved in this browser.', { exact: true }).waitFor();
+    const block = weekPage.getByRole('form', { name: 'Add a study block', exact: true });
+    const title = block.getByLabel('Block title', { exact: true });
+    await title.fill('Synthetic shared busy gap');
+    await block.getByLabel('Block date', { exact: true }).fill('2027-03-10');
+    await block.getByLabel('Block start', { exact: true }).fill('09:25');
+    await block.getByLabel('Block end', { exact: true }).fill('09:30');
+    await block.getByRole('button', { name: 'Add study block', exact: true }).press('Enter');
+    await weekPage.locator('#study-block-status').getByText('Study block saved in this browser.', { exact: true }).waitFor();
+    await title.fill('Synthetic unsaved manual block');
+    const solo = weekPage.getByRole('region', { name: 'Find a study slot', exact: true });
+    await solo.getByRole('button', { name: 'Find slot', exact: true }).press('Enter');
+    await solo.getByRole('button', { name: 'Use these times', exact: true }).waitFor();
+    const soloResult = await solo.getByRole('status').textContent();
+
+    const requests = [];
+    const observe = request => requests.push(request.method());
+    weekPage.on('request', observe);
+    await weekPage.evaluate(() => {
+      const open = IDBFactory.prototype.open, transaction = IDBDatabase.prototype.transaction;
+      window.weekTrace = { calls: [], restore() {
+        IDBFactory.prototype.open = open;
+        IDBDatabase.prototype.transaction = transaction;
+      } };
+      IDBFactory.prototype.open = function (...args) {
+        window.weekTrace.calls.push('open');
+        return open.apply(this, args);
+      };
+      IDBDatabase.prototype.transaction = function (...args) {
+        window.weekTrace.calls.push('transaction');
+        return transaction.apply(this, args);
+      };
+    });
+    try {
+      assert.equal(await options.count(), 3);
+      assert.equal(await week.getByRole('checkbox', { name: long + ' · Due 2027-03-11', exact: true }).count(), 1);
+      const orderedLabels = await week.locator('#manual-week-choices li label').evaluateAll(labels =>
+        labels.map(label => label.textContent.trim()));
+      await preview.press('Enter');
+      await status.getByText('Choose one to five manual deadlines.', { exact: true }).waitFor();
+      await assertFocused(status);
+      for (const index of [2, 0, 1]) {
+        await options.nth(index).press('Space');
+        assert.equal(await options.nth(index).isChecked(), true);
+      }
+      await minutes.fill('30');
+      await preview.press('Enter');
+      await status.getByText('Suggested 2 of 3 sessions. 1 did not fit. Checked 2027-03-10 at 09:00 local time. Nothing was added.',
+        { exact: true }).waitFor();
+      await assertFocused(status);
+      assert.deepEqual(await rows.allTextContents(), [
+        orderedLabels[0] + ' · 2027-03-10 · 09:30–10:00 local time',
+        orderedLabels[1] + ' · 2027-03-10 · 10:00–10:30 local time',
+        orderedLabels[2] + ' · No session fit before the due date.',
+      ]);
+      assert.equal(await rows.locator('weekly').count(), 0);
+      await assertNarrowOwnerReflow(weekPage, [week, week.locator('fieldset'), week.locator('#manual-week-choices'), rows.first()]);
+      assert.equal(await title.inputValue(), 'Synthetic unsaved manual block');
+      assert.equal(await weekPage.locator('#study-block-list li').count(), 1);
+      assert.equal(await solo.getByRole('status').textContent(), soloResult);
+      await minutes.fill('35');
+      assert.equal(await rows.count(), 0);
+      await preview.press('Enter');
+      await rows.first().waitFor();
+      await weekPage.getByRole('button', { name: 'Refresh preferred time estimates', exact: true }).press('Enter');
+      assert.equal(await rows.count(), 0);
+      assert.deepEqual(await weekPage.evaluate(() => window.weekTrace.calls), []);
+      assert.deepEqual(requests, []);
+    } finally {
+      weekPage.off('request', observe);
+      await weekPage.evaluate(() => { window.weekTrace.restore(); delete window.weekTrace; });
+    }
+
+    await preview.press('Enter');
+    await rows.first().waitFor();
+    await weekPage.getByRole('button', { name: 'Mark done: ' + long, exact: true }).press('Enter');
+    await weekPage.getByRole('button', { name: 'Reopen: ' + long, exact: true }).waitFor();
+    assert.equal(await rows.count(), 0);
+    assert.equal(await options.count(), 2);
+    await preview.press('Enter');
+    await rows.first().waitFor();
+    await weekPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await assertOwnerPresentationCleared(weekPage);
+    assert.equal(await weekPage.locator('#manual-week-minutes').inputValue(), '25');
+    assert.deepEqual(outside, []);
+    console.log('Browser manual weekly preview: shared slots, shortfall, keyboard/320px, stale and lock clearing, zero IDB/HTTP.');
+  } finally {
+    await weekContext.close();
   }
 
   const cleanupContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
