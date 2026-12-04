@@ -17,6 +17,33 @@ type HintResult = { ok: true; cards: readonly Card[] } |
   { ok: false; code: 'too-long' | 'too-many' } |
   { ok: false; code: 'bad-line'; line: number };
 
+function validReviewField(value: string, allowTabs = false): boolean {
+  return value.length <= MAX_FIELD && !/\p{Cc}/u.test(allowTabs ? value.replace(/\t/g, '') : value);
+}
+
+type StructuredRow = { prompt: string; answer: string; hint: string };
+type StructuredReview =
+  { ok: true; cards: readonly Card[] } |
+  { ok: false; code: 'wrong-count' } |
+  { ok: false; code: 'bad-field'; row: number; field: keyof StructuredRow };
+
+export function parseStructuredQuickReview(rows: readonly StructuredRow[]): StructuredReview {
+  if (rows.length < 2 || rows.length > 3) return { ok: false, code: 'wrong-count' };
+  const cards: Card[] = [];
+  for (const [index, raw] of rows.entries()) {
+    const prompt = raw.prompt.trim();
+    const answer = raw.answer.trim();
+    const hint = raw.hint.trim();
+    if (index === 2 && !prompt && !answer && !hint) break;
+    const row = index + 1;
+    if (!prompt || !validReviewField(prompt, true)) return { ok: false, code: 'bad-field', row, field: 'prompt' };
+    if (!answer || !validReviewField(answer, true)) return { ok: false, code: 'bad-field', row, field: 'answer' };
+    if (!validReviewField(hint, true)) return { ok: false, code: 'bad-field', row, field: 'hint' };
+    cards.push(hint ? { prompt, answer, hint } : { prompt, answer });
+  }
+  return { ok: true, cards };
+}
+
 export function parseQuickReview(text: string): ParseResult {
   if (text.length > MAX_TEXT) return { ok: false, code: 'too-long' };
   const cards: Card[] = [];
@@ -29,8 +56,7 @@ export function parseQuickReview(text: string): ParseResult {
     const [left, right] = parts;
     const prompt = left?.trim();
     const answer = right?.trim();
-    if (parts.length !== 2 || !prompt || !answer || prompt.length > MAX_FIELD || answer.length > MAX_FIELD ||
-        /\p{Cc}/u.test(prompt) || /\p{Cc}/u.test(answer)) {
+    if (parts.length !== 2 || !prompt || !answer || !validReviewField(prompt) || !validReviewField(answer)) {
       return { ok: false, code: 'bad-line', line: index + 1 };
     }
     cards.push({ prompt, answer });
@@ -47,7 +73,7 @@ export function addQuickReviewHints(cards: readonly Card[], text: string): HintR
   if (lines.length === 0) return { ok: true, cards };
   for (const [index, raw] of lines.entries()) {
     const hint = raw.trim();
-    if (hint.length > MAX_FIELD || /\p{Cc}/u.test(hint)) return { ok: false, code: 'bad-line', line: index + 1 };
+    if (!validReviewField(hint)) return { ok: false, code: 'bad-line', line: index + 1 };
   }
   return {
     ok: true,
@@ -130,6 +156,16 @@ export function wireQuickReview() {
   const form = panel?.querySelector<HTMLFormElement>('#quick-review-form');
   const input = form?.querySelector<HTMLTextAreaElement>('#quick-review-input');
   const hints = form?.querySelector<HTMLTextAreaElement>('#quick-review-hints');
+  const modeButton = form?.querySelector<HTMLButtonElement>('#quick-review-editor-switch');
+  const pastedEditor = form?.querySelector<HTMLElement>('#quick-review-pasted-editor');
+  const structuredEditor = form?.querySelector<HTMLFieldSetElement>('#quick-review-structured-editor');
+  const structuredInputs: Array<Record<keyof StructuredRow, HTMLInputElement>> = [];
+  for (const row of structuredEditor?.querySelectorAll('[data-review-row]') ?? []) {
+    const prompt = row.querySelector<HTMLInputElement>('input[data-prompt]');
+    const answer = row.querySelector<HTMLInputElement>('input[data-answer]');
+    const hint = row.querySelector<HTMLInputElement>('input[data-hint]');
+    if (prompt && answer && hint) structuredInputs.push({ prompt, answer, hint });
+  }
   const keepMissed = form?.querySelector<HTMLInputElement>('#quick-review-keep-missed');
   const recallFirst = form?.querySelector<HTMLInputElement>('#quick-review-recall-first');
   const status = panel?.querySelector<HTMLElement>('#quick-review-status');
@@ -146,11 +182,33 @@ export function wireQuickReview() {
   const needsPractice = scoring?.querySelector<HTMLButtonElement>('#quick-review-needs');
   const clear = panel?.querySelector<HTMLButtonElement>('#quick-review-clear');
   const retry = panel?.querySelector<HTMLButtonElement>('#quick-review-retry');
-  if (!panel || !form || !input || !hints || !keepMissed || !recallFirst || !status || !card || !prompt ||
+  if (!panel || !form || !input || !hints || !modeButton || !pastedEditor || !structuredEditor ||
+      structuredInputs.length !== 3 || !keepMissed || !recallFirst || !status || !card || !prompt ||
       !recallNext || !feedback || !hint || !revealHint || !answer || !reveal || !scoring || !got ||
       !needsPractice || !clear || !retry) return (_visible: boolean) => {};
 
   let review: Review | null = null;
+  let useFields = false;
+  const setEditor = (fields: boolean) => {
+    useFields = fields;
+    pastedEditor.hidden = fields;
+    input.disabled = fields;
+    hints.disabled = fields;
+    structuredEditor.hidden = !fields;
+    structuredEditor.disabled = !fields;
+    modeButton.textContent = fields ? 'Use pasted pairs instead' : 'Use separate fields instead';
+  };
+  const clearEditor = () => {
+    input.value = '';
+    hints.value = '';
+    for (const { prompt, answer, hint } of structuredInputs) {
+      prompt.value = '';
+      answer.value = '';
+      hint.value = '';
+    }
+    keepMissed.checked = false;
+    recallFirst.checked = false;
+  };
   const draw = () => {
     const view = quickReviewView(review);
     form.hidden = view !== null;
@@ -186,16 +244,39 @@ export function wireQuickReview() {
   };
   const reset = () => {
     review = null;
-    input.value = '';
-    hints.value = '';
-    keepMissed.checked = false;
-    recallFirst.checked = false;
+    clearEditor();
+    setEditor(false);
     draw();
+  };
+  modeButton.addEventListener('click', () => {
+    if (panel.hidden || review !== null) return;
+    clearEditor();
+    setEditor(!useFields);
+    status.textContent = '';
+    (useFields ? structuredInputs[0]?.prompt : input)?.focus();
+  });
+
+  const start = (cards: readonly Card[]) => {
+    review = beginQuickReview(cards, keepMissed.checked, recallFirst.checked);
+    clearEditor();
+    draw();
+    prompt.focus();
   };
 
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (panel.hidden || review !== null) return;
+    if (useFields) {
+      const result = parseStructuredQuickReview(structuredInputs.map(({ prompt, answer, hint }) =>
+        ({ prompt: prompt.value, answer: answer.value, hint: hint.value })));
+      if (result.ok) start(result.cards);
+      else if (result.code === 'bad-field') {
+        status.textContent = 'Check the ' + result.field + ' for question ' + result.row +
+          ': prompts and answers are required, and each field can contain up to 240 characters.';
+        structuredInputs[result.row - 1]?.[result.field].focus();
+      }
+      return;
+    }
     const parsed = parseQuickReview(input.value);
     if (!parsed.ok) {
       if (parsed.code === 'bad-line') {
@@ -214,17 +295,12 @@ export function wireQuickReview() {
       hints.focus();
       return;
     }
-    review = beginQuickReview(withHints.cards, keepMissed.checked, recallFirst.checked);
-    input.value = '';
-    hints.value = '';
-    keepMissed.checked = false;
-    recallFirst.checked = false;
-    draw();
-    prompt.focus();
+    start(withHints.cards);
   });
   const clearInputError = () => { if (!panel.hidden && review === null) status.textContent = ''; };
   input.addEventListener('input', clearInputError);
   hints.addEventListener('input', clearInputError);
+  structuredEditor.addEventListener('input', clearInputError);
   recallNext.addEventListener('click', () => {
     if (panel.hidden || recallNext.disabled) return;
     const next = advanceQuickRecall(review);

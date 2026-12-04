@@ -137,10 +137,13 @@
         </section>
         <section id="quick-review" aria-labelledby="quick-review-heading" hidden>
           <h3 id="quick-review-heading">Quick review</h3>
-          <p id="quick-review-help">Review up to 10 manual pairs in this tab. Nothing is saved.
-            Enter one <code>Prompt | Answer</code> per line, or paste two tab-separated columns.
-            Each side can be up to 240 characters. Starting clears the editor.</p>
+          <p id="quick-review-help">Review manual questions in this tab. Nothing is saved.
+            Prompt, answer and hint fields can contain up to 240 characters each. Starting clears the editor.</p>
           <form id="quick-review-form" autocomplete="off" aria-describedby="quick-review-help">
+            <p id="quick-review-switch-help">Switching entry methods clears any unsaved review inputs.</p>
+            <button id="quick-review-editor-switch" type="button" aria-describedby="quick-review-switch-help">Use separate fields instead</button>
+            <div id="quick-review-pasted-editor">
+              <p>Enter up to 10 pairs: one <code>Prompt | Answer</code> per line, or paste two tab-separated columns.</p>
             <label for="quick-review-input">Review pairs</label>
             <textarea id="quick-review-input" required maxlength="5000" rows="4"
               autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
@@ -149,6 +152,36 @@
               or omit hints at the end. Each hint can be up to 240 characters.</p>
             <textarea id="quick-review-hints" maxlength="2418" rows="2" aria-describedby="quick-review-hints-help"
               autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+            </div>
+            <fieldset id="quick-review-structured-editor" hidden disabled>
+              <legend>Questions in separate fields</legend>
+              <p>Enter two questions and answers, or complete all three. Hints are optional.
+                Pipes and tabs are treated as text in these fields.</p>
+              <div data-review-row>
+                <label for="quick-review-question-1">Prompt 1</label>
+                <input type="text" id="quick-review-question-1" data-prompt maxlength="240" autocomplete="off" autocapitalize="off" spellcheck="false">
+                <label for="quick-review-answer-1">Answer 1</label>
+                <input type="text" id="quick-review-answer-1" data-answer maxlength="240" autocomplete="off" autocapitalize="off" spellcheck="false">
+                <label for="quick-review-hint-1">Hint 1 (optional)</label>
+                <input type="text" id="quick-review-hint-1" data-hint maxlength="240" autocomplete="off" autocapitalize="off" spellcheck="false">
+              </div>
+              <div data-review-row>
+                <label for="quick-review-question-2">Prompt 2</label>
+                <input type="text" id="quick-review-question-2" data-prompt maxlength="240" autocomplete="off" autocapitalize="off" spellcheck="false">
+                <label for="quick-review-answer-2">Answer 2</label>
+                <input type="text" id="quick-review-answer-2" data-answer maxlength="240" autocomplete="off" autocapitalize="off" spellcheck="false">
+                <label for="quick-review-hint-2">Hint 2 (optional)</label>
+                <input type="text" id="quick-review-hint-2" data-hint maxlength="240" autocomplete="off" autocapitalize="off" spellcheck="false">
+              </div>
+              <div data-review-row>
+                <label for="quick-review-question-3">Prompt 3 (optional question)</label>
+                <input type="text" id="quick-review-question-3" data-prompt maxlength="240" autocomplete="off" autocapitalize="off" spellcheck="false">
+                <label for="quick-review-answer-3">Answer 3</label>
+                <input type="text" id="quick-review-answer-3" data-answer maxlength="240" autocomplete="off" autocapitalize="off" spellcheck="false">
+                <label for="quick-review-hint-3">Hint 3 (optional)</label>
+                <input type="text" id="quick-review-hint-3" data-hint maxlength="240" autocomplete="off" autocapitalize="off" spellcheck="false">
+              </div>
+            </fieldset>
             <label><input id="quick-review-keep-missed" type="checkbox" autocomplete="off">
               Keep missed cards in this tab for one optional retry round</label>
             <label><input id="quick-review-recall-first" type="checkbox" autocomplete="off" aria-describedby="quick-review-recall-help">

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  addQuickReviewHints, advanceQuickRecall, beginQuickReview, parseQuickReview, quickReviewView, retryQuickReview,
+  addQuickReviewHints, advanceQuickRecall, beginQuickReview, parseQuickReview, parseStructuredQuickReview, quickReviewView, retryQuickReview,
   revealQuickReview, revealQuickReviewHint, scoreQuickReview, startQuickFeedback,
 } from '../apps/web/src/quick-review.ts';
 
@@ -23,6 +23,33 @@ test('rejects excessive, empty, malformed and overlong inputs without echoing pr
     'A | ' + 'x'.repeat(241), 'A | B\u0000', ' | B']) {
     assert.deepEqual(parseQuickReview('One | Good\n\n' + bad), { ok: false, code: 'bad-line', line: 3 });
   }
+});
+
+test('structured entry accepts two or three literal pairs with optional per-row hints', () => {
+  const first = { prompt: ' Question | one ', answer: 'Choice\tA | B', hint: '<plain hint>\twith | text' };
+  const second = { prompt: 'Any second subject', answer: 'Answer | two', hint: '' };
+  const third = { prompt: 'Third prompt', answer: 'Third answer', hint: 'Third hint' };
+  const blank = { prompt: ' ', answer: '', hint: '' };
+  const expected = { ...first, prompt: first.prompt.trim() };
+  assert.deepEqual(parseStructuredQuickReview([first, second, blank]), {
+    ok: true, cards: [expected, { prompt: second.prompt, answer: second.answer }],
+  });
+  assert.deepEqual(parseStructuredQuickReview([first, second, third]), {
+    ok: true, cards: [expected, { prompt: second.prompt, answer: second.answer }, third],
+  });
+  assert.deepEqual(parseStructuredQuickReview([first]), { ok: false, code: 'wrong-count' });
+  assert.deepEqual(parseStructuredQuickReview([first, second, third, third]), { ok: false, code: 'wrong-count' });
+  for (const [rows, row, field] of [
+    [[first, blank, third], 2, 'prompt'],
+    [[first, second, { ...blank, hint: 'Only a hint' }], 3, 'prompt'],
+    [[first, second, { ...blank, prompt: 'Only a prompt' }], 3, 'answer'],
+    [[first, { ...second, answer: 'Forbidden\nline' }], 2, 'answer'],
+    [[first, { ...second, hint: 'Forbidden\u0000control' }], 2, 'hint'],
+    [[{ ...first, prompt: 'A'.repeat(241) }, second], 1, 'prompt'],
+  ] as const) {
+    assert.deepEqual(parseStructuredQuickReview(rows), { ok: false, code: 'bad-field', row, field });
+  }
+  assert.equal(parseQuickReview('Question | one | answer').ok, false, 'Paste syntax is unchanged.');
 });
 
 test('reveals only the current answer and scores each revealed card exactly once', () => {
