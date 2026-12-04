@@ -1147,7 +1147,9 @@ try {
 
   // Use a separate signed-in browser context and virtual monotonic clock for
   // the in-tab timer so the existing planner and offline fixtures are unchanged.
-  const timerContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  const timerContext = await browser.newContext({
+    serviceWorkers: 'block', timezoneId: 'UTC', viewport: { width: 360, height: 780 },
+  });
   try {
     const timerPage = await timerContext.newPage();
     timerPage.setDefaultTimeout(8_000);
@@ -1163,11 +1165,18 @@ try {
     const minutes = focus.getByLabel('Focus minutes');
     const start = focus.getByRole('button', { name: 'Start focus timer', exact: true });
     const pause = focus.getByRole('button', { name: 'Pause focus timer' });
-    const reset = focus.getByRole('button', { name: 'Reset focus timer' });
+    const reset = focus.getByRole('button', { name: 'Reset focus timer', exact: true });
+    const breakControls = focus.getByRole('form', { name: 'Optional break controls' });
+    const breakMinutes = focus.getByRole('spinbutton', { name: 'Break minutes (1–30)', exact: true });
+    const startBreak = focus.getByRole('button', { name: 'Start break timer', exact: true });
+    const pauseBreak = focus.getByRole('button', { name: 'Pause break timer', exact: true });
+    const resumeBreak = focus.getByRole('button', { name: 'Resume break timer', exact: true });
+    const nextFocus = focus.getByRole('button', { name: 'Start another focus session', exact: true });
     const timerRequests = [];
     const recordTimerRequest = request => timerRequests.push(request.method());
     timerPage.on('request', recordTimerRequest);
     assert.equal(await time.textContent(), '25:00');
+    assert.equal(await breakControls.isVisible(), false);
     await minutes.fill('1');
     assert.equal(await time.textContent(), '01:00');
     await start.click();
@@ -1180,12 +1189,73 @@ try {
     await timerPage.clock.fastForward(31_000);
     await focus.getByText('Focus session complete.', { exact: true }).waitFor();
     assert.equal(await time.textContent(), '00:00');
+    await breakControls.waitFor();
+    assert.equal(await breakMinutes.inputValue(), '5');
+    assert.equal(await focus.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    assert.equal(await timerPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+    await timerPage.clock.fastForward(5 * 60_000);
+    assert.equal(await time.textContent(), '00:00', 'Completed focus must not start a break.');
+    await breakMinutes.fill('31');
+    await startBreak.press('Enter');
+    assert.equal(await time.textContent(), '00:00');
+    assert.equal(await breakControls.isVisible(), true);
+    await breakMinutes.fill('2');
+    await startBreak.press('Enter');
+    assert.equal(await breakControls.isVisible(), false);
+    assert.equal(await focus.getByRole('timer', { name: 'Break time remaining', exact: true }).textContent(), '02:00');
+    await assertFocused(pauseBreak);
+    assert.equal(await minutes.inputValue(), '1');
+
+    await timerPage.clock.fastForward(35_000);
+    assert.equal(await time.textContent(), '01:25');
+    await pauseBreak.press('Enter');
+    await assertFocused(resumeBreak);
+    await timerPage.clock.fastForward(3 * 60_000);
+    assert.equal(await time.textContent(), '01:25');
+    await resumeBreak.press('Enter');
+    await assertFocused(pauseBreak);
+    await timerPage.clock.fastForward(86_000);
+    await focus.getByText('Break complete.', { exact: true }).waitFor();
+    await assertFocused(nextFocus);
+    await timerPage.clock.fastForward(5 * 60_000);
+    assert.equal(await time.textContent(), '00:00', 'Completed break must not start another focus session.');
+    assert.equal(await breakControls.isVisible(), false);
+    await nextFocus.press('Enter');
+    assert.equal(await focus.getByRole('timer', { name: 'Time remaining', exact: true }).textContent(), '01:00');
     await reset.click();
     assert.equal(await time.textContent(), '01:00');
     assert.equal(await focus.getByRole('status').textContent(), '');
     await start.click();
+    await timerPage.clock.fastForward(61_000);
+    await startBreak.press('Enter');
+    assert.equal(await time.textContent(), '02:00');
+    await focus.getByRole('button', { name: 'Reset to focus timer', exact: true }).click();
+    assert.equal(await time.textContent(), '01:00');
+    await start.click();
+    await timerPage.clock.fastForward(61_000);
+    await startBreak.press('Enter');
+    await timerPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await assertOwnerPresentationCleared(timerPage);
+    assert.equal(await timerPage.locator('#focus-break-minutes').inputValue(), '5');
+    assert.equal(await timerPage.locator('#focus-time').textContent(), '25:00');
     timerPage.off('request', recordTimerRequest);
-    assert.deepEqual(timerRequests, [], 'Focus controls must not make network requests.');
+    assert.deepEqual(timerRequests, [], 'Focus, break and lock controls must not make network requests.');
+    await timerPage.getByLabel('Owner access token').fill(token);
+    await timerPage.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await focus.waitFor();
+    assert.equal(await time.textContent(), '25:00');
+    assert.equal(await breakControls.isVisible(), false);
+    await minutes.fill('1');
+    await start.click();
+    await timerPage.clock.fastForward(61_000);
+    await startBreak.press('Enter');
+    assert.equal(await time.textContent(), '05:00');
+    await timerPage.reload();
+    await focus.waitFor();
+    assert.equal(await time.textContent(), '25:00');
+    assert.equal(await breakControls.isVisible(), false);
+    await start.click();
 
     // Hold only this synthetic logout response; the timer must hide before it
     // resolves and stay reset if the server cannot sign the owner out.
@@ -1220,7 +1290,7 @@ try {
     assert.equal(await timerPage.locator('#focus-timer').isVisible(), false);
     await timerPage.clock.fastForward(26 * 60_000);
     assert.equal(await timerPage.locator('#focus-status').textContent(), '');
-    console.log('Browser focus timer: pause, resume, completion, no requests and reset on failed or successful sign-out passed.');
+    console.log('Browser focus timer: explicit break, keyboard, 360px, no requests and reset on lock/reload/sign-out passed.');
   } finally {
     await timerContext.close();
   }

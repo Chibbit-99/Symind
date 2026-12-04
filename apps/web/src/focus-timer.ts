@@ -1,12 +1,17 @@
 export const DEFAULT_FOCUS_MINUTES = 25;
 export const MAX_FOCUS_MINUTES = 120;
+export const DEFAULT_BREAK_MINUTES = 5;
+export const MAX_BREAK_MINUTES = 30;
 const minuteMs = 60_000;
 
 type FocusPhase = 'ready' | 'running' | 'paused' | 'complete';
+type TimerKind = 'focus' | 'break';
 type FocusState = { phase: FocusPhase; remainingMs: number; minutes: number };
 
 export function createFocusTimer(now: () => number) {
-  let minutes = DEFAULT_FOCUS_MINUTES;
+  let kind: TimerKind = 'focus';
+  let focusMinutes = DEFAULT_FOCUS_MINUTES;
+  let minutes = focusMinutes;
   let remainingMs = minutes * minuteMs;
   let deadline: number | null = null;
   let phase: FocusPhase = 'ready';
@@ -22,22 +27,43 @@ export function createFocusTimer(now: () => number) {
     return { phase, remainingMs, minutes };
   };
 
+  function reset(nextMinutes = focusMinutes) {
+    if (!Number.isInteger(nextMinutes) || nextMinutes < 1 || nextMinutes > MAX_FOCUS_MINUTES) {
+      throw new Error('Choose a whole number from 1 to 120 minutes.');
+    }
+    kind = 'focus';
+    focusMinutes = nextMinutes;
+    minutes = focusMinutes;
+    remainingMs = minutes * minuteMs;
+    deadline = null;
+    phase = 'ready';
+  }
+
   return {
     snapshot: () => read(now()),
-    reset(nextMinutes = minutes) {
-      if (!Number.isInteger(nextMinutes) || nextMinutes < 1 || nextMinutes > MAX_FOCUS_MINUTES) {
-        throw new Error('Choose a whole number from 1 to 120 minutes.');
+    kind: () => kind,
+    reset,
+    startBreak(nextMinutes: number) {
+      const at = now();
+      if (kind !== 'focus' || read(at).phase !== 'complete') return false;
+      if (!Number.isInteger(nextMinutes) || nextMinutes < 1 || nextMinutes > MAX_BREAK_MINUTES) {
+        throw new Error('Choose a whole number from 1 to 30 minutes.');
       }
+      kind = 'break';
       minutes = nextMinutes;
       remainingMs = minutes * minuteMs;
-      deadline = null;
-      phase = 'ready';
+      deadline = at + remainingMs;
+      phase = 'running';
+      return true;
     },
     start() {
       const at = now();
       const snapshot = read(at);
       if (snapshot.phase === 'running') return;
-      if (snapshot.phase === 'complete') remainingMs = minutes * minuteMs;
+      if (snapshot.phase === 'complete') {
+        if (kind === 'break') reset();
+        else remainingMs = minutes * minuteMs;
+      }
       deadline = at + remainingMs;
       phase = 'running';
     },
@@ -56,9 +82,13 @@ export function wireFocusTimer() {
   const start = form?.querySelector<HTMLButtonElement>('#focus-start');
   const pause = form?.querySelector<HTMLButtonElement>('#focus-pause');
   const reset = form?.querySelector<HTMLButtonElement>('#focus-reset');
+  const breakForm = panel?.querySelector<HTMLFormElement>('#focus-break-controls');
+  const breakMinutes = breakForm?.querySelector<HTMLInputElement>('#focus-break-minutes');
   const time = panel?.querySelector<HTMLElement>('#focus-time');
   const status = panel?.querySelector<HTMLElement>('#focus-status');
-  if (!panel || !form || !minutes || !start || !pause || !reset || !time || !status) return (_visible: boolean) => {};
+  if (!panel || !form || !minutes || !start || !pause || !reset || !breakForm || !breakMinutes || !time || !status) {
+    return (_visible: boolean) => {};
+  }
 
   const timer = createFocusTimer(() => performance.now());
   let tick: number | null = null;
@@ -72,13 +102,29 @@ export function wireFocusTimer() {
     const running = state.phase === 'running';
     const paused = state.phase === 'paused';
     const complete = state.phase === 'complete';
+    const resting = timer.kind() === 'break';
+    const focusedControl = document.activeElement;
     const seconds = Math.ceil(state.remainingMs / 1000);
     time.textContent = [Math.floor(seconds / 60), seconds % 60].map(part => String(part).padStart(2, '0')).join(':');
+    const timerLabel = resting ? 'Break time remaining' : 'Time remaining';
+    if (time.getAttribute('aria-label') !== timerLabel) time.setAttribute('aria-label', timerLabel);
     minutes.disabled = running || paused;
     start.disabled = running;
-    start.textContent = paused ? 'Resume focus timer' : complete ? 'Start another focus session' : 'Start focus timer';
+    start.textContent = paused
+      ? (resting ? 'Resume break timer' : 'Resume focus timer')
+      : complete || resting ? 'Start another focus session' : 'Start focus timer';
     pause.disabled = !running;
-    const announcement = complete ? 'Focus session complete.' : '';
+    pause.textContent = resting ? 'Pause break timer' : 'Pause focus timer';
+    reset.textContent = resting ? 'Reset to focus timer' : 'Reset focus timer';
+    breakForm.hidden = panel.hidden || !complete || resting;
+    if (!panel.hidden) {
+      if (focusedControl === pause && pause.disabled) start.focus();
+      else if ((focusedControl === start && start.disabled) ||
+          (breakForm.hidden && breakForm.contains(focusedControl))) {
+        (running ? pause : start).focus();
+      }
+    }
+    const announcement = complete ? (resting ? 'Break complete.' : 'Focus session complete.') : '';
     if (status.textContent !== announcement) status.textContent = announcement;
     // Stop display updates on hidden tabs. On return, derive elapsed time
     // from the clock, not from how often a browser happened to run a callback.
@@ -98,6 +144,11 @@ export function wireFocusTimer() {
     if (timer.snapshot().phase !== 'paused') timer.reset(minutes.valueAsNumber);
     timer.start();
     draw();
+  });
+  breakForm.addEventListener('submit', event => {
+    event.preventDefault();
+    if (panel.hidden || breakForm.hidden || !breakMinutes.validity.valid) return;
+    if (timer.startBreak(breakMinutes.valueAsNumber)) draw();
   });
   pause.addEventListener('click', () => {
     if (panel.hidden) return;
@@ -119,6 +170,7 @@ export function wireFocusTimer() {
       panel.hidden = true;
       timer.reset(DEFAULT_FOCUS_MINUTES);
       minutes.value = String(DEFAULT_FOCUS_MINUTES);
+      breakMinutes.value = String(DEFAULT_BREAK_MINUTES);
     } else {
       panel.hidden = false;
     }
