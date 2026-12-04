@@ -924,6 +924,9 @@ export function wirePlanner() {
     option.selected = true;
     filter.dispatchEvent(new Event('change'));
     filter.focus();
+  }, () => {
+    if (panel.hidden || !agendaTasksReady || !store || opening || busy || fieldset.disabled || tasks.length !== 0) return;
+    titleInput.focus();
   });
   const slot = wireStudySlot(panel, proposal => studyBlocks?.prepare(proposal) ?? 'unavailable');
   const prep = wireDeadlinePrepPlan(panel);

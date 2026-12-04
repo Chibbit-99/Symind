@@ -33,19 +33,27 @@ export function summarizeManualSubjects(tasks: DraftTask[], today: string): Subj
   });
 }
 
-export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject: string | null) => void) {
+export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject: string | null) => void,
+  focusNewDeadline: () => void) {
   const section = panel.querySelector<HTMLElement>('#subjects');
   const status = section?.querySelector<HTMLElement>('#subjects-status');
   const content = section?.querySelector<HTMLElement>('#subjects-summary');
-  if (!status || !content) return null;
+  const newDeadline = section?.querySelector<HTMLButtonElement>('#subjects-new-deadline');
+  if (!status || !content || !newDeadline) return null;
+
+  newDeadline.addEventListener('click', () => {
+    if (!panel.hidden && !newDeadline.hidden) focusNewDeadline();
+  });
 
   return {
     clear(message = '') {
       status.textContent = message;
+      newDeadline.hidden = true;
       content.replaceChildren();
     },
     draw(rows: SubjectSummary[]) {
       status.textContent = rows.length ? '' : 'No manual deadlines saved in this browser.';
+      newDeadline.hidden = rows.length !== 0;
       const nodes = document.createDocumentFragment();
       for (const row of rows) {
         const item = document.createElement('li');
