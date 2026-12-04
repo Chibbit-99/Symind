@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { archiveFileOperation } from '../apps/desktop/src/archive-files.mjs';
 import { createArchiveActions } from '../apps/desktop/src/archive-actions.mjs';
 import { desktopArchivePath } from '../apps/desktop/src/archive-path.mjs';
-import { openStudyStore } from '../apps/desktop/src/study-store.mjs';
+import { openStudyStore, verifyStudyBackup } from '../apps/desktop/src/study-store.mjs';
 
 test('the local archive survives restart and updates its full-text index transactionally', () => {
   const folder = mkdtempSync(join(tmpdir(), 'symind-store-'));
@@ -166,6 +166,7 @@ test('a SQLite backup above the portable limit restores every note into a fresh 
       source.remove(note.id, 2);
     } finally { source.close(); }
 
+    assert.equal(verifyStudyBackup(backup), 260, 'The detached check is not limited to portable JSON sizes.');
     const restore = openStudyStore(targetPath);
     try {
       assert.equal(restore.restoreBackupIntoEmptyArchive(backup), 260);
@@ -249,6 +250,101 @@ test('archive CLI exports and recovers by explicit local paths without replacing
     assert.match(rejected.stderr, /not a supported Symind notes export/);
     assert.equal(existsSync(failedTarget), false);
   } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+test('verify-backup checks only an exact detached SQLite archive and never writes source, destination or temporary files', () => {
+  const root = mkdtempSync(join(tmpdir(), 'symind-verify-backup-'));
+  const emptyTemp = join(root, 'empty-temp');
+  mkdirSync(emptyTemp);
+  const cli = fileURLToPath(new URL('../scripts/study-archive.mjs', import.meta.url));
+  const invoke = (...args: string[]) => spawnSync(process.execPath, [cli, 'verify-backup', ...args], {
+    encoding: 'utf8', env: { ...process.env, TMPDIR: emptyTemp, TMP: emptyTemp, TEMP: emptyTemp },
+  });
+  const knownFailure = (file: string) => {
+    const result = invoke(file);
+    assert.equal(result.status, 1, result.error?.message);
+    assert.equal(result.stdout, '');
+    assert.equal(result.stderr, 'Symind archive: Could not verify a detached Symind SQLite backup.\n');
+    assert.deepEqual(readdirSync(emptyTemp), []);
+  };
+  try {
+    const privateMarker = 'Synthetic private raw body never print';
+    const source = openStudyStore(join(root, 'Archive source.sqlite'));
+    let primary: string;
+    let empty: string;
+    try {
+      empty = source.backupToNewFolder(join(root, 'Empty copy'));
+      source.create({ title: 'Synthetic private raw title', body: privateMarker });
+      primary = source.backupToNewFolder(join(root, 'Checked copy'));
+    } finally { source.close(); }
+    const oddFile = join(root, process.platform === 'win32' ? 'Detached %# backup.sqlite' : 'Detached ?%# backup.sqlite');
+    copyFileSync(primary, oddFile);
+    for (const [file, count] of [[oddFile, 1], [empty, 0]] as const) {
+      const original = readFileSync(file);
+      const rootTree = readdirSync(root).sort();
+      const subTree = readdirSync(dirname(file)).sort();
+      const result = invoke(file);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stderr, '');
+      assert.equal(result.stdout, 'SQLite backup verified: ' + count + ' recoverable note(s). No restore was performed.\n');
+      assert.deepEqual(readFileSync(file), original);
+      assert.deepEqual(readdirSync(root).sort(), rootTree);
+      assert.deepEqual(readdirSync(dirname(file)).sort(), subTree);
+      assert.deepEqual(readdirSync(emptyTemp), []);
+    }
+    const unexpected = join(root, 'must-not-exist.sqlite');
+    const extra = invoke(oddFile, unexpected);
+    assert.equal(extra.status, 1);
+    assert.equal(extra.stdout, '');
+    assert.equal(existsSync(unexpected), false);
+    knownFailure('relative.sqlite');
+
+    const original = readFileSync(oddFile);
+    for (const suffix of ['-journal', '-wal', '-shm']) {
+      const sidecar = oddFile + suffix;
+      writeFileSync(sidecar, 'synthetic sidecar');
+      const rootTree = readdirSync(root).sort();
+      knownFailure(oddFile);
+      assert.deepEqual(readdirSync(root).sort(), rootTree);
+      assert.equal(readFileSync(sidecar, 'utf8'), 'synthetic sidecar');
+      rmSync(sidecar);
+    }
+    assert.deepEqual(readFileSync(oddFile), original);
+    const linked = join(root, 'hard-linked.sqlite');
+    linkSync(oddFile, linked);
+    knownFailure(linked);
+    rmSync(linked);
+    if (process.platform !== 'win32') {
+      symlinkSync(oddFile, linked);
+      knownFailure(linked);
+      rmSync(linked);
+    }
+    const oversized = join(root, 'oversized.sqlite');
+    copyFileSync(oddFile, oversized);
+    truncateSync(oversized, 512 * 1024 * 1024 + 1);
+    knownFailure(oversized);
+    const badHeader = join(root, 'bad-header.sqlite');
+    writeFileSync(badHeader, Buffer.alloc(100, 0x41));
+    knownFailure(badHeader);
+    const walHeader = join(root, 'unexpected-wal.sqlite');
+    const withWal = Buffer.from(original);
+    withWal[18] = 2;
+    withWal[19] = 2;
+    writeFileSync(walHeader, withWal);
+    knownFailure(walHeader);
+    assert.deepEqual(readFileSync(walHeader), withWal);
+    const other = join(root, 'unrelated.sqlite');
+    const unrelated = new DatabaseSync(other);
+    try { unrelated.exec('CREATE TABLE other (value TEXT)'); }
+    finally { unrelated.close(); }
+    knownFailure(other);
+    const broken = new DatabaseSync(oddFile);
+    try { broken.prepare('UPDATE notes SET title = ?').run('x'.repeat(161)); }
+    finally { broken.close(); }
+    const invalid = readFileSync(oddFile);
+    knownFailure(oddFile);
+    assert.deepEqual(readFileSync(oddFile), invalid);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('the default archive path follows per-user data instead of Windows package paths', () => {

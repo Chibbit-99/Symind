@@ -1,13 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, rmdirSync, unlinkSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, renameSync, rmdirSync, unlinkSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 
 const applicationId = 0x53594d44; // SYMD; distinct from the Worker D1 database.
 const schemaVersion = 1;
 const maxNoteBytes = 64 * 1024;
 export const MAX_NOTES_EXPORT_BYTES = 16 * 1024 * 1024;
 const maxExportNotes = 5_000;
+const maxVerifiedBackupBytes = 512 * 1024 * 1024;
+const maxVerifiedBackupNotes = 25_000;
+const sqliteHeader = Buffer.from('SQLite format 3\0');
 const notesFormat = 'symind-notes';
 export const NOTE_PAGE_SIZE = 30;
 const notesFormatVersion = 1;
@@ -193,12 +197,13 @@ function archiveNote(note) {
   return { id, title, body, createdAt, updatedAt, revision };
 }
 
-function withBackupNotes(file, expectedSql, apply) {
+function withBackupNotes(file, expectedSql, apply, location = file) {
   if (typeof file !== 'string' || !isAbsolute(file) || !lstatSync(file).isFile()) {
     throw new Error('Select a local Symind SQLite backup file.');
   }
-  const source = new DatabaseSync(file, { readOnly: true });
+  const source = new DatabaseSync(location, { readOnly: true });
   try {
+    if (location !== file) source.exec('PRAGMA temp_store = MEMORY');
     // Recover data only. Never copy schema, triggers, or index tables from
     // an input file. The new, known local schema rebuilds search itself.
     source.exec('PRAGMA trusted_schema = OFF; BEGIN');
@@ -218,6 +223,76 @@ function withBackupNotes(file, expectedSql, apply) {
     `);
     return apply(notes.iterate(maxNoteBytes));
   } finally { source.close(); }
+}
+
+function noBackupSidecars(file) {
+  for (const suffix of ['-journal', '-wal', '-shm']) {
+    try { lstatSync(file + suffix); }
+    catch (error) {
+      if (error?.code === 'ENOENT') continue;
+      throw error;
+    }
+    throw new Error('Unexpected SQLite sidecar.');
+  }
+}
+
+function sameBackupFile(current, original) {
+  return current.isFile() && current.nlink === 1 && current.dev === original.dev && current.ino === original.ino &&
+    current.size === original.size && current.mtimeMs === original.mtimeMs && current.ctimeMs === original.ctimeMs;
+}
+
+function canonicalNotesSql() {
+  const canonical = new DatabaseSync(':memory:');
+  try {
+    migrate(canonical);
+    const sql = canonical.prepare("SELECT sql FROM sqlite_schema WHERE name = 'notes' AND type = 'table'").get()?.sql;
+    if (typeof sql !== 'string') throw new Error('Could not determine the canonical notes schema.');
+    return sql;
+  } finally { canonical.close(); }
+}
+
+// Standalone CLI only. Never use immutable mode for an active archive or restore.
+export function verifyStudyBackup(file) {
+  try {
+    if (typeof file !== 'string' || !isAbsolute(file) ||
+      (process.platform === 'win32' && (!/^[A-Za-z]:[\\/]/.test(file) || file.slice(2).includes(':')))) {
+      throw new Error('Expected a private absolute local file.');
+    }
+    const original = lstatSync(file);
+    if (!original.isFile() || original.nlink !== 1 || original.size < 100 || original.size > maxVerifiedBackupBytes) {
+      throw new Error('Unsupported backup size or file type.');
+    }
+    noBackupSidecars(file);
+    const uri = pathToFileURL(file);
+    if (uri.hostname) throw new Error('Expected a local file.');
+    uri.searchParams.set('mode', 'ro');
+    uri.searchParams.set('immutable', '1');
+    const flags = constants.O_RDONLY | (process.platform === 'win32' ? 0 :
+      ((constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)));
+    const fd = openSync(file, flags);
+    try {
+      const header = Buffer.alloc(100);
+      if (!sameBackupFile(fstatSync(fd), original) || readSync(fd, header, 0, header.length, 0) !== header.length ||
+        !header.subarray(0, sqliteHeader.length).equals(sqliteHeader) || header[18] !== 1 || header[19] !== 1) {
+        throw new Error('Expected a detached SQLite backup in rollback journal format.');
+      }
+      const count = withBackupNotes(file, canonicalNotesSql(), rows => {
+        let notes = 0;
+        for (const row of rows) {
+          if (++notes > maxVerifiedBackupNotes) throw new Error('Backup exceeds the verification note limit.');
+          archiveNote(row);
+        }
+        return notes;
+      }, uri);
+      noBackupSidecars(file);
+      if (!sameBackupFile(fstatSync(fd), original) || !sameBackupFile(lstatSync(file), original)) {
+        throw new Error('Backup changed during verification.');
+      }
+      return count;
+    } finally { closeSync(fd); }
+  } catch {
+    throw new Error('Could not verify a detached Symind SQLite backup.');
+  }
 }
 
 function readNotesExport(text) {
