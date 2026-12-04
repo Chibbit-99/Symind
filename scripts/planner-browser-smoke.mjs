@@ -1607,7 +1607,7 @@ try {
     const run = prep.getByRole('button', { name: 'Preview prep sessions', exact: true });
     const status = prep.getByRole('status');
     const results = prep.getByRole('listitem');
-    const title = 'Synthetic manual deadline <prep>';
+    const title = 'Synthetic manual deadline <prep> '.padEnd(160, 'W');
     const completed = 'Synthetic completed deadline not for prep';
     const manual = prepPage.getByRole('form', { name: 'Add a manual deadline' });
     const seed = async label => {
@@ -1621,6 +1621,7 @@ try {
     await prepPage.getByRole('button', { name: 'Mark done: ' + completed, exact: true }).press('Enter');
     await prepPage.getByRole('button', { name: 'Reopen: ' + completed, exact: true }).waitFor();
     await status.getByText('Save preferred study hours before previewing prep sessions.', { exact: true }).waitFor();
+    assert.equal(title.length, 160);
     const hours = prepPage.getByRole('form', { name: 'Preferred study hours', exact: true });
     await hours.getByLabel('Start time', { exact: true }).fill('09:00');
     await hours.getByLabel('End time', { exact: true }).fill('11:00');
@@ -1659,7 +1660,21 @@ try {
     });
     try {
       assert.equal(await deadline.getByRole('option', { name: new RegExp(completed) }).count(), 0);
-      await deadline.selectOption({ label: title + ' · Due 2027-03-13' });
+      await prepPage.setViewportSize({ width: 320, height: 780 });
+      const deadlineLabel = prep.locator('label').filter({ has: deadline });
+      await assertNarrowOwnerReflow(prepPage, [prep, prep.locator('fieldset'), deadlineLabel]);
+      assert.equal(await deadline.evaluate(element => {
+        const control = element.getBoundingClientRect();
+        const labelBounds = element.closest('label').getBoundingClientRect();
+        return control.width > 0 && control.left >= labelBounds.left && control.right <= labelBounds.right + 1;
+      }), true, 'The native deadline control must fit inside its label.');
+      const choiceLabel = title + ' · Due 2027-03-13';
+      assert.ok((await deadline.locator('option').allTextContents()).includes(choiceLabel));
+      await deadline.press('Home');
+      await deadline.press('ArrowDown');
+      assert.equal(await deadline.evaluate(element => element.selectedOptions[0]?.textContent), choiceLabel);
+      await deadline.press('Tab');
+      await assertFocused(minutes);
       await minutes.fill('30');
       await count.selectOption('3');
       await run.press('Enter');

@@ -58,6 +58,8 @@ p { max-width: 65ch; line-height: 1.55; color: var(--muted); }
 .owner fieldset { border: 1px solid var(--line); border-radius: .5rem; padding: 1rem; min-inline-size: 0; }
 .draft-fields { display: flex; align-items: end; flex-wrap: wrap; gap: .75rem; }
 .draft-fields input { display: block; width: 100%; margin-top: .35rem; }
+#deadline-prep-form .draft-fields > label { flex: 1 1 11rem; min-inline-size: 0; max-inline-size: 100%; }
+#deadline-prep-form .draft-fields select { display: block; inline-size: 100%; margin-top: .35rem; }
 #draft-groups ul, #inbox-items { list-style: none; padding: 0; }
 #draft-groups li { border-top: 1px solid var(--line); padding: .7rem .25rem; overflow-wrap: anywhere; }
 .draft-controls, .inbox-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .85rem; margin-top: .25rem; }
