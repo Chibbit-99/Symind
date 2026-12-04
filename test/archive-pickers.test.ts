@@ -122,3 +122,38 @@ test('cancellation never starts storage and malformed picker results fail closed
   assert.equal(storageCalls, 0);
   assert.deepEqual(await readdir(folder), ['not-a-folder.txt']);
 });
+
+test('verification uses a single detached source selector and has no destination', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'symind-detached-picker-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const selected = join(folder, 'named-backup.sqlite');
+  const configured = join(folder, 'configured.sqlite');
+  let cancel = true;
+  const pickers = createArchivePickers({
+    selectFolder: unexpected,
+    saveFile: unexpected,
+    openFile: options => {
+      assert.match(options.title, /closed, detached Symind SQLite backup/);
+      assert.deepEqual(options.extensions, ['sqlite', 'sqlite3', 'db']);
+      assert.equal('defaultPath' in options, false);
+      return cancel ? null : selected;
+    },
+  });
+  const storage: unknown[][] = [];
+  const run = createArchiveActions({
+    archivePath: configured,
+    ...pickers,
+    runOnStorage: (...args) => {
+      storage.push(args);
+      return { count: 0, path: selected };
+    },
+  });
+  assert.deepEqual(await run('verify-backup'), { status: 'cancelled' });
+  assert.deepEqual(storage, []);
+  cancel = false;
+  assert.deepEqual(await run('verify-backup'), { status: 'complete', count: 0 });
+  assert.deepEqual(storage, [['verify-backup', { selected, archivePath: configured }]]);
+  await assert.rejects(pickers.chooseDestination('verify-backup'), /Unsupported archive destination/);
+  assert.throws(() => archiveFileOperation('verify-backup', { selected, archivePath: configured }, selected), /does not write/);
+  assert.deepEqual(await readdir(folder), []);
+});

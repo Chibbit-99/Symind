@@ -1,10 +1,10 @@
 import { strict as assert } from 'node:assert';
-import { mkdtemp, open, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, open, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { ARCHIVE_PANEL_URL, createArchiveHost } from '../apps/desktop/src/archive-host.mjs';
-import { MAX_NOTES_EXPORT_BYTES, openStudyStore } from '../apps/desktop/src/study-store.mjs';
+import { MAX_NOTES_EXPORT_BYTES, openStudyStore, verifyStudyBackup } from '../apps/desktop/src/study-store.mjs';
 import { runArchiveInWorker } from '../apps/desktop/src/archive-storage.mjs';
 
 function panelFixture() {
@@ -272,4 +272,70 @@ test('archive host does not send storage outcomes to a panel revoked mid-operati
   fixture.activate({ ...sender, documentToken: Object.freeze({}) });
   storage.resolve({ count: 1, path: '/private/should-not-be-returned' });
   assert.deepEqual(await pending, { status: 'denied' });
+});
+
+test('trusted trial backup check reads only a separate detached file and emits a fixed count', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'symind-detached-check-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const author = openStudyStore(join(folder, 'author.sqlite'));
+  try {
+    author.backupToNewFolder(join(folder, 'empty'));
+    author.create({ title: 'Synthetic detached note', body: 'Synthetic content is never in the receipt.' });
+    author.backupToNewFolder(join(folder, 'configured'));
+    author.backupToNewFolder(join(folder, 'detached'));
+  } finally { author.close(); }
+  const empty = join(folder, 'empty', 'symind-study.sqlite');
+  const current = join(folder, 'configured', 'symind-study.sqlite');
+  const detached = join(folder, 'detached', 'symind-study.sqlite');
+  const alias = join(folder, 'same-archive.sqlite');
+  const invalid = join(folder, 'invalid.sqlite');
+  await writeFile(invalid, 'Synthetic unrelated text.');
+  // Prove the configured file itself would pass standalone detached verification.
+  assert.equal(verifyStudyBackup(current), 1);
+  assert.throws(() => verifyStudyBackup(detached, { dev: 0n, ino: 0n }), /Could not verify a detached/);
+  const panel = panelFixture();
+  let selection: string | null = null;
+  let openCalls = 0;
+  let writeDialogs = 0;
+  const source = Promise.withResolvers<string>();
+  let hold = false;
+  const dialogs = {
+    openFile: () => { openCalls++; return hold ? source.promise : selection; },
+    selectFolder: () => { writeDialogs++; return null; },
+    saveFile: () => { writeDialogs++; return null; },
+  };
+  const host = createArchiveHost({ ...panel, archivePath: current, dialogs, notesEnabled: true });
+  const restricted = createArchiveHost({ ...panel, archivePath: current, dialogs });
+  const check = () => host.dispatch(panel.sender, 'verify-backup');
+  assert.deepEqual(await restricted.dispatch(panel.sender, 'verify-backup'), { status: 'unsupported' });
+  assert.deepEqual(await host.dispatch({ ...panel.sender, isMainFrame: false }, 'verify-backup'), { status: 'denied' });
+  assert.deepEqual(await host.dispatch(panel.sender, 'verify-backup', detached), { status: 'unsupported' });
+  assert.equal(openCalls, 0);
+  assert.deepEqual(await check(), { status: 'cancelled' });
+  selection = current;
+  assert.deepEqual(await check(), { status: 'failed' }, 'A valid copy must still be rejected if it is the configured archive.');
+  await link(current, alias);
+  const paths = [current, detached, empty, alias, invalid];
+  const before = await Promise.all(paths.map(file => readFile(file)));
+  const tree = (await readdir(folder, { recursive: true })).sort();
+  for (const file of [alias, invalid]) {
+    selection = file;
+    assert.deepEqual(await check(), { status: 'failed' });
+  }
+  selection = detached;
+  assert.deepEqual(await check(), { status: 'complete', count: 1 });
+  const sidecar = detached + '-wal';
+  await writeFile(sidecar, 'Synthetic sidecar blocks detached check.');
+  assert.deepEqual(await check(), { status: 'failed' });
+  await rm(sidecar);
+  selection = empty;
+  assert.deepEqual(await check(), { status: 'complete', count: 0 });
+  hold = true;
+  const revoked = check();
+  panel.activate({ ...panel.sender, documentToken: Object.freeze({}) });
+  source.resolve(detached);
+  assert.deepEqual(await revoked, { status: 'denied' });
+  assert.equal(writeDialogs, 0);
+  assert.deepEqual((await readdir(folder, { recursive: true })).sort(), tree);
+  assert.deepEqual(await Promise.all(paths.map(file => readFile(file))), before);
 });

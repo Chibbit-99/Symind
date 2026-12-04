@@ -9,11 +9,13 @@
   const labels = new Map([
     ['backup', { working: 'Backing up the archive…', done: 'Archive backup saved.' }],
     ['export', { working: 'Exporting notes…', done: 'Notes export saved.' }],
+    ['verify-backup', { working: 'Select a closed, separate SQLite backup to check…', verification: true }],
     ['restore-sqlite', { working: 'Recovering notes…', recovery: true }],
     ['restore-json', { working: 'Recovering notes…', recovery: true }],
   ]);
 
   const unavailable = 'The archive operation did not finish. If a file is in use, close it or choose a different private location and try again.';
+  const unreadableBackup = 'Could not verify a detached Symind SQLite backup. Choose a closed copy separate from the current archive. No files were changed.';
   const outcome = (result, label) => {
     switch (result?.status) {
       case 'cancelled': return 'Cancelled. No changes were made.';
@@ -21,13 +23,17 @@
       case 'invalid_export': return 'Choose a valid Symind notes JSON export of at most 16 MiB. No new archive was created.';
       case 'source_changed': return 'The selected JSON changed or could not be read again. Choose it again. No new archive was created.';
       case 'busy': return 'Another archive operation is already running.';
+      case 'unsupported': return label.verification ? 'Backup checking is only available in the trial desktop preview.' : unavailable;
       case 'complete': {
-        if (!label.recovery) return label.done;
+        if (!label.verification && !label.recovery) return label.done;
         const { count } = result;
-        if (!Number.isSafeInteger(count) || count < 0) return unavailable;
+        if (!Number.isSafeInteger(count) || count < 0) return label.verification ? unreadableBackup : unavailable;
+        if (label.verification) {
+          return `Detached backup is readable: ${count} ${count === 1 ? 'note' : 'notes'}. No files were changed. This does not confirm its origin or test search or recovery.`;
+        }
         return `Recovered ${count} ${count === 1 ? 'note' : 'notes'} to a separate archive. Your current archive is unchanged.`;
       }
-      default: return unavailable;
+      default: return label.verification ? unreadableBackup : unavailable;
     }
   };
 
@@ -52,7 +58,7 @@
       try {
         status.textContent = outcome(await bridge.run(command), label);
       } catch {
-        status.textContent = unavailable;
+        status.textContent = label.verification ? unreadableBackup : unavailable;
       } finally {
         setWorking(false);
       }

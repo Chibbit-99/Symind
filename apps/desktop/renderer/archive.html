@@ -137,6 +137,7 @@
     <h2 id="recover-title">Recover notes</h2>
     <p id="recover-detail">Choose a backup or export, then save the recovered notes to a separate new archive. Your current archive will not be replaced or switched.</p>
     <div class="actions">
+      <button type="button" data-command="verify-backup" disabled>Check detached SQLite backup</button>
       <button type="button" data-command="restore-sqlite" aria-describedby="recover-detail" disabled>Recover from SQLite backup</button>
       <button type="button" data-command="restore-json" aria-describedby="recover-detail" disabled>Recover from JSON export</button>
     </div>

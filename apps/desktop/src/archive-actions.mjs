@@ -1,4 +1,4 @@
-import { isArchiveCommand, isPortableDigest, portablePreflight } from './archive-files.mjs';
+import { backupCheck, isArchiveCommand, isPortableDigest, portablePreflight } from './archive-files.mjs';
 
 // Wire these callbacks in the trusted desktop host. File paths come only
 // from native selectors and the main process's configured archive, never
@@ -12,8 +12,14 @@ export function createArchiveActions({ archivePath, chooseSource, chooseDestinat
     busy = true;
     try {
       const recovery = command === 'restore-sqlite' || command === 'restore-json';
-      const source = recovery ? await chooseSource(command) : archivePath;
+      const checking = command === backupCheck;
+      const source = recovery || checking ? await chooseSource(command) : archivePath;
       if (!source) return { status: 'cancelled' };
+      if (checking) {
+        const result = await runOnStorage(command, { selected: source, archivePath });
+        if (!Number.isSafeInteger(result?.count) || result.count < 0) return { status: 'failed' };
+        return { status: 'complete', count: result.count };
+      }
       let digest;
       if (command === 'restore-json') {
         const reviewed = await runOnStorage(portablePreflight, source);

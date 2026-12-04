@@ -237,8 +237,9 @@ function noBackupSidecars(file) {
 }
 
 function sameBackupFile(current, original) {
-  return current.isFile() && current.nlink === 1 && current.dev === original.dev && current.ino === original.ino &&
-    current.size === original.size && current.mtimeMs === original.mtimeMs && current.ctimeMs === original.ctimeMs;
+  return current.isFile() && current.nlink === original.nlink && current.dev === original.dev && current.ino === original.ino &&
+    current.size === original.size && (current.mtimeNs ?? current.mtimeMs) === (original.mtimeNs ?? original.mtimeMs) &&
+    (current.ctimeNs ?? current.ctimeMs) === (original.ctimeNs ?? original.ctimeMs);
 }
 
 function canonicalNotesSql() {
@@ -251,15 +252,22 @@ function canonicalNotesSql() {
   } finally { canonical.close(); }
 }
 
-// Standalone CLI only. Never use immutable mode for an active archive or restore.
-export function verifyStudyBackup(file) {
+// Detached backup check only. Never use immutable mode for an active archive or restore.
+export function verifyStudyBackup(file, expectedIdentity = undefined) {
   try {
     if (typeof file !== 'string' || !isAbsolute(file) ||
       (process.platform === 'win32' && (!/^[A-Za-z]:[\\/]/.test(file) || file.slice(2).includes(':')))) {
       throw new Error('Expected a private absolute local file.');
     }
-    const original = lstatSync(file);
-    if (!original.isFile() || original.nlink !== 1 || original.size < 100 || original.size > maxVerifiedBackupBytes) {
+    const statOptions = expectedIdentity === undefined ? undefined : { bigint: true };
+    const original = lstatSync(file, statOptions);
+    if (expectedIdentity !== undefined &&
+      (typeof original.dev !== 'bigint' || typeof original.ino !== 'bigint' ||
+        original.dev <= 0n || original.ino <= 0n || original.dev !== expectedIdentity.dev || original.ino !== expectedIdentity.ino)) {
+      throw new Error('The selected backup identity changed.');
+    }
+    if (!original.isFile() || original.nlink !== (statOptions ? 1n : 1) ||
+      original.size < 100 || original.size > maxVerifiedBackupBytes) {
       throw new Error('Unsupported backup size or file type.');
     }
     noBackupSidecars(file);
@@ -272,7 +280,7 @@ export function verifyStudyBackup(file) {
     const fd = openSync(file, flags);
     try {
       const header = Buffer.alloc(100);
-      if (!sameBackupFile(fstatSync(fd), original) || readSync(fd, header, 0, header.length, 0) !== header.length ||
+      if (!sameBackupFile(fstatSync(fd, statOptions), original) || readSync(fd, header, 0, header.length, 0) !== header.length ||
         !header.subarray(0, sqliteHeader.length).equals(sqliteHeader) || header[18] !== 1 || header[19] !== 1) {
         throw new Error('Expected a detached SQLite backup in rollback journal format.');
       }
@@ -285,7 +293,7 @@ export function verifyStudyBackup(file) {
         return notes;
       }, uri);
       noBackupSidecars(file);
-      if (!sameBackupFile(fstatSync(fd), original) || !sameBackupFile(lstatSync(file), original)) {
+      if (!sameBackupFile(fstatSync(fd, statOptions), original) || !sameBackupFile(lstatSync(file, statOptions), original)) {
         throw new Error('Backup changed during verification.');
       }
       return count;

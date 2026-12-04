@@ -1,7 +1,7 @@
 // Actual renderer entry point, synthetic native pickers and SQLite files.
 // No server is started and the packaged renderer never loads this test bridge.
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -56,6 +56,22 @@ try {
     page.on('pageerror', error => errors.push(error.message));
 
     const button = name => page.getByRole('button', { name, exact: true });
+    const commandNames = new Map([
+      ['backup', 'Back up archive'],
+      ['export', 'Export notes'],
+      ['verify-backup', 'Check detached SQLite backup'],
+      ['restore-sqlite', 'Recover from SQLite backup'],
+      ['restore-json', 'Recover from JSON export'],
+    ]);
+    const assertArchiveControls = async disabled => {
+      const controls = page.locator('button[data-command]');
+      assert.deepEqual(await controls.evaluateAll(items => items.map(item => item.dataset.command)), [...commandNames.keys()]);
+      for (const [command, name] of commandNames) {
+        const control = button(name);
+        assert.equal(await control.getAttribute('data-command'), command);
+        assert.equal(await control.isDisabled(), disabled);
+      }
+    };
     const message = async value => {
       await page.getByText(value, { exact: true }).waitFor();
       assert.equal(await page.getByRole('status').textContent(), value);
@@ -63,20 +79,28 @@ try {
     await page.goto(`${testOrigin}/archive.html`);
     await message('Open this screen in the Symind desktop app to use archive controls.');
     assert.equal(await page.locator('#notes-preview').isVisible(), false);
-    assert.equal(await page.getByRole('button', { disabled: true }).count(), 4);
+    await assertArchiveControls(true);
+    await button('Check detached SQLite backup').dispatchEvent('click');
+    await message('Open this screen in the Symind desktop app to use archive controls.');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
 
     let pendingFolder = async () => dir;
     let portablePath = json;
     let backupFile;
     let rejectBridge = false;
+    let backupCheckOpens = 0;
+    let saveDialogs = 0;
     const commands = [];
     const actions = createArchiveActions({
       archivePath: input,
       ...createArchivePickers({
         selectFolder: () => pendingFolder(),
-        openFile: ({ extensions }) => extensions.includes('json') ? json : backupFile,
+        openFile: ({ extensions, title }) => {
+          if (title === 'Check a closed, detached Symind SQLite backup') backupCheckOpens++;
+          return extensions.includes('json') ? json : backupFile;
+        },
         saveFile: ({ suggestedName }) => {
+          saveDialogs++;
           if (suggestedName === 'symind-notes.json') return json;
           return portablePath;
         },
@@ -102,6 +126,7 @@ try {
     });
     await page.reload();
     await message('Ready. Choose an archive operation.');
+    await assertArchiveControls(false);
 
     const backup = button('Back up archive');
     const exportNotes = button('Export notes');
@@ -112,7 +137,9 @@ try {
     await backup.focus();
     await backup.press('Enter');
     await message('Backing up the archive…');
-    assert.equal(await page.getByRole('button', { disabled: true }).count(), 4);
+    await assertArchiveControls(true);
+    await button('Check detached SQLite backup').dispatchEvent('click');
+    assert.equal(backupCheckOpens, 0);
     assert.equal(await backup.evaluate(element => element === document.activeElement), true);
     await exportNotes.dispatchEvent('click'); // Even a synthetic click cannot bypass the busy guard.
     assert.deepEqual(commands, ['backup']);
@@ -124,6 +151,19 @@ try {
     await backup.click();
     await message('Archive backup saved.');
     assert.equal(typeof backupFile, 'string');
+
+    const verify = button('Check detached SQLite backup');
+    const beforeCheck = await Promise.all([readFile(input), readFile(backupFile)]);
+    const tree = (await readdir(dir, { recursive: true })).sort();
+    await verify.focus();
+    await verify.press('Enter');
+    await message('Detached backup is readable: 1 note. No files were changed. This does not confirm its origin or test search or recovery.');
+    await assertArchiveControls(false);
+    assert.equal(backupCheckOpens, 1);
+    assert.equal(saveDialogs, 0);
+    assert.deepEqual(commands, ['backup', 'backup', 'verify-backup']);
+    assert.deepEqual(await Promise.all([readFile(input), readFile(backupFile)]), beforeCheck);
+    assert.deepEqual((await readdir(dir, { recursive: true })).sort(), tree);
 
     await exportNotes.click();
     await message('Notes export saved.');

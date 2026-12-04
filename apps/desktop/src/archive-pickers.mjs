@@ -25,6 +25,12 @@ export function createArchivePickers({ selectFolder, openFile, saveFile, now = (
           extensions: [...jsonExtensions],
         }));
       }
+      if (command === 'verify-backup') {
+        return chosenPath(await openFile({
+          title: 'Check a closed, detached Symind SQLite backup',
+          extensions: [...sqliteExtensions],
+        }));
+      }
       if (command === 'restore-sqlite') {
         return chosenPath(await openFile({
           title: 'Open a Symind archive backup',

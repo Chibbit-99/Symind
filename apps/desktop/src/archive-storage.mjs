@@ -1,5 +1,5 @@
 import { Worker } from 'node:worker_threads';
-import { isPortableDigest, portablePreflight } from './archive-files.mjs';
+import { backupCheck, isPortableDigest, portablePreflight } from './archive-files.mjs';
 
 function storageError(status) {
   const error = new Error('Local archive storage operation failed.');
@@ -24,7 +24,7 @@ export function runArchiveInWorker(command, input, output) {
           if (command === portablePreflight) {
             if (!isPortableDigest(result.digest)) { reject(storageError()); return; }
             resolve({ digest: result.digest });
-          } else if (command === 'restore-json' || command === 'restore-sqlite') {
+          } else if (command === 'restore-json' || command === 'restore-sqlite' || command === backupCheck) {
             if (!Number.isSafeInteger(result.count) || result.count < 0) {
               reject(storageError());
               return;
