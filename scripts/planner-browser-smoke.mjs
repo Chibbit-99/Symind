@@ -964,7 +964,7 @@ try {
   const reviewButton = goalsPanel.getByRole('button', { name: 'Review weekday schedule', exact: true });
   const goalReview = goalsPanel.getByRole('region', { name: 'Review weekday schedule', exact: true });
   const reviewCancel = goalReview.getByRole('button', { name: 'Cancel review', exact: true });
-  const reviewConfirm = goalsPanel.locator('#goal-review-confirm');
+  const reviewConfirm = page.locator('#school-goal #goal-review-confirm');
   const goalTime = goalsPanel.getByLabel('Check time');
   const goalZone = goalsPanel.getByLabel('Time zone (for example, Australia/Sydney)');
   const reviewSchedule = async action => {
