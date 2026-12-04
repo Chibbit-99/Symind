@@ -1,8 +1,8 @@
 import {
   inspectManualPlannerCopy, isLocalDay, localDay, MAX_DRAFTS, MAX_MANUAL_PLANNER_COPY_BYTES, MAX_STUDY_BLOCKS,
-  openDraftStore, orderedStudyBlocks, overlappingStudyBlocks, tasksForView,
+  openDraftStore, orderedStudyBlocks, overlappingStudyBlocks, tasksForView, validateSubjectRename,
 } from './planner-store.ts';
-import type { DraftChange, DraftTask, StudyBlock, StudyBlockChange, StudyHours } from './planner-store.ts';
+import type { DraftChange, DraftTask, ReviewedSubjectRename, StudyBlock, StudyBlockChange, StudyHours } from './planner-store.ts';
 import type { SavedFileDeadlineScope } from './calendar.ts';
 import { nextStudyAction } from './next-study-action.ts';
 import { wireDeadlinePrepPlan, wireStudySlot } from './study-slot.ts';
@@ -622,6 +622,14 @@ export function wirePlanner() {
   const snoozeDate = snoozeForm?.querySelector<HTMLInputElement>('[name=until]');
   const cancelSnooze = snoozeForm?.querySelector<HTMLButtonElement>('#draft-snooze-cancel');
   const filter = document.querySelector<HTMLSelectElement>('#draft-subject-filter');
+  const renameForm = document.querySelector<HTMLFormElement>('#subject-rename-form');
+  const renameFields = renameForm?.querySelector('fieldset');
+  const renameName = renameForm?.querySelector<HTMLInputElement>('#subject-rename-name');
+  const renameReviewPanel = document.getElementById('subject-rename-review');
+  const renameScope = document.getElementById('subject-rename-scope');
+  const renameItems = document.getElementById('subject-rename-items');
+  const renameCancel = document.querySelector<HTMLButtonElement>('#subject-rename-cancel');
+  const renameConfirm = document.querySelector<HTMLButtonElement>('#subject-rename-confirm');
   const status = document.getElementById('draft-status');
   const retry = document.querySelector<HTMLButtonElement>('#draft-retry-storage');
   const draftCapacity = document.getElementById('draft-capacity');
@@ -636,7 +644,8 @@ export function wirePlanner() {
   if (!panel || !form || !fieldset || !due || !titleInput || !subjectInput ||
     !editForm || !editFields || !editTitle || !editSubject ||
     !editDue || !cancelEdit || !snoozeForm || !snoozeFields || !snoozeTitle || !snoozeDate || !cancelSnooze ||
-    !filter || !status || !retry || !draftCapacity || !blockCapacity || !content ||
+    !filter || !renameForm || !renameFields || !renameName || !renameReviewPanel || !renameScope || !renameItems ||
+    !renameCancel || !renameConfirm || !status || !retry || !draftCapacity || !blockCapacity || !content ||
     !cleanupTrigger || !cleanup || !cleanupScope || !cleanupItems || !cleanupCancel || !cleanupConfirm) {
     return {
       show: (_visible: boolean) => {},
@@ -714,12 +723,26 @@ export function wirePlanner() {
   let editing: DraftTask | null = null;
   let snoozing: string | null = null;
   let cleanupReview: { subject: string; tasks: DraftTask[] } | null = null;
+  let renameReview: ReviewedSubjectRename | null = null;
   const updateCleanupControls = () => {
     const subject = filter.value;
-    cleanupTrigger.disabled = panel.hidden || !store || !agendaTasksReady || busy || editing !== null ||
-      snoozing !== null || cleanupReview !== null || !tasks.some(task => task.completed && (!subject || task.subject === subject));
+    const reviewing = cleanupReview !== null || renameReview !== null;
+    const unavailable = panel.hidden || !store || !agendaTasksReady || busy || editing !== null || snoozing !== null;
+    cleanupTrigger.disabled = unavailable || reviewing || !tasks.some(task => task.completed && (!subject || task.subject === subject));
     cleanup.hidden = cleanupReview === null;
-    content.inert = cleanupReview !== null;
+    renameForm.hidden = panel.hidden || renameReview !== null || !subject || !tasks.some(task => task.subject === subject);
+    renameFields.disabled = unavailable || reviewing;
+    renameReviewPanel.hidden = renameReview === null;
+    content.inert = reviewing;
+  };
+  const clearSubjectRename = (resetName: boolean) => {
+    const wasOpen = renameReview !== null;
+    renameReview = null;
+    renameScope.textContent = '';
+    renameItems.replaceChildren();
+    if (resetName) renameForm.reset();
+    if (wasOpen && !panel.hidden && store && !busy) fieldset.disabled = false;
+    updateCleanupControls();
   };
   const clearCleanup = () => {
     const wasOpen = cleanupReview !== null;
@@ -744,7 +767,7 @@ export function wirePlanner() {
     (button ?? filter).focus();
   };
   const openSnooze = (task: DraftTask) => {
-    if (busy || !store || panel.hidden || cleanupReview || task.completed) return;
+    if (busy || !store || panel.hidden || cleanupReview || renameReview || task.completed) return;
     if (editing) {
       status.textContent = 'Save or cancel the open edit before choosing a snooze date.';
       editTitle.focus();
@@ -779,7 +802,7 @@ export function wirePlanner() {
     (button ?? filter).focus();
   };
   const openEdit = (task: DraftTask) => {
-    if (busy || !store || panel.hidden || cleanupReview) return;
+    if (busy || !store || panel.hidden || cleanupReview || renameReview) return;
     if (snoozing !== null) {
       status.textContent = 'Save or cancel the open snooze date before editing a deadline.';
       snoozeDate.focus();
@@ -801,7 +824,7 @@ export function wirePlanner() {
     editTitle.focus();
   };
 
-  const draw = (preserveFilter = false) => {
+  const draw = (preserveFilter = false, subject = filter.value) => {
     const now = new Date();
     const today = localDay(now);
     drawnDay = today;
@@ -813,7 +836,7 @@ export function wirePlanner() {
         `including completed and snoozed. Last loaded count.${full}`);
       subjectsSummary?.draw(summarizeManualSubjects(tasks, today));
     }
-    const active = filter.value;
+    const active = subject;
     const subjectNames = tasks.map(task => task.subject);
     if (preserveFilter) subjectNames.push(active);
     const subjects = [...new Set(subjectNames.filter(Boolean))].sort((a, b) => a.localeCompare(b));
@@ -886,8 +909,80 @@ export function wirePlanner() {
     updateCleanupControls();
   };
 
+  renameForm.addEventListener('submit', event => {
+    event.preventDefault();
+    if (document.visibilityState !== 'visible' || panel.hidden || renameForm.hidden || renameFields.disabled ||
+      !store || busy || !agendaTasksReady || editing || snoozing !== null || cleanupReview || renameReview) return;
+    const from = filter.value;
+    let to: string;
+    try { to = validateSubjectRename(from, renameName.value); }
+    catch (error) {
+      status.textContent = error instanceof Error ? error.message : 'Choose a valid new subject name.';
+      renameName.focus();
+      return;
+    }
+    if (tasks.some(task => task.subject === to)) {
+      status.textContent = 'That subject already exists. Nothing was renamed; merging is not supported.';
+      renameName.focus();
+      return;
+    }
+    const reviewed = tasks.filter(task => task.subject === from).map(task => ({ ...task }));
+    if (reviewed.length === 0 || tasks.length > MAX_DRAFTS) return;
+    renameReview = { from, to, reviewed };
+    renameScope.textContent = `Rename “${from}” to “${to}” on these ${reviewed.length} manual deadline(s) in this browser.`;
+    renameItems.replaceChildren(...reviewed.map(task => {
+      const row = document.createElement('li');
+      const state = task.completed ? 'Completed' : task.snoozedUntil ? `Snooze date ${task.snoozedUntil}` : 'Not completed';
+      row.textContent = `${task.title} · Due ${task.dueDate} · ${state}`;
+      return row;
+    }));
+    status.textContent = '';
+    fieldset.disabled = true;
+    updateCleanupControls();
+    renameCancel.focus();
+  });
+  renameCancel.addEventListener('click', () => {
+    if (!renameReview || panel.hidden || renameReviewPanel.hidden || busy) return;
+    clearSubjectRename(false);
+    status.textContent = 'Rename canceled. Nothing was renamed.';
+    renameName.focus();
+  });
+  renameConfirm.addEventListener('click', async () => {
+    const review = renameReview;
+    if (!review || document.visibilityState !== 'visible' || panel.hidden || renameReviewPanel.hidden ||
+      !store || busy || !agendaTasksReady || editing || snoozing !== null || cleanupReview) return;
+    if (review.from !== filter.value || review.to !== renameName.value.trim()) {
+      clearSubjectRename(false);
+      status.textContent = 'The selected subject or new name changed. Nothing was renamed; review again.';
+      if (!renameForm.hidden) renameName.focus();
+      return;
+    }
+    const attempt = session;
+    busy = true;
+    clearSubjectRename(false);
+    filter.focus();
+    status.textContent = 'Renaming the reviewed deadlines in this browser…';
+    try {
+      const result = await store.renameSubject(review, () => attempt === session && !panel.hidden &&
+        document.visibilityState === 'visible' && filter.value === review.from && renameName.value.trim() === review.to);
+      if (attempt !== session) return;
+      tasks = result;
+      renameForm.reset();
+      draw(false, filter.value === review.from ? review.to : filter.value);
+      status.textContent = `Renamed the subject on ${review.reviewed.length} manual deadline(s) in this browser.`;
+    } catch (error) {
+      if (attempt === session) status.textContent = error instanceof Error ? error.message : 'Could not rename the reviewed subject.';
+    } finally {
+      if (attempt === session) {
+        busy = false;
+        fieldset.disabled = false;
+        updateCleanupControls();
+      }
+    }
+  });
+
   cleanupTrigger.addEventListener('click', () => {
-    if (cleanupTrigger.disabled || panel.hidden || !store || busy || editing || snoozing !== null || cleanupReview) return;
+    if (cleanupTrigger.disabled || panel.hidden || !store || busy || editing || snoozing !== null || cleanupReview || renameReview) return;
     const subject = filter.value;
     const completed = tasksForView(tasks, localDay(new Date()), subject).completed;
     if (completed.length === 0 || completed.length > MAX_DRAFTS) return;
@@ -936,7 +1031,7 @@ export function wirePlanner() {
   });
 
   const apply = async (change: DraftChange, focusLabel = '', customSnooze = false) => {
-    if (busy || !store || panel.hidden || cleanupReview) return;
+    if (busy || !store || panel.hidden || cleanupReview || renameReview) return;
     const attempt = session;
     busy = true;
     updateCleanupControls();
@@ -1017,7 +1112,14 @@ export function wirePlanner() {
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'visible' || panel.hidden || !store || busy) return;
+    if (document.visibilityState !== 'visible') {
+      if (renameReview) {
+        clearSubjectRename(true);
+        status.textContent = 'Rename review closed when this tab was hidden. Nothing was renamed.';
+      }
+      return;
+    }
+    if (panel.hidden || !store || busy) return;
     const now = new Date();
     if (drawnDay !== localDay(now)) draw();
     else drawNextAction(now);
@@ -1027,6 +1129,9 @@ export function wirePlanner() {
       clearCleanup();
       status.textContent = 'Subject filter changed. Nothing was removed.';
     }
+    const wasRenaming = renameReview !== null;
+    clearSubjectRename(true);
+    if (wasRenaming) status.textContent = 'Subject filter changed. Nothing was renamed.';
     draw();
   });
   form.addEventListener('submit', event => {
@@ -1110,7 +1215,7 @@ export function wirePlanner() {
   const clearRestore = wireManualPlannerRestore(panel, async bytes => {
     if (panel.hidden) return 'stale';
     if (!store || opening || busy || !agendaTasksReady || fieldset.disabled || !studyHours?.restoreReady() ||
-      !studyBlocks?.restoreReady() || editing || snoozing !== null || cleanupReview ||
+      !studyBlocks?.restoreReady() || editing || snoozing !== null || cleanupReview || renameReview ||
       titleInput.value !== '' || subjectInput.value !== '' || due.value !== defaultDraftDay || due.validity.badInput ||
       studyHours.dirty() || studyBlocks.dirty()) return 'blocked';
     const attempt = session;
@@ -1170,6 +1275,7 @@ export function wirePlanner() {
       store?.close();
       store = null;
       tasks = [];
+      clearSubjectRename(true);
       clearCleanup();
       clearEdit();
       clearSnooze();

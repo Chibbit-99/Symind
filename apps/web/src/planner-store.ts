@@ -155,7 +155,37 @@ function apply(drafts: DraftTask[], change: DraftChange): DraftTask[] {
   return drafts.map(draft => draft.id === task.id ? next : draft);
 }
 
-type DraftMutation = DraftChange | { kind: 'remove-completed'; reviewed: readonly DraftTask[] };
+export type ReviewedSubjectRename = { from: string; to: string; reviewed: readonly DraftTask[] };
+type DraftMutation = DraftChange | { kind: 'remove-completed'; reviewed: readonly DraftTask[] } |
+  ({ kind: 'rename-subject'; mayWrite: () => boolean } & ReviewedSubjectRename);
+
+export function validateSubjectRename(from: string, rawDestination: string): string {
+  const to = rawDestination.trim();
+  if (!from || from !== from.trim() || from.length > 60 || !to || to.length > 60 ||
+      /\p{Cc}/u.test(from) || /\p{Cc}/u.test(to) || to === from) {
+    throw new Error('Choose a different, non-empty subject name of up to 60 characters.');
+  }
+  return to;
+}
+
+const changedSubject = 'The reviewed subject changed. Nothing was renamed. Reload and review again.';
+const takenSubject = 'That subject already exists. Nothing was renamed; merging is not supported.';
+
+function renameReviewedSubject(drafts: DraftTask[], { from, to, reviewed }: ReviewedSubjectRename): DraftTask[] {
+  if (drafts.length > MAX_DRAFTS || new Set(drafts.map(draft => draft.id)).size !== drafts.length) {
+    throw new Error(changedSubject);
+  }
+  const latest = drafts.filter(draft => draft.subject === from);
+  if (latest.length !== reviewed.length) throw new Error(changedSubject);
+  const byId = new Map(reviewed.map(draft => [draft.id, draft]));
+  if (byId.size !== reviewed.length || latest.some(actual => {
+    const expected = byId.get(actual.id);
+    return !expected || !/^[a-zA-Z0-9-]{1,64}$/.test(expected.id) || !sameDraftDetails(actual, expected) ||
+      actual.completed !== expected.completed || actual.snoozedUntil !== expected.snoozedUntil;
+  })) throw new Error(changedSubject);
+  if (drafts.some(draft => draft.subject === to)) throw new Error(takenSubject);
+  return drafts.map(draft => draft.subject === from ? { ...draft, subject: to } : draft);
+}
 
 const changedCompleted = 'The reviewed completed deadlines changed. Nothing was removed. Reload and review again.';
 
@@ -308,6 +338,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
   writeStudyHours: (value: StudyHours | null) => Promise<void>;
   update: (change: DraftChange) => Promise<DraftTask[]>;
   removeCompleted: (reviewed: readonly DraftTask[]) => Promise<DraftTask[]>;
+  renameSubject: (review: ReviewedSubjectRename, mayWrite: () => boolean) => Promise<DraftTask[]>;
   close: () => void;
 }> {
   return new Promise((resolve, reject) => {
@@ -331,7 +362,11 @@ export function openDraftStore(factory: IDBFactory): Promise<{
           request.onsuccess = () => {
             const current: DraftTask[] = request.result ?? [];
             try {
+              if (change?.kind === 'rename-subject' && !change.mayWrite()) {
+                throw new Error('The rename review is no longer current. Nothing was renamed.');
+              }
               output = change?.kind === 'remove-completed' ? removeReviewedCompleted(current, change.reviewed) :
+                change?.kind === 'rename-subject' ? renameReviewedSubject(current, change) :
                 change ? apply(current, change) : current;
               if (change && output !== current) table.put(output, 'drafts');
             } catch (error) {
@@ -426,6 +461,13 @@ export function openDraftStore(factory: IDBFactory): Promise<{
         removeCompleted: async reviewed => {
           if (reviewed.length === 0 || reviewed.length > MAX_DRAFTS) throw new Error(changedCompleted);
           return access({ kind: 'remove-completed', reviewed: reviewed.map(draft => ({ ...draft })) });
+        },
+        renameSubject: async ({ from, to, reviewed }, mayWrite) => {
+          const destination = validateSubjectRename(from, to);
+          if (reviewed.length === 0 || reviewed.length > MAX_DRAFTS) throw new Error(changedSubject);
+          return access({
+            kind: 'rename-subject', from, to: destination, reviewed: reviewed.map(draft => ({ ...draft })), mayWrite,
+          });
         },
         readStudyBlocks: () => accessStudyBlocks(), updateStudyBlocks: change => accessStudyBlocks(change),
         readStudyHours, writeStudyHours, close: () => db.close(),

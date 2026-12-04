@@ -9,6 +9,84 @@ import {
 const make = (id: string, dueDate = '2027-03-10', subject = 'Maths') =>
   ({ kind: 'add', input: { id, title: `Practice ${id}`, dueDate, subject } }) as const;
 
+test('reviewed subject rename changes only the exact bounded named bucket in place', async () => {
+  const factory = new IDBFactory();
+  const first = await openDraftStore(factory);
+  const other = await openDraftStore(factory);
+  try {
+    const from = 'Mathematics';
+    const to = 'Applied maths';
+    await first.update(make('active', '2027-03-10', from));
+    await first.update(make('completed', '2027-03-11', from));
+    await first.update(make('snoozed', '2027-03-12', from));
+    await first.update(make('unassigned', '2027-03-13', ''));
+    await first.update(make('unrelated', '2027-03-14', 'Language arts'));
+    await first.update({ kind: 'complete', id: 'completed' });
+    await first.update({ kind: 'snooze', id: 'snoozed', today: '2027-03-10', until: '2027-03-16' });
+    const reviewed = (await first.read()).filter(task => task.subject === from);
+    const review = { from, to: ' ' + to + ' ', reviewed };
+    const mayWrite = () => true;
+    assert.equal(reviewed.length, 3);
+    for (const bad of ['', from, 'a'.repeat(61), 'bad\nname']) {
+      await assert.rejects(first.renameSubject({ ...review, to: bad }, mayWrite), /different, non-empty/);
+    }
+    await assert.rejects(first.renameSubject({ ...review, from: '' }, mayWrite), /different, non-empty/);
+    await assert.rejects(first.renameSubject({ ...review, to: 'Language arts' }, mayWrite), /merging is not supported/);
+    await assert.rejects(first.renameSubject(review, () => false), /review is no longer current/);
+    await assert.rejects(first.renameSubject({ ...review, reviewed: [reviewed[0]!, reviewed[0]!, reviewed[2]!] }, mayWrite),
+      /The reviewed subject changed/);
+    await other.update({ kind: 'complete', id: 'unrelated' });
+
+    const before = await other.read();
+    const expected = before.map(task => task.subject === from ? { ...task, subject: to } : task);
+    assert.deepEqual(await first.renameSubject(review, mayWrite), expected);
+    first.close();
+    const reopened = await openDraftStore(factory);
+    try { assert.deepEqual(await reopened.read(), expected); }
+    finally { reopened.close(); }
+  } finally { first.close(); other.close(); }
+});
+
+test('a stale affected value, source membership change or newly used destination aborts the whole rename', async () => {
+  const factory = new IDBFactory();
+  const first = await openDraftStore(factory);
+  const other = await openDraftStore(factory);
+  try {
+    const from = 'Biology';
+    const to = 'Life science';
+    const reviewed = [make('first', '2027-03-10', from), make('second', '2027-03-11', from)];
+    for (const change of reviewed) await first.update(change);
+    const review = async () => ({ from, to, reviewed: (await first.read()).filter(task => task.subject === from) });
+    const mayWrite = () => true;
+    const rejectsWithoutWrite = async (expected: Awaited<ReturnType<typeof review>>, error: RegExp) => {
+      const before = await other.read();
+      await assert.rejects(first.renameSubject(expected, mayWrite), error);
+      assert.deepEqual(await other.read(), before);
+    };
+
+    const beforeDone = await review();
+    await other.update({ kind: 'complete', id: 'first' });
+    await rejectsWithoutWrite(beforeDone, /The reviewed subject changed/);
+    const beforeSnooze = await review();
+    await other.update({ kind: 'snooze', id: 'second', today: '2027-03-10', until: '2027-03-16' });
+    await rejectsWithoutWrite(beforeSnooze, /The reviewed subject changed/);
+    const beforeEdit = await review();
+    const original = reviewed[1]!.input;
+    await other.update({ kind: 'edit', id: original.id, expected: original,
+      input: { ...original, title: 'Synthetic newer title', dueDate: '2027-03-12' } });
+    await rejectsWithoutWrite(beforeEdit, /The reviewed subject changed/);
+    const beforeAdd = await review();
+    await other.update(make('third', '2027-03-12', from));
+    await rejectsWithoutWrite(beforeAdd, /The reviewed subject changed/);
+    const beforeRemove = await review();
+    await other.update({ kind: 'remove', id: 'third' });
+    await rejectsWithoutWrite(beforeRemove, /The reviewed subject changed/);
+    const beforeCollision = await review();
+    await other.update(make('destination', '2027-03-12', to));
+    await rejectsWithoutWrite(beforeCollision, /merging is not supported/);
+  } finally { first.close(); other.close(); }
+});
+
 test('date-only input is strict and day arithmetic survives month and year boundaries', () => {
   assert.equal(isLocalDay('2027-02-29'), false);
   assert.equal(isLocalDay('2028-02-29'), true);

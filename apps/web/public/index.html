@@ -179,6 +179,25 @@
         </form>
         <label for="draft-subject-filter">Filter by subject</label>
         <select id="draft-subject-filter" disabled><option value="">All subjects</option></select>
+        <form id="subject-rename-form" aria-label="Rename a manual subject" aria-describedby="subject-rename-help" hidden>
+          <fieldset disabled>
+            <legend>Rename this subject</legend>
+            <p id="subject-rename-help">Only the named subject on the listed manual deadlines in this browser will change.
+              A new name must not already be in use.</p>
+            <label for="subject-rename-name">New subject name</label>
+            <input id="subject-rename-name" name="subject" autocomplete="off" maxlength="60" required>
+            <button type="submit">Review subject rename</button>
+          </fieldset>
+        </form>
+        <section id="subject-rename-review" aria-labelledby="subject-rename-heading" hidden>
+          <h3 id="subject-rename-heading">Review subject rename</h3>
+          <p id="subject-rename-scope"></p>
+          <ul id="subject-rename-items"></ul>
+          <div class="draft-controls">
+            <button id="subject-rename-cancel" type="button">Cancel rename</button>
+            <button id="subject-rename-confirm" type="button" aria-describedby="subject-rename-scope">Rename listed deadlines</button>
+          </div>
+        </section>
         <form id="draft-edit-form" aria-label="Edit a manual deadline" aria-describedby="draft-status" hidden>
           <fieldset disabled>
             <legend>Edit deadline</legend>
