@@ -2408,7 +2408,19 @@ try {
       assert.deepEqual(await skipDate.getByRole('option').allTextContents(), [
         'None', '2027-03-10', '2027-03-11', '2027-03-12', '2027-03-13', '2027-03-14', '2027-03-15', '2027-03-16',
       ]);
-      await assertNarrowOwnerReflow(weekPage, [skipDate]);
+      await assertNarrowOwnerReflow(weekPage, [
+        week.locator('label[for="manual-week-skip-date"]'), week.locator('#manual-week-skip-help'),
+      ]);
+      await minutes.focus();
+      await weekPage.keyboard.press('Tab');
+      await assertFocused(skipDate);
+      // A native select can compute overflow: clip independently of its rendered bounds.
+      const skipBounds = await skipDate.evaluate(element => {
+        const { left, right } = element.getBoundingClientRect();
+        return { left, right, width: innerWidth, client: element.clientWidth, scroll: element.scrollWidth };
+      });
+      assert.ok(skipBounds.client > 0 && skipBounds.scroll <= skipBounds.client &&
+        skipBounds.left >= 0 && skipBounds.right <= skipBounds.width, 'The complete date control must fit at 320px.');
 
       await skipDate.selectOption('2027-03-11');
       assert.equal(await rows.count(), 0);
