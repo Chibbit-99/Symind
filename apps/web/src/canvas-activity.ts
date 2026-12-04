@@ -1,21 +1,53 @@
 import { canvasRunLabels } from '../../../packages/shared/src/contracts.ts';
 import type { CanvasActivityEntry } from '../../../packages/shared/src/contracts.ts';
 
+const problemOutcomes = new Set<CanvasActivityEntry['outcome']>([
+  'capacity', 'source_failed', 'dispatch_expired', 'workflow_failed',
+]);
+
 export function wireCanvasActivity() {
   const section = document.getElementById('activity');
   const refresh = document.querySelector<HTMLButtonElement>('#activity-refresh');
   const status = document.getElementById('activity-status');
   const items = document.getElementById('activity-items');
-  if (!section || !refresh || !status || !items) return (_signedIn: boolean) => {};
+  const filter = document.querySelector<HTMLSelectElement>('#activity-filter');
+  const results = document.getElementById('activity-filter-status');
+  if (!section || !refresh || !status || !items || !filter || !results) return (_signedIn: boolean) => {};
   const format = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   let signedIn = false;
   let pending: AbortController | undefined;
+  let loaded: CanvasActivityEntry[] | null = null;
 
   const renderTime = (ms: number, prefix: string) => {
     const time = document.createElement('time');
     time.dateTime = new Date(ms).toISOString();
     time.textContent = prefix + format.format(ms);
     return time;
+  };
+
+  const draw = () => {
+    if (!signedIn || section.hidden || loaded === null) return;
+    const entries = filter.value === 'updated' ? loaded.filter(entry => entry.outcome === 'updated') :
+      filter.value === 'problems' ? loaded.filter(entry => problemOutcomes.has(entry.outcome)) : loaded;
+    items.replaceChildren(...entries.map(entry => {
+      const item = document.createElement('li');
+      const title = document.createElement('strong');
+      title.textContent = canvasRunLabels[entry.outcome];
+      item.append(title, renderTime(entry.scheduledAt, 'Scheduled: '));
+      if (entry.finishedAt !== null) item.append(renderTime(entry.finishedAt, 'Finished: '));
+      return item;
+    }));
+    results.textContent = !loaded.length ? 'No calendar checks yet.' :
+      entries.length ? `Showing ${entries.length} of ${loaded.length} last-loaded checks.` :
+        `No matching checks. Last loaded: ${loaded.length}.`;
+  };
+
+  const clear = () => {
+    loaded = null;
+    filter.value = 'all';
+    filter.disabled = true;
+    results.textContent = '';
+    items.replaceChildren();
   };
 
   const load = async () => {
@@ -29,24 +61,25 @@ export function wireCanvasActivity() {
       const response = await fetch('/api/owner/activity', { cache: 'no-store', signal: task.signal });
       if (task.signal.aborted) return;
       if (response.status === 401) {
-        items.replaceChildren();
+        clear();
         status.textContent = 'Sign in again to see calendar checks.';
         return;
       }
       if (!response.ok) throw new Error('Activity unavailable');
       const { entries }: { entries: CanvasActivityEntry[] } = await response.json();
       if (task.signal.aborted) return;
-      items.replaceChildren(...entries.map(entry => {
-        const item = document.createElement('li');
-        const title = document.createElement('strong');
-        title.textContent = canvasRunLabels[entry.outcome];
-        item.append(title, renderTime(entry.scheduledAt, 'Scheduled: '));
-        if (entry.finishedAt !== null) item.append(renderTime(entry.finishedAt, 'Finished: '));
-        return item;
-      }));
-      status.textContent = entries.length ? '' : 'No calendar checks yet.';
+      const bounded = entries.slice(0, 20);
+      const isTime = (value: number) => Number.isFinite(value) && Math.abs(value) <= 8.64e15;
+      if (bounded.some(entry => !Object.hasOwn(canvasRunLabels, entry.outcome) || !isTime(entry.scheduledAt) ||
+        (entry.finishedAt !== null && !isTime(entry.finishedAt)))) throw new Error('Activity unavailable');
+      loaded = bounded;
+      status.textContent = '';
+      filter.disabled = false;
+      draw();
     } catch {
-      if (!task.signal.aborted) status.textContent = 'Could not load calendar checks. Try refreshing.';
+      if (!task.signal.aborted) status.textContent = loaded === null ?
+        'Could not load calendar checks. Try refreshing.' :
+        'Could not refresh calendar checks. The last loaded results are still shown.';
     } finally {
       if (pending === task) {
         pending = undefined;
@@ -55,6 +88,7 @@ export function wireCanvasActivity() {
     }
   };
 
+  filter.addEventListener('change', draw);
   refresh.addEventListener('click', () => { void load(); });
   return (enabled: boolean) => {
     signedIn = enabled;
@@ -65,7 +99,7 @@ export function wireCanvasActivity() {
       pending = undefined;
       refresh.disabled = false;
       status.textContent = '';
-      items.replaceChildren();
+      clear();
     }
   };
 }
