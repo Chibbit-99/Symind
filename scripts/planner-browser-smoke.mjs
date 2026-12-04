@@ -5388,6 +5388,139 @@ try {
     await eventEndContext.close();
   }
 
+
+  const calendarSaveContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  try {
+    await calendarSaveContext.route('**/*', route =>
+      new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    const stale = await calendarSaveContext.newPage();
+    stale.setDefaultTimeout(8_000);
+    await stale.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
+    await stale.goto(origin);
+    await stale.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    await stale.getByLabel('Owner access token').fill(token);
+    const startup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await stale.waitForResponse(candidate =>
+        candidate.url() === origin + path && candidate.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await Promise.all([...startup, stale.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+    const region = page => page.getByRole('region', { name: 'Calendar files', exact: true });
+    const savedRows = page => region(page).locator('#calendar-saved-items');
+    const shown = page => region(page).locator('#calendar-saved-meta time');
+    const preview = page => region(page).locator('#calendar-items');
+    const picker = page => region(page).getByLabel('Choose a calendar export', { exact: true });
+    const save = (page, replacement) => region(page).getByRole('button', {
+      name: replacement ? 'Replace saved calendar' : 'Save calendar on this browser', exact: true,
+    });
+    const stage = async (page, name) => {
+      const buffer = Buffer.from([
+        'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:synthetic-current-calendar',
+        'DTSTART;VALUE=DATE:20270311', 'SUMMARY:' + name, 'END:VEVENT', 'END:VCALENDAR', '',
+      ].join('\r\n'));
+      await picker(page).setInputFiles({ name: 'reviewed-local.ics', mimeType: 'text/calendar', buffer });
+      await preview(page).getByText(name, { exact: false }).waitFor();
+    };
+    const empty = page => region(page).getByText('No calendar saved in this browser.', { exact: true });
+    await empty(stale).waitFor();
+    const writer = await calendarSaveContext.newPage();
+    writer.setDefaultTimeout(8_000);
+    await writer.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
+    await writer.goto(origin);
+    await empty(writer).waitFor();
+    const requests = [];
+    const observe = req => requests.push(req.method());
+    stale.on('request', observe);
+    writer.on('request', observe);
+
+    await stale.evaluate(() => {
+      const transaction = IDBDatabase.prototype.transaction;
+      const read = IDBObjectStore.prototype.get;
+      const write = IDBObjectStore.prototype.put;
+      window.calendarSaveTrace = { done: 0, writes: 0 };
+      IDBDatabase.prototype.transaction = function (stores, mode, options) {
+        const result = transaction.call(this, stores, mode, options);
+        if (this.name === 'symind-calendar-import' && mode === 'readwrite') {
+          result.addEventListener('complete', () => { window.calendarSaveTrace.done++; });
+        }
+        return result;
+      };
+      IDBObjectStore.prototype.get = function (key) {
+        const request = read.call(this, key);
+        if (this.transaction.db.name === 'symind-calendar-import' && this.transaction.mode === 'readwrite' &&
+            key === 'snapshot' && window.lockBeforeCalendarRead) {
+          window.lockBeforeCalendarRead = false;
+          queueMicrotask(() => document.getElementById('owner-lock')?.click());
+        }
+        return request;
+      };
+      IDBObjectStore.prototype.put = function (value, key) {
+        if (this.transaction.db.name === 'symind-calendar-import' && key === 'snapshot') window.calendarSaveTrace.writes++;
+        return write.call(this, value, key);
+      };
+    });
+    const trace = () => stale.evaluate(() => window.calendarSaveTrace);
+    const own = 'Synthetic pending calendar filename';
+    const first = 'Synthetic first calendar saved elsewhere';
+    const newer = 'Synthetic newer calendar with the same import time';
+    const pending = 'Synthetic calendar interrupted by tab lock';
+    const conflict = region(stale).getByText('The saved calendar changed in another tab. This tab did not save anything. ' +
+      'Review the current saved copy and choose Save or Replace again.', { exact: true });
+    const remains = async (name, attempted) => {
+      await conflict.waitFor();
+      await savedRows(stale).getByText(name, { exact: false }).waitFor();
+      assert.equal(await savedRows(stale).getByText(own, { exact: false }).count(), 0);
+      await preview(stale).getByText(own, { exact: false }).waitFor();
+      assert.deepEqual(await picker(stale).evaluate(input => [...input.files].map(file => file.name)), ['reviewed-local.ics']);
+      assert.equal(await save(stale, true).isEnabled(), true);
+      assert.deepEqual(await trace(), { done: attempted, writes: 0 });
+    };
+
+    await stage(stale, own);
+    await stage(writer, first);
+    await save(writer, false).press('Enter');
+    await savedRows(writer).getByText(first, { exact: false }).waitFor();
+    const sameTime = await shown(writer).getAttribute('datetime');
+    assert.equal(sameTime, '2027-03-10T09:00:00.000Z');
+    await empty(stale).waitFor();
+    await save(stale, false).press('Enter');
+    await remains(first, 1);
+
+    await stage(writer, newer);
+    await save(writer, true).press('Enter');
+    await savedRows(writer).getByText(newer, { exact: false }).waitFor();
+    assert.equal(await shown(writer).getAttribute('datetime'), sameTime);
+    assert.equal(await shown(stale).getAttribute('datetime'), sameTime);
+    await savedRows(stale).getByText(first, { exact: false }).waitFor();
+    await save(stale, true).press('Enter');
+    await remains(newer, 2);
+
+    await save(stale, true).press('Enter');
+    await savedRows(stale).getByText(own, { exact: false }).waitFor();
+    assert.equal(await preview(stale).getByRole('listitem').count(), 0);
+    assert.equal(await picker(stale).inputValue(), '');
+    assert.deepEqual(await trace(), { done: 3, writes: 1 });
+
+    await stage(stale, pending);
+    await stale.evaluate(() => { window.lockBeforeCalendarRead = true; });
+    await save(stale, true).press('Enter');
+    await assertOwnerPresentationCleared(stale);
+    await stale.waitForFunction(() => window.calendarSaveTrace.done === 4);
+    assert.deepEqual(await trace(), { done: 4, writes: 1 });
+    assert.equal(await stale.locator('#calendar-storage-status').textContent(), '');
+    assert.deepEqual(requests, [], 'Preview, conflicting saves, explicit reviewed retry and local lock must not send requests.');
+    stale.off('request', observe);
+    writer.off('request', observe);
+
+    await stale.reload();
+    await savedRows(stale).getByText(own, { exact: false }).waitFor();
+    assert.equal(await savedRows(stale).getByText(pending, { exact: false }).count(), 0);
+    console.log('Browser local calendar replacement: first-save and same-time stale conflicts, preserved preview, explicit retry and zero-write lock.');
+  } finally {
+    await calendarSaveContext.close();
+  }
+
   const handoffContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'America/Los_Angeles' });
   try {
     const offOrigin = [];

@@ -4,17 +4,26 @@ import { IDBFactory } from 'fake-indexeddb';
 import { savedCalendarDeadlines, savedFileDeadlineCounts } from '../apps/web/src/calendar.ts';
 import { calendarStorage } from '../apps/web/src/calendar-import-store.ts';
 import { previewCalendar } from '../packages/shared/src/calendar.ts';
+import type { SavedCalendar } from '../apps/web/src/calendar-import-store.ts';
 import type { CalendarItem, CalendarPreview } from '../packages/shared/src/calendar.ts';
 
 const feed = (uid: string, summary: string) => previewCalendar(new TextEncoder().encode(
   `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:${uid}\r\nSUMMARY:${summary}\r\nDTSTART;VALUE=DATE:20270311\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n`,
 ));
 
+const mayWrite = () => true;
+async function saveReviewed(db: ReturnType<typeof calendarStorage>, preview: CalendarPreview,
+  expected: SavedCalendar | null, timestamp: number): Promise<SavedCalendar> {
+  const result = await db.save(preview, expected, mayWrite, timestamp);
+  assert.equal(result.kind, 'saved');
+  return result.current;
+}
+
 test('a calendar import explicitly keeps a single normalized snapshot on this browser only', async () => {
   const profile = new IDBFactory();
   const db = calendarStorage(profile);
   assert.equal(await db.read(), null);
-  const first = await db.save(feed('synthetic-private-uid', 'First export'), 100);
+  const first = await saveReviewed(db, feed('synthetic-private-uid', 'First export'), null, 100);
   assert.deepEqual(first, {
     importedAt: 100, items: [{ kind: 'event', title: 'First export',
       when: { kind: 'date', value: '2027-03-11' }, sourceUrl: null }], skipped: 0,
@@ -22,9 +31,9 @@ test('a calendar import explicitly keeps a single normalized snapshot on this br
   assert(!JSON.stringify(first).includes('synthetic-private-uid'));
   const reopened = calendarStorage(profile);
   assert.deepEqual(await reopened.read(), first);
-  await assert.rejects(() => reopened.save({ items: [], skipped: 1 }, 200), /No supported/);
+  await assert.rejects(() => reopened.save({ items: [], skipped: 1 }, first, mayWrite, 200), /No supported/);
   assert.deepEqual(await reopened.read(), first);
-  const replaced = await reopened.save(feed('next-uid', 'Second export'), 300);
+  const replaced = await saveReviewed(reopened, feed('next-uid', 'Second export'), first, 300);
   assert.equal(replaced?.importedAt, 300);
   assert.equal(replaced?.items[0]?.title, 'Second export');
   assert.deepEqual(await db.read(), replaced);
@@ -58,17 +67,45 @@ test('saved calendar deletion compares the full reviewed snapshot in the same tr
     { items: [instant, allDay], skipped: 1 },
   ];
   for (const mutation of mutations) {
-    const reviewed = await tabA.save(original, 100);
-    const replacement = await tabB.save(mutation, 100); // Timestamps deliberately collide.
+    const reviewed = await saveReviewed(tabA, original, await tabA.read(), 100);
+    const replacement = await saveReviewed(tabB, mutation, reviewed, 100); // Timestamps deliberately collide.
+    assert.deepEqual(await tabA.save(original, reviewed, mayWrite, 100), { kind: 'changed', current: replacement });
     assert.deepEqual(await tabA.remove(reviewed), { kind: 'changed', current: replacement });
     assert.deepEqual(await tabB.read(), replacement);
   }
-  const reviewed = await tabA.save(original, 100);
-  const replacement = await tabB.save(original, 101);
+  const reviewed = await saveReviewed(tabA, original, await tabA.read(), 100);
+  const replacement = await saveReviewed(tabB, original, reviewed, 101);
   assert.deepEqual(await tabA.remove(reviewed), { kind: 'changed', current: replacement });
   assert.deepEqual(await tabB.read(), replacement);
   assert.deepEqual(await tabA.remove(replacement), { kind: 'removed' });
   assert.equal(await tabB.read(), null);
+});
+
+test('a first save and a replacement both compare the exact reviewed calendar before writing', async () => {
+  const profile = new IDBFactory();
+  const tabA = calendarStorage(profile);
+  const tabB = calendarStorage(profile);
+  const baseline = feed('synthetic-a', 'Shown calendar');
+  const newer = feed('synthetic-b', 'Newer calendar');
+  const selected = feed('synthetic-c', 'Pending preview');
+  const empty = await tabA.read();
+  const first = await saveReviewed(tabB, baseline, empty, 100);
+  assert.deepEqual(await tabA.save(selected, empty, mayWrite, 100), { kind: 'changed', current: first });
+  const second = await saveReviewed(tabB, newer, first, 100);
+  assert.deepEqual(await tabA.save(selected, first, mayWrite, 100), { kind: 'changed', current: second });
+  assert.deepEqual(await tabA.read(), second);
+
+  let stillVisible = true;
+  const pending = tabA.save(selected, second, () => stillVisible, 100);
+  stillVisible = false;
+  assert.deepEqual(await pending, { kind: 'stale' });
+  assert.deepEqual(await tabB.read(), second);
+
+  assert.deepEqual(await tabB.remove(second), { kind: 'removed' });
+  assert.deepEqual(await tabA.save(selected, second, mayWrite, 100), { kind: 'changed', current: null });
+  const confirmed = await saveReviewed(tabA, selected, null, 100);
+  assert.equal(confirmed.items[0]?.title, 'Pending preview');
+  assert.deepEqual(await tabB.read(), confirmed);
 });
 
 test('saved calendar agenda uses seven calendar dates across a DST change, not seven elapsed days', () => {

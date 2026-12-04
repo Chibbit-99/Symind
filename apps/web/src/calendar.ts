@@ -309,18 +309,31 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
 
   save.addEventListener('click', () => {
     const selected = preview;
-    if (!selected || save.disabled) return;
+    const selectedFile = input.files?.[0];
+    if (!selected || !selectedFile || save.disabled) return;
+    const expected = saved;
+    const selection = change;
+    const session = access;
+    const mayWrite = () => session === access && !section.hidden && saved === expected && change === selection &&
+      preview === selected && input.files?.[0] === selectedFile;
+    let message = 'The calendar selection changed. This tab did not save anything.';
     void store(async db => {
-      const session = access;
-      const result = await db.save(selected);
-      if (session === access) {
+      const result = await db.save(selected, expected, mayWrite);
+      if (result.kind === 'stale') return saved;
+      if (result.kind === 'changed') {
+        message = 'The saved calendar changed in another tab. This tab did not save anything. ' +
+          'Review the current saved copy and choose Save or Replace again.';
+        return result.current;
+      }
+      message = 'Calendar saved on this browser.';
+      if (mayWrite()) {
         preview = undefined;
         input.value = '';
         status.textContent = '';
         list.replaceChildren();
       }
-      return result;
-    }, 'Calendar saved on this browser.');
+      return result.current;
+    }, () => message);
   });
   remove.addEventListener('click', () => {
     if (section.hidden || !saved || remove.disabled) return;
