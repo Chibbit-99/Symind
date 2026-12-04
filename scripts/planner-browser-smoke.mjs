@@ -23,6 +23,7 @@ async function assertOwnerPresentationCleared(page) {
   }
   for (const item of ['draft-groups', 'subjects-summary', 'subjects-status', 'weekly-agenda-days', 'weekly-preferred-status',
     'next-study-status', 'study-block-list', 'study-slot-status', 'draft-capacity', 'study-block-capacity',
+    'subject-rename-scope', 'subject-rename-items',
     'deadline-prep-status', 'deadline-prep-results',
     'calendar-saved-items', 'calendar-saved-meta', 'saved-calendar-agenda-status', 'saved-calendar-agenda-imported',
     'saved-calendar-agenda-items', 'weekly-saved-file-status', 'draft-cleanup-scope', 'draft-cleanup-items', 'manual-planner-copy-status',
@@ -1928,6 +1929,200 @@ try {
     console.log('Browser completed deadline cleanup: explicit local review, cancellation, stale-tab atomicity, scoped removal and lock passed.');
   } finally {
     await cleanupContext.close();
+  }
+
+  const renameContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  try {
+    const offOrigin = [];
+    await renameContext.route('**/*', route => {
+      const requestOrigin = new URL(route.request().url()).origin;
+      if (requestOrigin === origin) return route.continue();
+      offOrigin.push(requestOrigin);
+      return route.abort();
+    });
+    const renamePage = await renameContext.newPage();
+    renamePage.setDefaultTimeout(8_000);
+    await renamePage.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
+    await renamePage.goto(origin);
+    await renamePage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    const startup = () => [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await renamePage.waitForResponse(candidate =>
+        candidate.url() === origin + path && candidate.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await renamePage.getByLabel('Owner access token').fill(token);
+    await Promise.all([...startup(), renamePage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
+    const secondTab = await renameContext.newPage();
+    await secondTab.goto(origin);
+    await secondTab.getByText('Signed in as the owner.', { exact: true }).waitFor();
+    await renamePage.bringToFront();
+
+    const from = 'General science';
+    const to = 'Applied science';
+    const unrelated = 'Literature';
+    const active = 'Synthetic active <rename>';
+    const done = 'Synthetic completed rename';
+    const snoozed = 'Synthetic snoozed rename';
+    const elsewhere = 'Synthetic unrelated rename';
+    const noSubject = 'Synthetic unassigned rename';
+    const late = 'Synthetic concurrent rename join';
+    const unsaved = 'Synthetic unsaved rename input';
+    const form = renamePage.getByRole('form', { name: 'Add a manual deadline', exact: true });
+    const title = form.getByLabel('Title', { exact: true });
+    const subject = form.getByLabel('Subject (optional)', { exact: true });
+    const add = form.getByRole('button', { name: 'Add draft', exact: true });
+    const filter = renamePage.getByLabel('Filter by subject', { exact: true });
+    const renameForm = renamePage.getByRole('form', { name: 'Rename a manual subject', exact: true });
+    const newName = renameForm.getByLabel('New subject name', { exact: true });
+    const prepare = renameForm.getByRole('button', { name: 'Review subject rename', exact: true });
+    const review = renamePage.getByRole('region', { name: 'Review subject rename', exact: true });
+    const cancel = review.getByRole('button', { name: 'Cancel rename', exact: true });
+    const confirm = review.getByRole('button', { name: 'Rename listed deadlines', exact: true });
+    const items = review.getByRole('listitem');
+    const readFromSecondTab = () => secondTab.evaluate(() => new Promise((resolve, reject) => {
+      const open = indexedDB.open('symind-browser-drafts', 1);
+      open.onerror = () => reject(new Error('Synthetic subject draft storage unavailable.'));
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction('planner', 'readonly');
+        const get = tx.objectStore('planner').get('drafts');
+        tx.oncomplete = () => { db.close(); resolve(get.result ?? []); };
+        tx.onabort = () => { db.close(); reject(new Error('Synthetic subject draft read aborted.')); };
+      };
+    }));
+
+    const requestMethods = [];
+    const recordRequest = request => requestMethods.push(request.method());
+    const seed = async (label, group) => {
+      await title.fill(label);
+      await subject.fill(group);
+      await add.press('Enter');
+      await renamePage.getByRole('button', { name: 'Mark done: ' + label, exact: true }).waitFor();
+    };
+    await add.waitFor();
+    renamePage.on('request', recordRequest);
+    try {
+      assert.equal(await renameForm.isVisible(), false);
+      await seed(active, from);
+      await seed(done, from);
+      await seed(snoozed, from);
+      await seed(elsewhere, unrelated);
+      await seed(noSubject, '');
+      await renamePage.getByRole('button', { name: 'Mark done: ' + done, exact: true }).press('Enter');
+      await renamePage.getByRole('button', { name: 'Reopen: ' + done, exact: true }).waitFor();
+      await renamePage.getByRole('button', { name: 'Snooze until tomorrow: ' + snoozed, exact: true }).press('Enter');
+      await renamePage.getByRole('button', { name: 'Unsnooze: ' + snoozed, exact: true }).waitFor();
+      const before = await readFromSecondTab();
+
+      await filter.selectOption(from);
+      await title.fill(unsaved);
+      await newName.fill(unrelated);
+      await prepare.press('Enter');
+      await renamePage.getByText('That subject already exists. Nothing was renamed; merging is not supported.',
+        { exact: true }).waitFor();
+      await assertFocused(newName);
+      await newName.fill(to);
+      await prepare.press('Enter');
+      await assertFocused(cancel);
+      assert.deepEqual(await items.allTextContents(), [
+        active + ' · Due 2027-03-10 · Not completed',
+        done + ' · Due 2027-03-10 · Completed',
+        snoozed + ' · Due 2027-03-10 · Snooze date 2027-03-11',
+      ]);
+      assert.equal(await items.locator('rename').count(), 0);
+      await review.getByText(`Rename “${from}” to “${to}” on these 3 manual deadline(s) in this browser.`, { exact: true }).waitFor();
+      await cancel.press('Enter');
+      await assertFocused(newName);
+      assert.equal(await newName.inputValue(), to);
+      assert.equal(await title.inputValue(), unsaved);
+      assert.deepEqual(await readFromSecondTab(), before);
+
+      await prepare.press('Enter');
+      await filter.selectOption(unrelated);
+      await renamePage.getByText('Subject filter changed. Nothing was renamed.', { exact: true }).waitFor();
+      assert.equal(await review.isVisible(), false);
+      assert.deepEqual(await readFromSecondTab(), before);
+      await filter.selectOption(from);
+      await newName.fill(to);
+      await prepare.press('Enter');
+      await renamePage.locator('#subject-rename-name').evaluate(input => { input.value = 'Synthetic changed destination'; });
+      await confirm.press('Enter');
+      await renamePage.getByText('The selected subject or new name changed. Nothing was renamed; review again.', { exact: true }).waitFor();
+      assert.deepEqual(await readFromSecondTab(), before);
+      await newName.fill(to);
+      await prepare.press('Enter');
+      await assertFocused(cancel);
+      await secondTab.evaluate(({ subject, title }) => new Promise((resolve, reject) => {
+        const open = indexedDB.open('symind-browser-drafts', 1);
+        open.onerror = () => reject(new Error('Synthetic concurrent storage unavailable.'));
+        open.onsuccess = () => {
+          const db = open.result;
+          const tx = db.transaction('planner', 'readwrite');
+          const table = tx.objectStore('planner');
+          const get = table.get('drafts');
+          get.onsuccess = () => table.put([...get.result, {
+            id: 'synthetic-concurrent-source-addition', title, subject, dueDate: '2027-03-10',
+            completed: false, snoozedUntil: null,
+          }], 'drafts');
+          tx.oncomplete = () => { db.close(); resolve(undefined); };
+          tx.onabort = () => { db.close(); reject(new Error('Synthetic concurrent source addition aborted.')); };
+        };
+      }), { subject: from, title: late });
+      const concurrent = await readFromSecondTab();
+      await confirm.press('Enter');
+      await renamePage.getByText('The reviewed subject changed. Nothing was renamed. Reload and review again.', { exact: true }).waitFor();
+      assert.deepEqual(await readFromSecondTab(), concurrent);
+      assert.equal(await title.inputValue(), unsaved);
+      assert.deepEqual(requestMethods, []);
+    } finally {
+      renamePage.off('request', recordRequest);
+    }
+
+    await Promise.all([...startup(), renamePage.reload()]);
+    await renamePage.getByRole('button', { name: 'Mark done: ' + late, exact: true }).waitFor();
+    await filter.selectOption(from);
+    const original = await readFromSecondTab();
+    const expected = original.map(draft => draft.subject === from ? { ...draft, subject: to } : draft);
+    requestMethods.length = 0;
+    renamePage.on('request', recordRequest);
+    try {
+      await title.fill(unsaved);
+      await newName.fill(to);
+      await prepare.press('Enter');
+      assert.equal(await items.count(), 4);
+      await confirm.press('Enter');
+      await renamePage.getByText('Renamed the subject on 4 manual deadline(s) in this browser.', { exact: true }).waitFor();
+      await assertFocused(filter);
+      assert.equal(await filter.inputValue(), to);
+      assert.equal(await title.inputValue(), unsaved);
+      assert.deepEqual(await readFromSecondTab(), expected);
+      assert.deepEqual(requestMethods, []);
+    } finally {
+      renamePage.off('request', recordRequest);
+    }
+    await Promise.all([...startup(), renamePage.reload()]);
+    await renamePage.getByRole('button', { name: 'Reopen: ' + done, exact: true }).waitFor();
+    await filter.selectOption(to);
+    await newName.fill('Synthetic never-confirmed rename');
+    await prepare.press('Enter');
+    await assertFocused(cancel);
+    requestMethods.length = 0;
+    renamePage.on('request', recordRequest);
+    try {
+      await renamePage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+      await assertOwnerPresentationCleared(renamePage);
+      assert.equal(await renamePage.locator('#subject-rename-name').inputValue(), '');
+      await renamePage.locator('#subject-rename-confirm').dispatchEvent('click');
+      assert.deepEqual(await readFromSecondTab(), expected);
+      assert.deepEqual(requestMethods, []);
+    } finally {
+      renamePage.off('request', recordRequest);
+    }
+    assert.deepEqual(offOrigin, []);
+    console.log('Browser manual subject rename: full review, cancellation, atomic stale refusal, reload, lock and zero requests.');
+  } finally {
+    await renameContext.close();
   }
 
   const copyContext = await browser.newContext({ acceptDownloads: true, serviceWorkers: 'block', timezoneId: 'UTC' });
