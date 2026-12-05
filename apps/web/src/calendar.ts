@@ -16,7 +16,7 @@ function label(time: CalendarTime): string {
 }
 
 function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd' | 'allDayLastDate'>)[],
-  use?: (title: string, date: string) => void, showPreviewEnd = false): DocumentFragment {
+  use?: (control: HTMLButtonElement, title: string, date: string) => void, showPreviewEnd = false): DocumentFragment {
   const rows = document.createDocumentFragment();
   for (const item of items) {
     const li = document.createElement('li');
@@ -46,7 +46,7 @@ function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd
       action.type = 'button';
       action.textContent = 'Use in manual planner';
       action.setAttribute('aria-label', 'Use in manual planner: ' + item.title);
-      action.addEventListener('click', () => use(item.title, date));
+      action.addEventListener('click', () => use(action, item.title, date));
       li.append(' · ', action);
     }
     rows.append(li);
@@ -179,8 +179,9 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   const savedMeta = document.getElementById('calendar-saved-meta');
   const savedItems = document.getElementById('calendar-saved-items');
   const storageStatus = document.getElementById('calendar-storage-status');
+  const reviewSaved = document.querySelector<HTMLButtonElement>('#calendar-review-saved');
   if (!section || !input || !status || !list || !save || !clear || !remove || !review || !confirmRemoval ||
-    !cancelRemoval || !savedMeta || !savedItems || !storageStatus) {
+    !cancelRemoval || !savedMeta || !savedItems || !storageStatus || !reviewSaved) {
     return (_visible: boolean) => {};
   }
 
@@ -192,22 +193,27 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   let preview: CalendarPreview | undefined;
   let saved: SavedCalendar | null = null;
   let reviewedRemoval: SavedCalendar | null = null;
+  let staleSource = false;
   const agenda = wireSavedCalendarAgenda(receiveCounts);
   const controls = () => {
     save.textContent = saved ? 'Replace saved calendar' : 'Save calendar on this browser';
-    save.disabled = !ready || busy || !preview?.items.length;
+    save.disabled = !ready || busy || staleSource || !preview?.items.length;
     clear.hidden = !input.files?.length;
     clear.disabled = busy;
     remove.hidden = saved === null;
-    remove.disabled = busy;
+    remove.disabled = busy || staleSource;
+    reviewSaved.hidden = !staleSource;
+    reviewSaved.disabled = busy || !staleSource;
     review.hidden = reviewedRemoval === null;
     confirmRemoval.disabled = busy;
     cancelRemoval.disabled = busy;
     input.disabled = busy;
   };
-  const useSavedDeadline = async (source: SavedCalendar, title: string, date: string) => {
-    if (section.hidden || busy || reviewedRemoval || saved !== source || source.items.length > MAX_CALENDAR_ITEMS) return;
+  const useSavedDeadline = async (control: HTMLButtonElement, source: SavedCalendar, title: string, date: string) => {
+    if (section.hidden || document.visibilityState !== 'visible' || !savedItems.contains(control) ||
+      busy || staleSource || reviewedRemoval || saved !== source || source.items.length > MAX_CALENDAR_ITEMS) return;
     const session = access;
+    let focusReview = false;
     busy = true;
     controls();
     storageStatus.textContent = 'Checking the saved calendar on this browser…';
@@ -215,10 +221,15 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
       // Verify only on an explicit Use action. Another tab may have replaced
       // or deleted the single saved snapshot since these rows were rendered.
       const current = await calendarStorage(window.indexedDB).read();
-      if (session !== access || section.hidden || saved !== source) return;
+      if (session !== access || section.hidden || document.visibilityState !== 'visible' ||
+        !savedItems.contains(control) || saved !== source) return;
       if (!current || current.items.length > MAX_CALENDAR_ITEMS || JSON.stringify(current) !== JSON.stringify(source)) {
+        staleSource = true;
+        focusReview = document.activeElement === control;
+        savedMeta.textContent = 'The last-loaded calendar is out of date.';
+        savedItems.replaceChildren();
         agenda?.unavailable();
-        storageStatus.textContent = 'The saved calendar changed. Reload to review it before copying a deadline.';
+        storageStatus.textContent = 'The saved calendar changed. Review it again before copying a deadline. Nothing was copied.';
         return;
       }
       const outcome = prepare(title, date);
@@ -231,12 +242,17 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
         storageStatus.textContent = 'Could not check the saved calendar. Nothing was copied.';
       }
     } finally {
-      if (session === access) { busy = false; controls(); }
+      if (session === access) {
+        busy = false;
+        controls();
+        if (focusReview && staleSource && document.visibilityState === 'visible') reviewSaved.focus();
+      }
     }
   };
   const showSaved = (value: SavedCalendar | null) => {
-    const rows = value ? render(value.items, (title, date) => { void useSavedDeadline(value, title, date); }) : null;
+    const rows = value ? render(value.items, (control, title, date) => { void useSavedDeadline(control, value, title, date); }) : null;
     saved = value;
+    staleSource = false;
     reviewedRemoval = null;
     agenda?.set(value);
     savedMeta.replaceChildren();
@@ -248,6 +264,39 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     savedMeta.append('Imported ', time, ` · ${counts(value)}`);
     savedItems.append(rows);
   };
+
+  reviewSaved.addEventListener('click', async () => {
+    const available = () => staleSource && !section.hidden && document.visibilityState === 'visible' &&
+      section.contains(reviewSaved);
+    if (!available() || busy || reviewSaved.hidden || reviewSaved.disabled) return;
+    const session = access;
+    const restoreFocus = document.activeElement === reviewSaved;
+    busy = true;
+    controls();
+    storageStatus.textContent = 'Reading the saved calendar on this browser…';
+    try {
+      const current = await calendarStorage(window.indexedDB).read();
+      if (session !== access || !available()) return;
+      if (current && (!Array.isArray(current.items) || current.items.length > MAX_CALENDAR_ITEMS ||
+        !Number.isFinite(new Date(current.importedAt).getTime()))) throw new Error('Saved calendar is invalid.');
+      const focused = document.activeElement;
+      showSaved(current);
+      storageStatus.textContent = current
+        ? 'Saved calendar reviewed. Nothing was copied or changed.'
+        : 'No saved calendar remains in this browser. Nothing was copied or changed.';
+      if (restoreFocus && (focused === reviewSaved || focused === document.body)) storageStatus.focus();
+    } catch {
+      if (session === access && available()) storageStatus.textContent = 'Could not review calendar storage. Nothing was copied or changed.';
+    } finally {
+      if (session === access) {
+        busy = false;
+        controls();
+        if (staleSource && !section.hidden && document.visibilityState !== 'visible') {
+          storageStatus.textContent = 'Review the saved calendar again in this tab. Nothing was copied or changed.';
+        }
+      }
+    }
+  });
 
   input.addEventListener('change', async () => {
     const attempt = ++change;
@@ -369,6 +418,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     access++;
     change++;
     busy = ready = false;
+    staleSource = false;
     preview = undefined;
     saved = null;
     reviewedRemoval = null;
