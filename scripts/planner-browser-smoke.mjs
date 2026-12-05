@@ -4550,9 +4550,17 @@ try {
         await pick();
         await select();
         await trace.evaluate(log => log.reset());
-        await target.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
-        await assertOwnerPresentationCleared(target);
-        await rawConfirm.dispatchEvent('click');
+        const staleConfirm = await confirm.elementHandle();
+        try {
+          await target.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+          await assertOwnerPresentationCleared(target);
+          assert.deepEqual(await staleConfirm.evaluate(el => ({
+            attached: el.isConnected, hidden: Boolean(el.closest('[hidden]')), disabled: el.disabled,
+          })), { attached: true, hidden: true, disabled: true });
+          await staleConfirm.dispatchEvent('click');
+        } finally {
+          await staleConfirm.dispose();
+        }
         assert.deepEqual(await readOps(), []);
         assert.deepEqual(calls, []);
       } finally {
