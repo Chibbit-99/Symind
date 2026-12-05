@@ -23,7 +23,7 @@ type StudyBlockDetails = StudyHours & { title: string; day: string };
 export type StudyBlock = StudyBlockDetails & { id: string };
 export type StudyBlockChange =
   | { kind: 'add'; block: StudyBlock }
-  | { kind: 'remove'; id: string }
+  | { kind: 'remove'; reviewed: StudyBlock; mayWrite: () => boolean }
   | { kind: 'edit'; id: string; expected: StudyBlockDetails; input: StudyBlockDetails };
 export const MAX_WEEK_DEADLINES = 5;
 export type ReviewedStudyWeek = {
@@ -141,9 +141,19 @@ function applyStudyBlockChange(blocks: StudyBlock[], change: StudyBlockChange): 
     return [...blocks, next];
   }
 
+  if (change.kind === 'remove') {
+    const { reviewed } = change;
+    const checked = validateStudyBlock(reviewed);
+    const matches = blocks.filter(block => block.id === reviewed.id);
+    const [current] = matches;
+    if (matches.length !== 1 || !current || !sameBlockDetails(current, reviewed) || !sameBlockDetails(checked, reviewed)) {
+      throw new Error('The reviewed study block changed or is no longer available. Reload and review it again. Nothing was removed.');
+    }
+    return blocks.filter(block => block !== current);
+  }
+
   const current = blocks.find(block => block.id === change.id);
   if (!current) throw new Error('That study block is no longer available. Refresh the list.');
-  if (change.kind === 'remove') return blocks.filter(block => block.id !== current.id);
   if (!sameBlockDetails(current, change.expected)) {
     throw new Error('This study block changed in another tab. Reload before editing it again.');
   }
@@ -547,6 +557,9 @@ export function openDraftStore(factory: IDBFactory): Promise<{
           request.onsuccess = () => {
             const current: StudyBlock[] = request.result ?? [];
             try {
+              if (change?.kind === 'remove' && !change.mayWrite()) {
+                throw new Error('The removal review is no longer current. Nothing was removed.');
+              }
               if ((change?.kind === 'copy' || change?.kind === 'copy-weekly') && !change.mayWrite()) {
                 throw new Error('The copy review is no longer current. Nothing was copied.');
               }
@@ -679,7 +692,9 @@ export function openDraftStore(factory: IDBFactory): Promise<{
             kind: 'rename-subject', from, to: destination, reviewed: reviewed.map(draft => ({ ...draft })), mayWrite,
           });
         },
-        readStudyBlocks: () => accessStudyBlocks(), updateStudyBlocks: change => accessStudyBlocks(change),
+        readStudyBlocks: () => accessStudyBlocks(),
+        updateStudyBlocks: change => accessStudyBlocks(change.kind === 'remove'
+          ? { ...change, reviewed: { ...change.reviewed } } : change),
         copyStudyBlock: ({ source, day, id }, mayWrite) =>
           accessStudyBlocks({ kind: 'copy', source: { ...source }, day, id, mayWrite }),
         copyWeeklyStudyBlock: ({ source, targets }, mayWrite) => {

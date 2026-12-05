@@ -2439,6 +2439,176 @@ try {
     await blockCopyContext.close();
   }
 
+  const removeBlockContext = await browser.newContext({
+    serviceWorkers: 'block', timezoneId: 'UTC', viewport: { width: 320, height: 780 },
+  });
+  try {
+    const target = await removeBlockContext.newPage();
+    target.setDefaultTimeout(8_000);
+    await target.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
+    await target.goto(origin);
+    await target.getByText('Worker connected', { exact: true }).waitFor();
+    await target.getByLabel('Owner access token').fill(token);
+    await target.getByRole('button', { name: 'Sign in', exact: true }).click();
+    const form = target.getByRole('form', { name: 'Add a study block', exact: true });
+    const title = form.getByLabel('Block title', { exact: true });
+    const starts = form.getByLabel('Block start', { exact: true });
+    const original = 'Synthetic reviewed study block';
+    const edited = 'Synthetic changed study block';
+    const unrelated = 'Synthetic unrelated study block';
+    const day = '2027-03-10';
+    const button = (page, action, name, times) => page.getByRole('button', {
+      name: `${action} study block: ${name} · ${day} · ${times}`, exact: true,
+    });
+    const seed = async (name, from, to) => {
+      await title.fill(name);
+      await form.getByLabel('Block date', { exact: true }).fill(day);
+      await starts.fill(from);
+      await form.getByLabel('Block end', { exact: true }).fill(to);
+      await form.getByRole('button', { name: 'Add study block', exact: true }).press('Enter');
+      await button(target, 'Edit', name, from + '–' + to).waitFor();
+      assert.equal(await title.inputValue(), '');
+    };
+    await seed(original, '14:00', '15:00');
+    await seed(unrelated, '11:00', '12:00');
+    const other = await removeBlockContext.newPage();
+    await other.goto(origin);
+    await other.getByText('Worker connected', { exact: true }).waitFor();
+    await button(other, 'Edit', original, '14:00–15:00').waitFor();
+    await target.bringToFront();
+    const read = () => other.evaluate(() => new Promise((resolve, reject) => {
+      const req = indexedDB.open('symind-browser-drafts', 1);
+      req.onerror = () => reject(new Error('Synthetic block list unavailable.'));
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction('planner', 'readonly');
+        const get = tx.objectStore('planner').get('study-blocks');
+        tx.oncomplete = () => { db.close(); resolve(get.result); };
+        tx.onabort = () => { db.close(); reject(new Error('Synthetic block read aborted.')); };
+      };
+    }));
+    const before = await read();
+    await title.fill('Synthetic unsubmitted Add block');
+    await starts.fill('09:30');
+
+    const trace = page => page.evaluateHandle(() => {
+      const transaction = IDBDatabase.prototype.transaction;
+      const put = IDBObjectStore.prototype.put;
+      const records = new WeakMap();
+      const calls = [];
+      IDBDatabase.prototype.transaction = function (...args) {
+        const tx = transaction.apply(this, args);
+        const record = { mode: tx.mode, keys: [] };
+        records.set(tx, record);
+        calls.push(record);
+        return tx;
+      };
+      IDBObjectStore.prototype.put = function (value, key) {
+        records.get(this.transaction)?.keys.push(key);
+        return put.call(this, value, key);
+      };
+      return { calls: () => [...calls], restore: () => {
+        IDBDatabase.prototype.transaction = transaction;
+        IDBObjectStore.prototype.put = put;
+      } };
+    });
+    const ask = async (page, control, selected, times, accept) => {
+      const dialogReady = page.waitForEvent('dialog');
+      const press = control.press('Enter');
+      const dialog = await dialogReady;
+      const type = dialog.type();
+      const message = dialog.message();
+      await (accept ? dialog.accept() : dialog.dismiss());
+      await press;
+      assert.equal(type, 'confirm');
+      assert.equal(message, `Remove this saved study block from this browser?\n\n${selected} · ${day} · ${times} local time`);
+    };
+    await removeBlockContext.setOffline(true);
+    await target.getByText('Browser offline', { exact: true }).waitFor();
+    const requests = [];
+    const observe = request => requests.push(request.method());
+    target.on('request', observe);
+    const stale = button(target, 'Remove', original, '14:00–15:00');
+    const targetTrace = await trace(target);
+    try {
+      await ask(target, stale, original, '14:00–15:00', false);
+      assert.deepEqual(await targetTrace.evaluate(log => log.calls()), []);
+      assert.deepEqual(await read(), before);
+
+      await other.bringToFront();
+      await button(other, 'Edit', original, '14:00–15:00').press('Enter');
+      const edit = other.getByRole('form', { name: 'Edit a study block', exact: true });
+      await edit.getByLabel('Block title', { exact: true }).fill(edited);
+      await edit.getByLabel('Block end', { exact: true }).fill('15:30');
+      await edit.getByRole('button', { name: 'Save block changes', exact: true }).press('Enter');
+      await button(other, 'Remove', edited, '14:00–15:30').waitFor();
+      await target.bringToFront();
+      const changed = before.map(row => row.title === original ? { ...row, title: edited, end: '15:30' } : row);
+      assert.deepEqual(await read(), changed);
+
+      await ask(target, stale, original, '14:00–15:00', true);
+      await target.getByText('The reviewed study block changed or is no longer available. Reload and review it again. Nothing was removed.',
+        { exact: true }).waitFor();
+      assert.deepEqual(await read(), changed);
+      assert.deepEqual(await targetTrace.evaluate(log => log.calls()), [{ mode: 'readwrite', keys: [] }]);
+      assert.equal(await title.inputValue(), 'Synthetic unsubmitted Add block');
+      assert.equal(await starts.inputValue(), '09:30');
+      assert.deepEqual(requests, []);
+
+      const staleHandle = await stale.elementHandle();
+      const unexpected = [];
+      const cancelUnexpected = async dialog => { unexpected.push(dialog.type()); await dialog.dismiss(); };
+      target.on('dialog', cancelUnexpected);
+      try {
+        await target.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+        await assertOwnerPresentationCleared(target);
+        assert.equal(await staleHandle.evaluate(el => el.isConnected), false);
+        await staleHandle.dispatchEvent('click');
+        assert.deepEqual(unexpected, []);
+        assert.deepEqual(await targetTrace.evaluate(log => log.calls()), [{ mode: 'readwrite', keys: [] }]);
+        assert.deepEqual(await read(), changed);
+        assert.deepEqual(requests, []);
+      } finally {
+        target.off('dialog', cancelUnexpected);
+        await staleHandle.dispose();
+      }
+    } finally {
+      target.off('request', observe);
+      await targetTrace.evaluate(log => log.restore());
+      await targetTrace.dispose();
+      await removeBlockContext.setOffline(false);
+    }
+
+    await target.reload();
+    const fresh = button(target, 'Remove', edited, '14:00–15:30');
+    await fresh.waitFor();
+    await title.fill('Synthetic unsubmitted after reload');
+    await starts.fill('09:45');
+    await removeBlockContext.setOffline(true);
+    await target.getByText('Browser offline', { exact: true }).waitFor();
+    const finalCalls = [];
+    const observeFinal = request => finalCalls.push(request.method());
+    target.on('request', observeFinal);
+    const currentTrace = await trace(target);
+    try {
+      await ask(target, fresh, edited, '14:00–15:30', true);
+      await target.getByText('Study block removed from this browser.', { exact: true }).waitFor();
+      assert.equal(await fresh.count(), 0);
+      assert.equal(await title.inputValue(), 'Synthetic unsubmitted after reload');
+      assert.equal(await starts.inputValue(), '09:45');
+      assert.deepEqual(await read(), before.filter(row => row.title === unrelated));
+      assert.deepEqual(await currentTrace.evaluate(log => log.calls()), [{ mode: 'readwrite', keys: ['study-blocks'] }]);
+      assert.deepEqual(finalCalls, []);
+    } finally {
+      target.off('request', observeFinal);
+      await currentTrace.evaluate(log => log.restore());
+      await currentTrace.dispose();
+    }
+    console.log('Browser study block removal: native exact review, Cancel and locked stale row quiet, changed row safely refused and one fresh offline removal.');
+  } finally {
+    await removeBlockContext.close();
+  }
+
   const editContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
   try {
     const externalRequests = [];

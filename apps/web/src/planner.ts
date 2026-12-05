@@ -258,8 +258,14 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       remove.textContent = 'Remove';
       remove.setAttribute('aria-label', `Remove study block: ${detail.textContent}`);
       remove.addEventListener('click', () => {
-        if (!busy && !copySource && window.confirm('Remove this study block from this browser?')) {
-          void apply({ kind: 'remove', id: block.id });
+        const attempt = session;
+        const mayWrite = () => db !== null && attempt === session && !restoring && !editing && !copySource &&
+          !panel.hidden && document.visibilityState === 'visible' && content.contains(remove) &&
+          !remove.closest('[hidden], [inert]');
+        if (busy || !mayWrite()) return;
+        const reviewed = { ...block };
+        if (window.confirm(`Remove this saved study block from this browser?\n\n${describe(reviewed)} local time`) && mayWrite()) {
+          void apply({ kind: 'remove', reviewed, mayWrite });
         }
       });
       const edit = document.createElement('button');
@@ -298,7 +304,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   };
 
   const apply = async (change: StudyBlockChange) => {
-    if (!db || busy || restoring || panel.hidden || copySource) return;
+    if (!db || busy || restoring || panel.hidden || copySource || (change.kind === 'remove' && !change.mayWrite())) return;
     const attempt = session;
     busy = true;
     fieldset.disabled = true;
@@ -306,7 +312,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     status.textContent = '';
     try {
       const blocks = await db.updateStudyBlocks(change);
-      if (attempt !== session) return;
+      if (attempt !== session || (change.kind === 'remove' && !change.mayWrite())) return;
       draw(blocks);
       receive(blocks);
       if (change.kind === 'add') {
@@ -325,7 +331,6 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
           : 'Study block updated in this browser.';
         focusEditButton(change.id);
       } else {
-        if (editing?.id === change.id) closeEdit();
         status.textContent = 'Study block removed from this browser.';
       }
     } catch (error) {
