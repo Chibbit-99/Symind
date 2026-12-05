@@ -14,6 +14,7 @@ export type DraftChange =
   | { kind: 'complete' | 'reopen' | 'unsnooze'; id: string }
   | { kind: 'snooze'; id: string; until: string; today: string };
 export const MAX_DRAFTS = 200;
+export const MAX_DEADLINES_FROM_COPY = 5;
 export type StudyHours = { start: string; end: string };
 const studyHoursKey = 'study-hours';
 const studyBlocksKey = 'study-blocks';
@@ -230,8 +231,27 @@ function apply(drafts: DraftTask[], change: DraftChange): DraftTask[] {
 
 export type ReviewedSubjectRename = { from: string; to: string; reviewed: readonly DraftTask[] };
 type DraftMutation = DraftChange | { kind: 'remove-completed'; reviewed: readonly DraftTask[] } |
+  { kind: 'append-from-copy'; reviewed: readonly DraftInput[]; mayWrite: () => boolean } |
   { kind: 'remove-reviewed'; reviewed: DraftTask; mayWrite: () => boolean } |
   ({ kind: 'rename-subject'; mayWrite: () => boolean } & ReviewedSubjectRename);
+
+function appendReviewedCopy(drafts: DraftTask[], reviewed: readonly DraftInput[]): DraftTask[] {
+  if (!Array.isArray(drafts) || drafts.length > MAX_DRAFTS || [...drafts].some(task => !task || typeof task.id !== 'string')) {
+    throw new Error('The saved deadline list is unavailable. Nothing was added.');
+  }
+  if (drafts.length + reviewed.length > MAX_DRAFTS) {
+    throw new Error('Not enough room for every selected deadline. Nothing was added.');
+  }
+  let result = drafts;
+  for (const input of reviewed) {
+    if (result.some(task => task.id === input.id ||
+      sameDraftDetails(task, input))) {
+      throw new Error('A matching deadline is already saved or appears twice in the selection. Nothing was added.');
+    }
+    result = apply(result, { kind: 'add', input });
+  }
+  return result;
+}
 
 export function validateSubjectRename(from: string, rawDestination: string): string {
   const to = rawDestination.trim();
@@ -467,6 +487,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
   readStudyHours: () => Promise<StudyHours | null>;
   writeStudyHours: (value: StudyHours | null) => Promise<void>;
   update: (change: DraftChange) => Promise<DraftTask[]>;
+  appendDeadlinesFromCopy: (reviewed: readonly DraftInput[], mayWrite: () => boolean) => Promise<DraftTask[]>;
   removeReviewed: (reviewed: DraftTask, mayWrite: () => boolean) => Promise<DraftTask[]>;
   removeCompleted: (reviewed: readonly DraftTask[]) => Promise<DraftTask[]>;
   renameSubject: (review: ReviewedSubjectRename, mayWrite: () => boolean) => Promise<DraftTask[]>;
@@ -499,7 +520,11 @@ export function openDraftStore(factory: IDBFactory): Promise<{
               if (change?.kind === 'remove-reviewed' && !change.mayWrite()) {
                 throw new Error('The removal review is no longer current. Nothing was removed.');
               }
-              output = change?.kind === 'remove-reviewed' ? removeReviewedDeadline(current, change.reviewed) :
+              if (change?.kind === 'append-from-copy' && !change.mayWrite()) {
+                throw new Error('The deadline copy review is no longer current. Nothing was added.');
+              }
+              output = change?.kind === 'append-from-copy' ? appendReviewedCopy(current, change.reviewed) :
+                change?.kind === 'remove-reviewed' ? removeReviewedDeadline(current, change.reviewed) :
                 change?.kind === 'remove-completed' ? removeReviewedCompleted(current, change.reviewed) :
                 change?.kind === 'rename-subject' ? renameReviewedSubject(current, change) :
                 change ? apply(current, change) : current;
@@ -628,6 +653,20 @@ export function openDraftStore(factory: IDBFactory): Promise<{
       }
       resolve({
         read: () => access(), update: change => access(change), prepareManualCopy, restoreManualCopy,
+        appendDeadlinesFromCopy: async (reviewed, mayWrite) => {
+          if (!Array.isArray(reviewed) || reviewed.length < 1 || reviewed.length > MAX_DEADLINES_FROM_COPY) {
+            throw new Error('Choose between one and five deadlines. Nothing was added.');
+          }
+          const copied: DraftInput[] = [];
+          for (const row of reviewed) {
+            if (!row || typeof row.id !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(row.id) || typeof row.title !== 'string' ||
+              typeof row.subject !== 'string' || typeof row.dueDate !== 'string') {
+              throw new Error('The selected deadlines are invalid. Nothing was added.');
+            }
+            copied.push({ id: row.id, ...validateDraftDetails(row) });
+          }
+          return access({ kind: 'append-from-copy', reviewed: copied, mayWrite });
+        },
         removeReviewed: (reviewed, mayWrite) => access({ kind: 'remove-reviewed', reviewed: { ...reviewed }, mayWrite }),
         removeCompleted: async reviewed => {
           if (reviewed.length === 0 || reviewed.length > MAX_DRAFTS) throw new Error(changedCompleted);

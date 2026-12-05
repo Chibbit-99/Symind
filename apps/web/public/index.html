@@ -422,6 +422,22 @@
             <h4>Study blocks in the file</h4>
             <ul id="manual-planner-inspect-blocks"></ul>
             <p id="manual-planner-inspect-more-blocks"></p>
+            <fieldset id="manual-planner-inspect-select" hidden>
+              <legend>Copy individual deadlines into this browser</legend>
+              <p>Choose up to five of the deadlines shown above. Copies are new open, unsnoozed manual deadlines.
+                They do not replace existing items or copy completion, snooze, hours, or study blocks.</p>
+              <div id="manual-planner-inspect-options"></div>
+              <button id="manual-planner-inspect-review-action" type="button" disabled>Review selected deadlines</button>
+            </fieldset>
+            <div id="manual-planner-inspect-review" role="region" aria-labelledby="manual-planner-inspect-review-heading" hidden>
+              <h4 id="manual-planner-inspect-review-heading">Review new local deadlines</h4>
+              <p>Only the listed titles, subjects, and due dates will be copied. Nothing changes unless you confirm.</p>
+              <ul id="manual-planner-inspect-review-rows"></ul>
+              <div class="draft-controls">
+                <button id="manual-planner-inspect-review-cancel" type="button">Cancel deadline copy</button>
+                <button id="manual-planner-inspect-review-confirm" type="button">Add listed deadlines in this browser</button>
+              </div>
+            </div>
           </div>
         </section>
         <section id="manual-planner-restore" aria-labelledby="manual-planner-restore-heading">

@@ -1,8 +1,8 @@
 import {
-  inspectManualPlannerCopy, isLocalDay, localDay, MAX_DRAFTS, MAX_MANUAL_PLANNER_COPY_BYTES, MAX_STUDY_BLOCKS,
+  inspectManualPlannerCopy, isLocalDay, localDay, MAX_DEADLINES_FROM_COPY, MAX_DRAFTS, MAX_MANUAL_PLANNER_COPY_BYTES, MAX_STUDY_BLOCKS,
   openDraftStore, orderedStudyBlocks, overlappingStudyBlocks, tasksForView, validateSubjectRename, weeklyStudyBlockCopyDates,
 } from './planner-store.ts';
-import type { DraftChange, DraftTask, ReviewedSubjectRename, StudyBlock, StudyBlockChange, StudyHours } from './planner-store.ts';
+import type { DraftChange, DraftDetails, DraftTask, ReviewedSubjectRename, StudyBlock, StudyBlockChange, StudyHours } from './planner-store.ts';
 import type { SavedFileDeadlineScope } from './calendar.ts';
 import { MAX_FOCUS_MINUTES } from './focus-timer.ts';
 import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS } from './manual-deadline-ics.ts';
@@ -789,7 +789,9 @@ function wireManualPlannerCopy(panel: HTMLElement) {
   return (next: PlannerStore | null) => { store = next; clear(); };
 }
 
-function wirePlannerCopyInspection(panel: HTMLElement) {
+type AppendCopyDeadlines = (rows: readonly DraftDetails[], mayWrite: () => boolean) => Promise<string>;
+
+function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlines) {
   const chooser = panel.querySelector<HTMLInputElement>('#manual-planner-inspect-file');
   const dismiss = panel.querySelector<HTMLButtonElement>('#manual-planner-inspect-clear');
   const status = panel.querySelector<HTMLElement>('#manual-planner-inspect-status');
@@ -799,16 +801,54 @@ function wirePlannerCopyInspection(panel: HTMLElement) {
   const blocks = panel.querySelector<HTMLElement>('#manual-planner-inspect-blocks');
   const moreDeadlines = panel.querySelector<HTMLElement>('#manual-planner-inspect-more-deadlines');
   const moreBlocks = panel.querySelector<HTMLElement>('#manual-planner-inspect-more-blocks');
-  if (!chooser || !dismiss || !status || !result || !hours || !deadlines || !blocks || !moreDeadlines || !moreBlocks) {
+  const selection = panel.querySelector<HTMLFieldSetElement>('#manual-planner-inspect-select');
+  const options = panel.querySelector<HTMLElement>('#manual-planner-inspect-options');
+  const preview = panel.querySelector<HTMLButtonElement>('#manual-planner-inspect-review-action');
+  const reviewPanel = panel.querySelector<HTMLElement>('#manual-planner-inspect-review');
+  const reviewedRows = panel.querySelector<HTMLElement>('#manual-planner-inspect-review-rows');
+  const cancel = panel.querySelector<HTMLButtonElement>('#manual-planner-inspect-review-cancel');
+  const confirm = panel.querySelector<HTMLButtonElement>('#manual-planner-inspect-review-confirm');
+  if (!chooser || !dismiss || !status || !result || !hours || !deadlines || !blocks || !moreDeadlines || !moreBlocks ||
+    !selection || !options || !preview || !reviewPanel || !reviewedRows || !cancel || !confirm) {
     return () => {};
   }
 
   let generation = 0;
+  let sending = false;
+  let picks: { checked: HTMLInputElement; details: DraftDetails }[] = [];
+  let reviewed: DraftDetails[] | null = null;
+  const selected = () => picks.filter(pick => pick.checked.checked).map(pick => pick.details);
+  const available = () => !panel.hidden && !result.hidden && !selection.hidden && document.visibilityState === 'visible';
+  const updateSelection = () => {
+    const count = selected().length;
+    preview.disabled = sending || count < 1 || count > MAX_DEADLINES_FROM_COPY;
+  };
+  const clearReview = () => {
+    reviewed = null;
+    reviewPanel.hidden = true;
+    reviewedRows.replaceChildren();
+    confirm.disabled = true;
+    cancel.disabled = true;
+  };
+  const setSending = (pending: boolean) => {
+    sending = pending;
+    chooser.disabled = pending;
+    dismiss.disabled = pending;
+    selection.disabled = pending;
+    confirm.disabled = pending || !reviewed;
+    cancel.disabled = confirm.disabled;
+    updateSelection();
+  };
   const clear = () => {
     generation++;
     chooser.value = '';
     dismiss.hidden = true;
     result.hidden = true;
+    selection.hidden = true;
+    picks = [];
+    options.replaceChildren();
+    clearReview();
+    setSending(false);
     status.textContent = '';
     hours.textContent = '';
     moreDeadlines.textContent = '';
@@ -822,7 +862,10 @@ function wirePlannerCopyInspection(panel: HTMLElement) {
     return row;
   });
 
+  const describeDeadline = ({ title, subject, dueDate }: DraftDetails) =>
+    `${title} · Due ${dueDate} · ${subject || 'No subject'}`;
   chooser.addEventListener('change', async () => {
+    if (sending) return;
     const file = chooser.files?.[0];
     clear();
     if (!file || panel.hidden) return;
@@ -840,6 +883,18 @@ function wirePlannerCopyInspection(panel: HTMLElement) {
       const blockRows = copy.blocks.map(({ title, day, start, end }) => `${title} · ${day} · ${start}–${end}`);
       deadlines.replaceChildren(...renderRows(deadlineRows));
       blocks.replaceChildren(...renderRows(blockRows));
+      picks = copy.deadlines.map(({ title, subject, dueDate }, index) => {
+        const details = { title, subject, dueDate };
+        const label = document.createElement('label');
+        const checked = document.createElement('input');
+        checked.type = 'checkbox';
+        label.append(checked, ` ${index + 1}. ${describeDeadline(details)}`);
+        const row = document.createElement('div');
+        row.append(label);
+        options.append(row);
+        return { checked, details };
+      });
+      selection.hidden = picks.length === 0;
       const moreDeadlineCount = copy.deadlineCount - deadlineRows.length;
       const moreBlockCount = copy.blockCount - blockRows.length;
       moreDeadlines.textContent = moreDeadlineCount ? `${moreDeadlineCount} more deadline(s) not shown.` : '';
@@ -855,8 +910,62 @@ function wirePlannerCopyInspection(panel: HTMLElement) {
       }
     }
   });
+  options.addEventListener('change', () => {
+    if (!available() || sending) return;
+    clearReview();
+    updateSelection();
+    const count = selected().length;
+    status.textContent = count > MAX_DEADLINES_FROM_COPY
+      ? 'Choose no more than five deadlines. Nothing was saved.'
+      : `${count} selected. Nothing was saved.`;
+  });
+  preview.addEventListener('click', () => {
+    const rows = selected();
+    if (!available() || sending || preview.disabled || rows.length < 1 || rows.length > MAX_DEADLINES_FROM_COPY) return;
+    reviewed = rows;
+    reviewedRows.replaceChildren(...renderRows(rows.map(describeDeadline)));
+    reviewPanel.hidden = false;
+    confirm.disabled = false;
+    cancel.disabled = false;
+    cancel.focus();
+  });
+  cancel.addEventListener('click', () => {
+    if (!available() || sending || reviewPanel.hidden) return;
+    clearReview();
+    preview.focus();
+    status.textContent = 'Deadline copy canceled. Nothing was saved.';
+  });
+  confirm.addEventListener('click', async () => {
+    const rows = reviewed;
+    const current = generation;
+    const stillReviewed = () => {
+      if (!rows || rows !== reviewed || current !== generation || !available() || reviewPanel.hidden) return false;
+      const now = selected();
+      return now.length === rows.length && now.every((details, index) => details === rows[index]);
+    };
+    if (sending || confirm.disabled || !rows) return;
+    if (!stillReviewed()) {
+      clearReview();
+      updateSelection();
+      if (available()) status.textContent = 'The selection changed. Review it again. Nothing was saved.';
+      return;
+    }
+    setSending(true);
+    const message = await append(rows, stillReviewed);
+    if (current !== generation || !available() || rows !== reviewed) return;
+    const focused = document.activeElement;
+    clearReview();
+    setSending(false);
+    status.textContent = message;
+    if (focused === confirm || focused === document.body) preview.focus();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) return;
+    clearReview();
+    setSending(false);
+  });
   dismiss.addEventListener('click', () => {
-    if (dismiss.hidden || panel.hidden) return;
+    if (dismiss.hidden || panel.hidden || sending) return;
     const restoreFocus = document.activeElement === dismiss;
     clear();
     status.textContent = 'File preview cleared.';
@@ -1007,7 +1116,6 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   }
 
   const showManualCopy = wireManualPlannerCopy(panel);
-  const clearCopyInspection = wirePlannerCopyInspection(panel);
   // The selected option, not its opaque DOM value, distinguishes the
   // unassigned scope (null) from All ('') and real stored subject strings.
   const subjectScope = (): string | null | undefined => {
@@ -1716,6 +1824,36 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     titleInput.focus();
     return 'prepared';
   };
+
+  const clearCopyInspection = wirePlannerCopyInspection(panel, async (rows, mayWrite) => {
+    const stale = 'The deadline copy review is no longer current. Nothing was added.';
+    if (panel.hidden || !mayWrite()) return stale;
+    if (!store || opening || busy || !agendaTasksReady || fieldset.disabled || editing ||
+      snoozing !== null || cleanupReview || renameReview) {
+      return 'Finish or cancel open deadline edits, or wait for pending work, then review again. Nothing was added.';
+    }
+    const attempt = session;
+    busy = true;
+    fieldset.disabled = true;
+    updateCleanupControls();
+    try {
+      const result = await store.appendDeadlinesFromCopy(rows.map(row => ({ ...row, id: crypto.randomUUID() })),
+        () => attempt === session && !panel.hidden && mayWrite());
+      if (attempt !== session || panel.hidden || !mayWrite()) return stale;
+      tasks = result;
+      draw(true);
+      return `${rows.length} new manual deadline(s) added in this browser.`;
+    } catch (error) {
+      if (attempt !== session || panel.hidden || !mayWrite()) return stale;
+      return error instanceof Error ? error.message : 'Could not add the deadlines. Nothing was added.';
+    } finally {
+      if (attempt === session) {
+        busy = false;
+        fieldset.disabled = false;
+        updateCleanupControls();
+      }
+    }
+  });
 
   const clearRestore = wireManualPlannerRestore(panel, async bytes => {
     if (panel.hidden) return 'stale';
