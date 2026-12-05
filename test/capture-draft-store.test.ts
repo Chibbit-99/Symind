@@ -95,7 +95,7 @@ test('capture operations never read, migrate, or write the existing planner data
   t.after(() => planner.close());
   const input = { id: 'synthetic-task', title: 'Existing draft', subject: '', dueDate: '2027-03-10' };
   await planner.update({ kind: 'add', input });
-  await planner.writeStudyHours({ start: '14:00', end: '15:00' });
+  await planner.writeStudyHours({ start: '14:00', end: '15:00' }, null, () => true);
 
   const capture = await openCaptureDraftStore(factory, workspaceA);
   t.after(() => capture.close());

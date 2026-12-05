@@ -37,22 +37,34 @@ function wireStudyHours(panel: HTMLElement, receive: (hours: StudyHours | null) 
   let session = 0;
   let saving = false;
 
-  const draw = (value: StudyHours | null) => {
+  const setSaved = (value: StudyHours | null) => {
     saved = value;
+    clear.disabled = value === null;
+  };
+  const draw = (value: StudyHours | null) => {
+    setSaved(value);
     start.value = value?.start ?? '';
     end.value = value?.end ?? '';
-    clear.disabled = value === null;
   };
 
   const apply = async (value: StudyHours | null) => {
-    if (!db || fieldset.disabled || panel.hidden) return;
+    if (!db || fieldset.disabled || panel.hidden || document.visibilityState !== 'visible') return;
     const attempt = session;
+    const mayWrite = () => attempt === session && db !== null && !panel.hidden && document.visibilityState === 'visible';
     fieldset.disabled = true;
     saving = true;
     status.textContent = '';
     try {
-      await db.writeStudyHours(value);
-      if (attempt !== session) return;
+      const result = await db.writeStudyHours(value, saved, mayWrite);
+      if (!mayWrite() || result.kind === 'stale') return;
+      if (result.kind === 'changed') {
+        setSaved(result.current);
+        receive(result.current);
+        const current = result.current ? `${result.current.start}–${result.current.end}` : 'no saved window';
+        status.textContent = `Saved study hours changed in another tab: ${current}. Nothing was changed here. ` +
+          'Your typed times are unchanged. Review the current window before choosing Save or Clear again.';
+        return;
+      }
       draw(value);
       receive(value);
       status.textContent = value === null
