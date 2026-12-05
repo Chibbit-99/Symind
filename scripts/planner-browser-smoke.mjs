@@ -32,7 +32,7 @@ async function assertOwnerPresentationCleared(page) {
     'saved-calendar-agenda-items', 'weekly-saved-file-status', 'draft-cleanup-scope', 'draft-cleanup-items', 'manual-planner-copy-status',
     'manual-planner-inspect-status', 'manual-planner-inspect-hours', 'manual-planner-inspect-deadlines',
     'manual-planner-inspect-blocks', 'manual-planner-inspect-more-deadlines', 'manual-planner-inspect-more-blocks',
-    'manual-planner-restore-status',
+    'manual-planner-inspect-options', 'manual-planner-inspect-review-rows', 'manual-planner-restore-status',
     'calendar-items', 'canvas-status', 'goal-status', 'goal-review-schedule', 'goal-review-dispatch',
     'today-canvas-deadlines', 'today-canvas-freshness',
     'inbox-items', 'activity-items', 'focus-status', 'practice-target-label', 'practice-target-status',
@@ -4350,6 +4350,225 @@ try {
       await assertOwnerPresentationCleared(target);
     });
     console.log('Browser fresh planner restore: actual reviewed download, atomic empty-only write, cross-tab refusal, no HTTP and stale result lock passed.');
+
+    // A second genuine UI export supplies two selected rows and a third excluded row.
+    await copyPage.bringToFront();
+    await copyPage.reload();
+    await copyPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    await copyPage.getByLabel('Owner access token').fill(token);
+    await copyPage.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await copyPage.getByRole('button', { name: 'Mark done: ' + label, exact: true }).press('Enter');
+    await copyPage.getByRole('button', { name: 'Reopen: ' + label, exact: true }).waitFor();
+    const lateLabel = 'Synthetic second deadline for selected recovery';
+    const excludedLabel = 'Synthetic excluded deadline from the same backup';
+    const addDraft = async (page, result, item) => {
+      await result.getByLabel('Title', { exact: true }).fill(item.title);
+      await result.getByLabel('Subject (optional)', { exact: true }).fill(item.subject);
+      await result.getByLabel('Due date', { exact: true }).fill(item.dueDate);
+      await result.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
+      await page.getByRole('button', { name: 'Mark done: ' + item.title, exact: true }).waitFor();
+    };
+    const late = { title: lateLabel, subject: 'Chemistry', dueDate: '2027-03-11' };
+    const excluded = { title: excludedLabel, subject: 'Writing', dueDate: '2027-03-12' };
+    await addDraft(copyPage, form, late);
+    await addDraft(copyPage, form, excluded);
+    await prepare.press('Enter');
+    await download.waitFor();
+    const [selectiveFile] = await Promise.all([copyPage.waitForEvent('download'), download.press('Enter')]);
+    assert.equal(await selectiveFile.failure(), null);
+    const selectiveBytes = await readFile(await selectiveFile.path());
+    const sourceRows = JSON.parse(selectiveBytes.toString('utf8')).deadlines;
+    assert.deepEqual(sourceRows.map(row => row.title), [label, lateLabel, excludedLabel]);
+
+    await withRestoreTarget(async ({ targetContext, target, form }) => {
+      await target.bringToFront();
+      await target.setViewportSize({ width: 320, height: 780 });
+      const kept = { title: 'Synthetic deadline already in this browser', subject: 'Local', dueDate: '2027-03-09' };
+      await addDraft(target, form, kept);
+      const targetHours = target.getByRole('form', { name: 'Preferred study hours', exact: true });
+      await targetHours.getByLabel('Start time', { exact: true }).fill('10:00');
+      await targetHours.getByLabel('End time', { exact: true }).fill('12:00');
+      await targetHours.getByRole('button', { name: 'Save study hours', exact: true }).press('Enter');
+      await target.locator('#study-hours-status').getByText(/saved in this browser/i).waitFor();
+      const targetBlocks = target.getByRole('form', { name: 'Add a study block', exact: true });
+      await targetBlocks.getByLabel('Block title', { exact: true }).fill('Synthetic retained destination block');
+      await targetBlocks.getByLabel('Block date', { exact: true }).fill('2027-03-09');
+      await targetBlocks.getByLabel('Block start', { exact: true }).fill('10:30');
+      await targetBlocks.getByLabel('Block end', { exact: true }).fill('11:00');
+      await targetBlocks.getByRole('button', { name: 'Add study block', exact: true }).press('Enter');
+      await target.getByRole('button', { name: /^Edit study block: Synthetic retained destination block/ }).waitFor();
+      const dirty = form.getByLabel('Title', { exact: true });
+      await dirty.fill('Still unsaved after copying from backup');
+      const other = await targetContext.newPage();
+      await other.goto(origin);
+      await other.getByRole('button', { name: 'Mark done: ' + kept.title, exact: true }).waitFor();
+      await target.bringToFront();
+      const snapshot = operation => other.evaluate(({ operation, duplicate }) => new Promise((resolve, reject) => {
+        const req = indexedDB.open('symind-browser-drafts', 1);
+        req.onerror = () => reject(new Error('Synthetic backup-copy storage unavailable.'));
+        req.onsuccess = () => {
+          const db = req.result;
+          const tx = db.transaction('planner', operation ? 'readwrite' : 'readonly');
+          const table = tx.objectStore('planner');
+          const drafts = table.get('drafts');
+          const blocks = table.get('study-blocks');
+          const hours = table.get('study-hours');
+          drafts.onsuccess = () => {
+            if (operation === 'insert') table.put([...drafts.result, duplicate], 'drafts');
+            if (operation === 'remove') table.put(drafts.result.filter(row => row.id !== duplicate.id), 'drafts');
+          };
+          tx.oncomplete = () => {
+            db.close();
+            resolve({ drafts: drafts.result, blocks: blocks.result, hours: hours.result });
+          };
+          tx.onabort = () => { db.close(); reject(new Error('Synthetic backup-copy transaction aborted.')); };
+        };
+      }), { operation, duplicate: { id: 'synthetic-late-backup-duplicate', ...late, completed: true, snoozedUntil: null } });
+      const before = await snapshot();
+      const section = target.getByRole('region', { name: 'Inspect a manual planner JSON copy', exact: true });
+      const chooser = section.getByLabel('Choose an original manual planner copy', { exact: true });
+      const first = section.getByRole('checkbox', { name: `1. ${label} · Due 2027-03-10 · General`, exact: true });
+      const last = section.getByRole('checkbox', { name: `2. ${lateLabel} · Due 2027-03-11 · Chemistry`, exact: true });
+      const notChosen = section.getByRole('checkbox', { name: `3. ${excludedLabel} · Due 2027-03-12 · Writing`, exact: true });
+      const preview = section.getByRole('button', { name: 'Review selected deadlines', exact: true });
+      const review = section.getByRole('region', { name: 'Review new local deadlines', exact: true });
+      const cancel = review.getByRole('button', { name: 'Cancel deadline copy', exact: true });
+      const confirm = review.getByRole('button', { name: 'Add listed deadlines in this browser', exact: true });
+      const rawConfirm = section.locator('#manual-planner-inspect-review-confirm');
+      const status = section.getByRole('status');
+      const calls = [];
+      const observe = request => calls.push(request.method());
+      target.on('request', observe);
+      const trace = await target.evaluateHandle(() => {
+        const transaction = IDBDatabase.prototype.transaction;
+        const get = IDBObjectStore.prototype.get;
+        const put = IDBObjectStore.prototype.put;
+        const open = IDBFactory.prototype.open;
+        const records = new WeakMap();
+        const operations = [];
+        IDBDatabase.prototype.transaction = function (...args) {
+          const tx = transaction.apply(this, args);
+          const record = { name: this.name, mode: tx.mode, get: [], put: [] };
+          records.set(tx, record);
+          operations.push(record);
+          return tx;
+        };
+        IDBObjectStore.prototype.get = function (key) {
+          records.get(this.transaction)?.get.push(key);
+          return get.call(this, key);
+        };
+        IDBObjectStore.prototype.put = function (value, key) {
+          records.get(this.transaction)?.put.push(key);
+          return put.call(this, value, key);
+        };
+        IDBFactory.prototype.open = function (...args) { operations.push('open'); return open.apply(this, args); };
+        return { operations: () => operations.slice(), reset: () => { operations.length = 0; }, restore: () => {
+          IDBDatabase.prototype.transaction = transaction;
+          IDBObjectStore.prototype.get = get;
+          IDBObjectStore.prototype.put = put;
+          IDBFactory.prototype.open = open;
+        } };
+      });
+      const readOps = () => trace.evaluate(log => log.operations());
+      const record = put => [{ name: 'symind-browser-drafts', mode: 'readwrite', get: ['drafts'], put }];
+      const pick = async () => {
+        await chooser.setInputFiles({ name: 'synthetic-selective-recovery.json', mimeType: 'application/json', buffer: selectiveBytes });
+        await first.waitFor();
+        assert.equal(await first.isChecked(), false);
+        assert.equal(await last.isChecked(), false);
+        assert.equal(await notChosen.isChecked(), false);
+        assert.equal(await preview.isDisabled(), true);
+      };
+      const select = async () => {
+        await first.check();
+        await last.check();
+        await preview.press('Enter');
+        await assertFocused(cancel);
+        assert.deepEqual(await review.getByRole('listitem').allTextContents(),
+          [`${label} · Due 2027-03-10 · General`, `${lateLabel} · Due 2027-03-11 · Chemistry`]);
+      };
+      try {
+        await pick();
+        await select();
+        await assertNarrowOwnerReflow(target, [section, review]);
+        await cancel.press('Enter');
+        await assertFocused(preview);
+        await rawConfirm.dispatchEvent('click');
+        assert.deepEqual(await readOps(), []);
+
+        await select();
+        await last.evaluate(el => { el.checked = false; });
+        await confirm.press('Enter');
+        await status.getByText('The selection changed. Review it again. Nothing was saved.', { exact: true }).waitFor();
+        assert.equal(await review.isVisible(), false);
+        assert.deepEqual(await readOps(), []);
+
+        await select();
+        await target.evaluate(() => {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+          Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+          document.dispatchEvent(new Event('visibilitychange'));
+        });
+        await rawConfirm.dispatchEvent('click');
+        await target.evaluate(() => {
+          delete document.visibilityState;
+          delete document.hidden;
+          document.dispatchEvent(new Event('visibilitychange'));
+        });
+        assert.equal(await review.isVisible(), false);
+        assert.deepEqual(await readOps(), []);
+
+        await select();
+        await snapshot('insert');
+        const withDuplicate = await snapshot();
+        await confirm.press('Enter');
+        await status.getByText('A matching deadline is already saved or appears twice in the selection. Nothing was added.',
+          { exact: true }).waitFor();
+        assert.deepEqual(await snapshot(), withDuplicate);
+        assert.deepEqual(await readOps(), record([]));
+        await snapshot('remove');
+
+        await select();
+        await trace.evaluate(log => log.reset());
+        await confirm.press('Enter');
+        await status.getByText('2 new manual deadline(s) added in this browser.', { exact: true }).waitFor();
+        const after = await snapshot();
+        assert.deepEqual(after.drafts.slice(0, 1), before.drafts);
+        assert.deepEqual(after.drafts.slice(1).map(({ id: newId, ...task }, index) => {
+          assert.match(newId, /^[0-9a-f-]{36}$/);
+          assert.notEqual(newId, sourceRows[index].id);
+          return task;
+        }), [
+          { title: label, subject: 'General', dueDate: '2027-03-10', completed: false, snoozedUntil: null },
+          { ...late, completed: false, snoozedUntil: null },
+        ]);
+        assert.deepEqual(after.blocks, before.blocks);
+        assert.deepEqual(after.hours, before.hours);
+        assert.equal(await dirty.inputValue(), 'Still unsaved after copying from backup');
+        assert.deepEqual(await readOps(), record(['drafts']));
+
+        await pick();
+        await select();
+        await trace.evaluate(log => log.reset());
+        await target.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+        await assertOwnerPresentationCleared(target);
+        await rawConfirm.dispatchEvent('click');
+        assert.deepEqual(await readOps(), []);
+        assert.deepEqual(calls, []);
+      } finally {
+        await trace.evaluate(log => log.restore());
+        await trace.dispose();
+        target.off('request', observe);
+        await other.close();
+      }
+      await target.reload();
+      await target.getByRole('button', { name: 'Mark done: ' + label, exact: true }).waitFor();
+      await target.getByRole('button', { name: 'Mark done: ' + lateLabel, exact: true }).waitFor();
+      await target.getByRole('button', { name: 'Mark done: ' + kept.title, exact: true }).waitFor();
+      assert.equal(await target.getByRole('button', { name: 'Mark done: ' + excludedLabel, exact: true }).count(), 0);
+    });
+    console.log('Browser selected backup deadlines: true downloaded input, 320px review, late duplicate abort, one local write, no I/O before approval or on lock, reload and separate data retained.');
+
   } finally {
     await copyContext.close();
   }

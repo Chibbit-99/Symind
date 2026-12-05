@@ -9,6 +9,58 @@ import {
 const make = (id: string, dueDate = '2027-03-10', subject = 'Maths') =>
   ({ kind: 'add', input: { id, title: `Practice ${id}`, dueDate, subject } }) as const;
 
+test('reviewed backup deadlines append atomically as new open tasks into occupied storage', async () => {
+  const factory = new IDBFactory();
+  const store = await openDraftStore(factory);
+  const other = await openDraftStore(factory);
+  try {
+    await store.update(make('existing'));
+    await store.update({ kind: 'complete', id: 'existing' });
+    await store.writeStudyHours({ start: '13:00', end: '14:00' });
+    const block = { id: 'kept', title: 'Kept block', day: '2027-03-08', start: '13:00', end: '14:00' };
+    await store.updateStudyBlocks({ kind: 'add', block });
+    const before = await store.read();
+    const first = { id: 'new-first', title: 'Synthetic copied title', subject: '', dueDate: '2027-03-15' };
+    const last = { id: 'new-last', title: 'Synthetic late collision', subject: 'Maths', dueDate: '2027-03-16' };
+    await other.update({ kind: 'add', input: { ...last, id: 'cross-tab' } });
+    const occupied = await other.read();
+    await assert.rejects(store.appendDeadlinesFromCopy([first, last], () => true), /matching deadline/);
+    await assert.rejects(store.appendDeadlinesFromCopy([first, { ...last, id: 'existing', title: 'Other title' }],
+      () => true), /matching deadline/);
+    await assert.rejects(store.appendDeadlinesFromCopy([first, { ...first, id: 'duplicate' }], () => true), /matching deadline/);
+    await assert.rejects(store.appendDeadlinesFromCopy([first], () => false), /no longer current/);
+    await assert.rejects(store.appendDeadlinesFromCopy([], () => true), /between one and five/);
+    await assert.rejects(store.appendDeadlinesFromCopy(Array(6).fill(first), () => true), /between one and five/);
+    await assert.rejects(store.appendDeadlinesFromCopy([first, { ...last, dueDate: '2027-02-29' }], () => true), /valid due date/);
+    assert.deepEqual(await store.read(), occupied);
+
+    const pending = [{ ...first, completed: true, snoozedUntil: '2027-04-01' }];
+    const saved = store.appendDeadlinesFromCopy(pending, () => true);
+    pending[0]!.title = 'Modified after review';
+    const appended = { ...first, completed: false, snoozedUntil: null };
+    assert.deepEqual(await saved, [...occupied, appended]);
+    assert.deepEqual(await other.read(), [...before, occupied.at(-1), appended]);
+    assert.deepEqual(await other.readStudyBlocks(), [block]);
+    assert.deepEqual(await other.readStudyHours(), { start: '13:00', end: '14:00' });
+  } finally {
+    other.close();
+    store.close();
+  }
+});
+
+test('backup deadline append refuses a batch that only partly fits without changing the draft list', async () => {
+  const store = await openDraftStore(new IDBFactory());
+  try {
+    for (let index = 0; index < MAX_DRAFTS - 1; index++) await store.update(make(`capacity-${index}`));
+    const before = await store.read();
+    await assert.rejects(store.appendDeadlinesFromCopy([make('first-cap').input, make('last-cap').input],
+      () => true), /Not enough room/);
+    assert.deepEqual(await store.read(), before);
+  } finally {
+    store.close();
+  }
+});
+
 test('reviewed subject rename changes only the exact bounded named bucket in place', async () => {
   const factory = new IDBFactory();
   const first = await openDraftStore(factory);
