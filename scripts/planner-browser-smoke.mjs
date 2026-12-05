@@ -17,8 +17,8 @@ async function assertFocused(locator) {
 }
 
 async function assertOwnerPresentationCleared(page) {
-  for (const panel of ['desk-nav', 'planner', 'subjects', 'focus-timer', 'practice-target', 'quick-review', 'canvas-connection',
-    'canvas-today', 'school-goal', 'calendar-preview', 'saved-calendar-agenda', 'inbox', 'activity']) {
+  for (const panel of ['desk-nav', 'planner', 'subjects', 'focus-timer', 'practice-target', 'quick-review', 'byok-setup-preview',
+    'canvas-connection', 'canvas-today', 'school-goal', 'calendar-preview', 'saved-calendar-agenda', 'inbox', 'activity']) {
     assert.equal(await page.locator('#' + panel).isVisible(), false, 'Owner panel must be hidden: ' + panel);
   }
   for (const item of ['draft-groups', 'subjects-summary', 'subjects-status', 'weekly-agenda-days', 'weekly-preferred-status',
@@ -4460,6 +4460,7 @@ try {
     await page.goto(origin);
     await page.bringToFront();
     await page.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    assert.equal(await page.locator('#byok-setup-preview').isVisible(), false);
     await page.getByLabel('Owner access token').fill(token);
     const startup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
       const response = await page.waitForResponse(candidate =>
@@ -4662,6 +4663,28 @@ try {
   const editReviewTemp = await mkdtemp(join(tmpdir(), 'symind-review-copy-'));
   try {
     const { page, panel, tools, revealTools, noIo } = await prepareReviewFileBrowser(editReviewContext);
+    const ai = page.getByRole('region', { name: 'AI is off in this build', exact: true });
+    await ai.getByText('No key is needed for the manual planner, Focus timer, or Quick Review.', { exact: true }).waitFor();
+    const aiExample = ai.locator('details');
+    const aiSummary = aiExample.locator('summary');
+    assert.equal(await aiSummary.textContent(), 'See a future AI setup example');
+    assert.equal(await aiExample.evaluate(details => details.open), false);
+    assert.equal(await ai.locator('form, input, textarea, select, button, a[href], [contenteditable]').count(), 0);
+    await aiSummary.press('Enter');
+    await ai.getByText('These are made-up examples. No provider is connected and no study text is shown or sent.', { exact: true }).waitFor();
+    assert.equal(await aiExample.evaluate(details => details.open), true);
+    await assertFocused(aiSummary);
+    assert.deepEqual(await aiExample.locator('code').allTextContents(), [
+      'https://study-provider.example/v1/chat/completions', 'max_completion_tokens', 'max_tokens',
+      'https://study-provider.example/v1/messages', 'max_tokens', 'example-study-model',
+    ]);
+    await assertNarrowOwnerReflow(page, [page.locator('#planner'), ai, aiExample]);
+    await aiSummary.press('Enter');
+    assert.equal(await aiExample.evaluate(details => details.open), false);
+    await aiSummary.press('Enter');
+    assert.equal(await aiExample.evaluate(details => details.open), true);
+    assert.equal(await panel.isVisible(), true);
+    await noIo();
     await revealTools();
     const picker = tools.getByLabel('Open a local review file', { exact: true });
     const edit = tools.getByRole('button', { name: 'Edit a copy', exact: true });
@@ -4772,6 +4795,7 @@ try {
     assert.equal(seenDownloads, 1);
     await noIo();
     console.log('Browser Quick Review edit copy: explicit local download, original and quiz isolation, lock clearing and zero IDB/HTTP.');
+    console.log('Browser AI help: static examples expand by keyboard, owner-gated, 320px reflow and zero network or database work.');
   } finally {
     await editReviewContext.close();
     await rm(editReviewTemp, { recursive: true, force: true });
