@@ -26,7 +26,7 @@ async function assertOwnerPresentationCleared(page) {
     'next-study-status', 'study-block-list', 'study-slot-status', 'draft-capacity', 'study-block-capacity',
     'subject-rename-scope', 'subject-rename-items', 'study-block-copy-source',
     'manual-week-status', 'manual-week-results', 'manual-week-choices', 'draft-search-status',
-    'manual-week-review-scope', 'manual-week-review-rows',
+    'manual-week-review-scope', 'manual-week-review-rows', 'manual-week-effort-list',
     'deadline-prep-status', 'deadline-prep-results',
     'calendar-saved-items', 'calendar-saved-meta', 'saved-calendar-agenda-status', 'saved-calendar-agenda-imported',
     'saved-calendar-agenda-items', 'weekly-saved-file-status', 'draft-cleanup-scope', 'draft-cleanup-items', 'manual-planner-copy-status',
@@ -2526,6 +2526,8 @@ try {
     const preview = week.getByRole('button', { name: 'Preview manual week', exact: true });
     const options = week.getByRole('checkbox');
     const minutes = week.getByRole('spinbutton', { name: 'Minutes per deadline (5–120)', exact: true });
+    const effort = week.getByRole('region', { name: 'Optional time per deadline', exact: true });
+    const efforts = effort.getByRole('spinbutton');
     const skipDate = week.getByRole('combobox', { name: 'Skip a date', exact: true });
     const status = week.getByRole('status');
     const rows = week.getByRole('list', { name: 'Manual weekly suggestions', exact: true }).getByRole('listitem');
@@ -2635,6 +2637,32 @@ try {
       });
       assert.ok(skipBounds.client > 0 && skipBounds.scroll <= skipBounds.client &&
         skipBounds.left >= 0 && skipBounds.right <= skipBounds.width, 'The complete date control must fit at 320px.');
+      assert.equal(await efforts.count(), 3);
+      await weekPage.keyboard.press('Tab');
+      await assertFocused(efforts.first());
+      await assertNarrowOwnerReflow(weekPage, [effort, effort.locator('li').first()]);
+      await efforts.nth(0).fill('15');
+      await efforts.nth(1).fill('45');
+      await preview.press('Enter');
+      assert.deepEqual(await rows.allTextContents(), [
+        orderedLabels[0] + ' · 2027-03-10 · 09:00–09:15 local time · Requested 15 min',
+        orderedLabels[1] + ' · 2027-03-10 · 09:30–10:15 local time · Requested 45 min',
+        orderedLabels[2] + ' · No session fit before the due date. · Requested 30 min',
+      ]);
+      await reviewOpen.press('Enter');
+      assert.match(await review.getByRole('listitem').nth(1).textContent(), /09:30–10:15 local time · Requested 45 min$/);
+      await efforts.nth(1).evaluate(input => { input.value = '46'; });
+      await confirm.press('Enter');
+      await status.getByText('The reviewed plan is no longer current. Nothing was added. Preview it again.', { exact: true }).waitFor();
+      assert.equal(await rows.count(), 0);
+      await efforts.nth(1).fill('121');
+      await preview.press('Enter');
+      assert.equal(await rows.count(), 0);
+      assert.equal(await efforts.nth(1).evaluate(input => input.validity.rangeOverflow), true);
+      await efforts.nth(0).fill('');
+      await efforts.nth(1).fill('');
+      assert.deepEqual(await weekPage.evaluate(() => window.weekTrace.calls), []);
+      assert.deepEqual(requests, []);
 
       await skipDate.selectOption('2027-03-11');
       assert.equal(await rows.count(), 0);
@@ -2759,14 +2787,17 @@ try {
     try {
       await minutes.fill('30');
       await skipDate.selectOption('2027-03-11');
+      await efforts.nth(0).fill('15');
+      await efforts.nth(1).fill('45');
       await preview.press('Enter');
       await reviewOpen.press('Enter');
       await review.getByText(/Skipped 2027-03-11 for this preview\./).waitFor();
+      assert.deepEqual(await weekPage.evaluate(() => window.weekCommitTrace.modes), []);
       await confirm.press('Enter');
       await status.getByText('Added 2 manual study block(s) in this browser. No calendar was changed.', { exact: true }).waitFor();
       assert.equal(await weekPage.locator('#study-block-list li').count(), 3);
-      await weekPage.locator('#study-block-list').getByText(/09:30–10:00/).waitFor();
-      await weekPage.locator('#study-block-list').getByText(/10:00–10:30/).waitFor();
+      await weekPage.locator('#study-block-list').getByText(/09:00–09:15/).waitFor();
+      await weekPage.locator('#study-block-list').getByText(/09:30–10:15/).waitFor();
       assert.deepEqual(await weekPage.evaluate(() => window.weekCommitTrace.modes), ['readwrite']);
       assert.deepEqual(requests, []);
     } finally {
@@ -2777,8 +2808,10 @@ try {
     await chooseAll();
     assert.equal(await weekPage.locator('#study-block-list li').count(), 3);
     assert.equal(await skipDate.inputValue(), '', 'Reload does not keep the reviewed exclusion.');
+    assert.deepEqual(await efforts.evaluateAll(inputs => inputs.map(input => input.value)), ['', '']);
     await skipDate.selectOption('2027-03-11');
     await minutes.fill('5');
+    await efforts.nth(0).fill('10');
     await preview.press('Enter');
     await reviewOpen.press('Enter');
     {
