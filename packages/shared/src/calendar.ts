@@ -33,7 +33,7 @@ type Property = { value: string; parameters: ReadonlyMap<string, string> };
 const noParameters = new Map<string, string>();
 export type CalendarPreview = { items: CalendarItem[]; skipped: number };
 type Instant = Extract<CalendarTime, { kind: 'instant' }>;
-export type CalendarPreviewItem = CalendarItem & { explicitUtcEnd?: Instant };
+export type CalendarPreviewItem = CalendarItem & { explicitUtcEnd?: Instant; allDayLastDate?: string };
 type BrowserCalendarPreview = { items: CalendarPreviewItem[]; skipped: number };
 
 function unfold(bytes: Uint8Array, limits: Limits): string[] {
@@ -169,6 +169,18 @@ function moments(maxNamedDates?: number) {
   };
 }
 
+function lastIncludedDay(end: Property, start: string): string | undefined {
+  if (end.parameters.get('VALUE')?.toUpperCase() !== 'DATE' || end.parameters.has('TZID') ||
+    !/^[0-9]{8}$/.test(end.value)) return undefined;
+  const time = utcFields(end.value);
+  if (time === null) return undefined;
+  // iCalendar DTEND excludes that civil day. UTC arithmetic never depends on a time zone or DST.
+  const day = new Date(time);
+  day.setUTCDate(day.getUTCDate() - 1);
+  const last = day.toISOString().slice(0, 10);
+  return last > start ? last : undefined;
+}
+
 function sourceLink(value: string | undefined): string | null {
   if (!value || value.length > 2048 || !/^https:\/\//i.test(value) || /[\s\\]/.test(value)) return null;
   try {
@@ -189,10 +201,11 @@ export function parseCalendarSnapshot(bytes: Uint8Array, profile: 'standard' | '
   return parseCalendar(bytes, profile === 'pilot' ? PILOT_LIMITS : SNAPSHOT_LIMITS);
 }
 
-function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitUtcEnd = false): BrowserCalendarPreview {
+function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitEnd = false): BrowserCalendarPreview {
   const stack: string[] = [];
   const byId = new Map<string, {
-    sequence: number; item: CalendarItem | null; inactive: boolean; ambiguous?: boolean; explicitUtcEnd?: Instant;
+    sequence: number; item: CalendarItem | null; inactive: boolean; ambiguous?: boolean;
+    explicitUtcEnd?: Instant; allDayLastDate?: string;
   }>();
   const parseMoment = moments(limits.namedDates);
   let current: { fields: Map<string, Property>; duplicate: boolean; end?: Property | null; duration?: boolean } | null = null;
@@ -240,29 +253,32 @@ function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitUtcEnd 
       const item: CalendarItem | null = !inactive && when ? {
         uid, kind, when, title: title || 'Untitled', sourceUrl: sourceLink(get('URL')), sequence,
       } : null;
-      // Only an explicit UTC timed start and a later UTC timed end qualify.
-      const end = entry.end;
-      const endTime = item && !entry.duration && item.when.kind === 'instant' &&
+      const end = entry.duration ? null : entry.end;
+      // UTC timed ends and explicitly bounded all-day spans are preview-only.
+      const endTime = item?.when.kind === 'instant' &&
         date?.value.endsWith('Z') && end?.value.endsWith('Z') ? parseMoment(end) : null;
       const explicitUtcEnd = endTime?.kind === 'instant' && when?.kind === 'instant' &&
         endTime.value > when.value ? endTime : undefined;
+      const allDayLastDate = end && item?.when.kind === 'date' ? lastIncludedDay(end, item.when.value) : undefined;
 
       const id = `${kind}:${uid}`;
       const previous = byId.get(id);
       if (!previous || previous.sequence < sequence) {
-        byId.set(id, { sequence, item, inactive, ...(explicitUtcEnd ? { explicitUtcEnd } : {}) });
+        byId.set(id, { sequence, item, inactive, ...(explicitUtcEnd ? { explicitUtcEnd } : {}),
+          ...(allDayLastDate ? { allDayLastDate } : {}) });
       } else if (previous.sequence === sequence) {
         if (previous.inactive !== inactive ||
           (!inactive && JSON.stringify(previous.item) !== JSON.stringify(item))) previous.ambiguous = true;
         // Conflicting end fields alone invalidate the end, not the base event.
         if (previous.explicitUtcEnd?.value !== explicitUtcEnd?.value) delete previous.explicitUtcEnd;
+        if (previous.allDayLastDate !== allDayLastDate) delete previous.allDayLastDate;
       }
     } else if (!stack.length) {
       throw new Error('Choose a single iCalendar export.');
     } else if (limits.strict && stack.length === 1 && key === 'VERSION') {
       if (version || field.value !== '2.0' || field.parameters.size) throw new Error('Unsupported calendar version.');
       version = true;
-    } else if (includeExplicitUtcEnd && stack.length === 2 && stack[1] === 'VEVENT' && current &&
+    } else if (includeExplicitEnd && stack.length === 2 && stack[1] === 'VEVENT' && current &&
       (key === 'DTEND' || key === 'DURATION')) {
       if (key === 'DURATION') current.duration = true;
       else current.end = current.end === undefined ? field : null;
@@ -275,7 +291,9 @@ function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitUtcEnd 
   const items: CalendarPreviewItem[] = [];
   for (const row of byId.values()) {
     if (!row.item || row.ambiguous) skipped++;
-    else items.push(row.explicitUtcEnd ? { ...row.item, explicitUtcEnd: row.explicitUtcEnd } : row.item);
+    else if (row.explicitUtcEnd) items.push({ ...row.item, explicitUtcEnd: row.explicitUtcEnd });
+    else if (row.allDayLastDate) items.push({ ...row.item, allDayLastDate: row.allDayLastDate });
+    else items.push(row.item);
   }
   return { items, skipped };
 }
