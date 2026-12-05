@@ -5829,12 +5829,17 @@ try {
     const observe = request => calls.push(request.method());
     const timedTitle = 'Synthetic event with explicit end';
     const ambiguousTitle = 'Synthetic event with duplicate end';
+    const allDayTitle = 'Synthetic multi-day break';
+    const duplicateDateTitle = 'Synthetic duplicate date end';
     const endIso = '2027-03-11T00:15:00.000Z';
     const preview = region.locator('#calendar-items');
     const saved = region.locator('#calendar-saved-items');
     const assertSaved = async () => {
       await saved.getByText(timedTitle, { exact: false }).waitFor();
       await saved.getByText(ambiguousTitle, { exact: false }).waitFor();
+      for (const title of [allDayTitle, duplicateDateTitle]) {
+        await saved.getByText(`${title} · 2027-03-10 (all day)`, { exact: true }).waitFor();
+      }
       assert.equal(await saved.locator('time').count(), 0);
       assert.equal((await saved.textContent()).includes(' · Ends '), false);
     };
@@ -5845,7 +5850,12 @@ try {
         'BEGIN:VEVENT', 'UID:explicit-end', 'DTSTART:20270310T230000Z', 'DTEND:20270311T001500Z',
         `SUMMARY:${timedTitle}`, 'END:VEVENT',
         'BEGIN:VEVENT', 'UID:ambiguous-end', 'DTSTART:20270310T230000Z', 'DTEND:20270311T001500Z', 'DTEND:20270311T003000Z',
-        `SUMMARY:${ambiguousTitle}`, 'END:VEVENT', 'END:VCALENDAR', '',
+        `SUMMARY:${ambiguousTitle}`, 'END:VEVENT',
+        'BEGIN:VEVENT', 'UID:all-day-span', 'DTSTART;VALUE=DATE:20270310', 'DTEND;VALUE=DATE:20270312',
+        `SUMMARY:${allDayTitle}`, 'END:VEVENT',
+        'BEGIN:VEVENT', 'UID:duplicate-date-end', 'DTSTART;VALUE=DATE:20270310',
+        'DTEND;VALUE=DATE:20270312', 'DTEND;VALUE=DATE:20270313',
+        `SUMMARY:${duplicateDateTitle}`, 'END:VEVENT', 'END:VCALENDAR', '',
       ].join('\r\n'));
       await region.getByLabel('Choose a calendar export').setInputFiles({
         name: 'synthetic-calendar-ends.ics', mimeType: 'text/calendar', buffer: bytes,
@@ -5857,6 +5867,8 @@ try {
       assert.match(await timed.textContent(), / · Ends /);
       await ambiguous.waitFor();
       assert.equal(await ambiguous.locator('time').count(), 0);
+      await preview.getByText(`${allDayTitle} · 2027-03-10 through 2027-03-11 (all day)`, { exact: true }).waitFor();
+      await preview.getByText(`${duplicateDateTitle} · 2027-03-10 (all day)`, { exact: true }).waitFor();
       await region.getByRole('button', { name: 'Save calendar on this browser', exact: true }).click();
       await region.getByText('Calendar saved on this browser.', { exact: true }).waitFor();
       await assertSaved();
@@ -5882,8 +5894,8 @@ try {
         tx.onabort = () => { database.close(); reject(new Error('Synthetic saved calendar read was aborted.')); };
       };
     }));
-    assert.deepEqual(fields, [['kind', 'sourceUrl', 'title', 'when'], ['kind', 'sourceUrl', 'title', 'when']]);
-    console.log('Browser local calendar: valid explicit UTC end preview only, duplicate omitted, unchanged saved snapshot and zero requests.');
+    assert.deepEqual(fields, Array.from({ length: 4 }, () => ['kind', 'sourceUrl', 'title', 'when']));
+    console.log('Browser local calendar: explicit UTC ends and all-day spans were preview-only, duplicates were omitted, and the local snapshot shape and zero-request gate were unchanged.');
   } finally {
     await eventEndContext.close();
   }

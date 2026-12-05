@@ -15,12 +15,14 @@ function label(time: CalendarTime): string {
   }
 }
 
-function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd'>)[],
+function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd' | 'allDayLastDate'>)[],
   use?: (title: string, date: string) => void, showPreviewEnd = false): DocumentFragment {
   const rows = document.createDocumentFragment();
   for (const item of items) {
     const li = document.createElement('li');
-    li.textContent = `${item.title} · ${item.kind === 'deadline' ? 'Due ' : ''}${label(item.when)}`;
+    const when = showPreviewEnd && item.when.kind === 'date' && item.allDayLastDate
+      ? `${item.when.value} through ${item.allDayLastDate} (all day)` : label(item.when);
+    li.textContent = `${item.title} · ${item.kind === 'deadline' ? 'Due ' : ''}${when}`;
     if (showPreviewEnd && item.explicitUtcEnd) {
       const end = document.createElement('time');
       end.dateTime = item.explicitUtcEnd.value;

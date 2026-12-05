@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { snapshot } from '../apps/web/src/calendar-import-store.ts';
 import { MAX_CALENDAR_BYTES, parseCalendarSnapshot, previewCalendar } from '../packages/shared/src/calendar.ts';
 
 const encode = (s: string) => new TextEncoder().encode(s);
@@ -70,6 +71,56 @@ test('only browser preview shows valid explicit UTC event ends, without guessing
   assert.equal(parsed.items.length, 17);
   assert.deepEqual(parsed.items.filter(item => Object.hasOwn(item, 'explicitUtcEnd')).map(item => [item.uid, item.explicitUtcEnd]),
     [['later', { kind: 'instant', value: '2026-12-05T00:15:00.000Z', timeZone: 'UTC' }]]);
+});
+
+test('only preview shows explicit multi-day all-day spans through the last included Gregorian day', () => {
+  const input = calendar(
+    event('UID:leap-span', 'DTSTART;VALUE=DATE:20240228', 'DTEND;VALUE=DATE:20240301'),
+    event('UID:month-span', 'DTSTART;VALUE=DATE:20260429', 'DTEND;VALUE=date:20260501'),
+    event('UID:year-span', 'DTSTART;VALUE=DATE:20261230', 'DTEND;VALUE=DATE:20270101'),
+    event('UID:single-day', 'DTSTART;VALUE=DATE:20240229', 'DTEND;VALUE=DATE:20240301'),
+    event('UID:missing-end', 'DTSTART;VALUE=DATE:20240228'),
+  );
+  const preview = previewCalendar(input);
+  assert.equal(preview.skipped, 0);
+  assert.deepEqual(preview.items.map(({ uid, allDayLastDate }) => [uid, allDayLastDate]), [
+    ['leap-span', '2024-02-29'], ['month-span', '2026-04-30'], ['year-span', '2026-12-31'],
+    ['single-day', undefined], ['missing-end', undefined],
+  ]);
+  const baseline = calendar(...['leap-span', 'month-span', 'year-span', 'single-day', 'missing-end']
+    .map((uid, index) => event(`UID:${uid}`, 'DTSTART;VALUE=DATE:' +
+      ['20240228', '20260429', '20261230', '20240229', '20240228'][index])));
+  const stamp = 1_800_000_000_000;
+  assert.deepEqual(snapshot(preview, stamp), snapshot(previewCalendar(baseline), stamp));
+  for (const profile of ['standard', 'pilot'] as const) {
+    assert.deepEqual(parseCalendarSnapshot(input, profile), parseCalendarSnapshot(baseline, profile));
+  }
+});
+
+test('omits invalid or conflicting all-day ends without losing otherwise valid event starts', () => {
+  const start = 'DTSTART;VALUE=DATE:20260428';
+  const end = 'DTEND;VALUE=DATE:20260501';
+  const preview = previewCalendar(calendar(
+    event('UID:invalid', start, 'DTEND;VALUE=DATE:20260431'),
+    event('UID:earlier', start, 'DTEND;VALUE=DATE:20260427'),
+    event('UID:equal', start, 'DTEND;VALUE=DATE:20260428'),
+    event('UID:missing-type', start, 'DTEND:20260501'),
+    event('UID:wrong-type', start, 'DTEND:20260501T000000Z'),
+    event('UID:zoned-date', start, 'DTEND;VALUE=DATE;TZID=UTC:20260501'),
+    event('UID:duplicate', start, end, end),
+    event('UID:duration', start, end, 'DURATION:P3D'),
+    event('UID:nested', start, 'BEGIN:VALARM', end, 'END:VALARM'),
+    event('UID:equal-revisions', start, end),
+    event('UID:equal-revisions', start, 'DTEND;VALUE=DATE:20260502'),
+    event('UID:equal-revisions', start, end),
+    event('UID:newer-revision', 'SEQUENCE:1', start, end),
+    event('UID:newer-revision', 'SEQUENCE:2', start, 'DTEND;VALUE=DATE:20260502'),
+    'BEGIN:VTODO\r\nUID:all-day-task\r\nDUE;VALUE=DATE:20260428\r\nDTEND;VALUE=DATE:20260501\r\nEND:VTODO',
+  ));
+  assert.equal(preview.skipped, 0);
+  assert.equal(preview.items.length, 12);
+  assert.deepEqual(preview.items.filter(item => Object.hasOwn(item, 'allDayLastDate'))
+    .map(item => [item.uid, item.allDayLastDate]), [['newer-revision', '2026-05-01']]);
 });
 
 test('keeps the winning event revision while conflicting equal revisions lose only their preview end', () => {
