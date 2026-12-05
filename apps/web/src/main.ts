@@ -106,9 +106,9 @@ function wireServiceState() {
 }
 
 const showServiceOwner = wireServiceState();
-const planner = wirePlanner();
+const focusTimer = wireFocusTimer();
+const planner = wirePlanner(focusTimer.prepareDuration);
 const showCalendar = wireCalendarPreview(planner.prepareCalendarDeadline, planner.showSavedFileDeadlineCounts);
-const showFocusTimer = wireFocusTimer();
 const showQuickReview = wireQuickReview();
 const showPracticeTarget = wirePracticeTarget();
 const showCanvas = wireCanvasConnection();
@@ -162,7 +162,7 @@ async function ownerAccess() {
     showServiceOwner(signedIn);
     planner.show(signedIn);
     showCalendar(signedIn);
-    showFocusTimer(signedIn);
+    focusTimer.show(signedIn);
     showQuickReview(signedIn);
     showPracticeTarget(signedIn);
     showCanvas(signedIn);

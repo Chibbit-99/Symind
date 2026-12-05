@@ -1696,6 +1696,7 @@ try {
     await timerPage.getByLabel('Owner access token').fill(token);
     await timerPage.getByRole('button', { name: 'Sign in' }).click();
     await focus.waitFor();
+    await timerPage.getByText('Worker connected', { exact: true }).waitFor();
     await timerPage.clock.pauseAt(new Date('2027-03-10T12:01:00Z'));
     const time = focus.getByRole('timer');
     const minutes = focus.getByLabel('Focus minutes');
@@ -1713,6 +1714,100 @@ try {
     timerPage.on('request', recordTimerRequest);
     assert.equal(await time.textContent(), '25:00');
     assert.equal(await breakControls.isVisible(), false);
+
+    const blockForm = timerPage.getByRole('form', { name: 'Add a study block', exact: true });
+    const blockTitle = blockForm.getByLabel('Block title', { exact: true });
+    const blockStart = blockForm.getByLabel('Block start', { exact: true });
+    const addBlock = blockForm.getByRole('button', { name: 'Add study block', exact: true });
+    const seedBlock = async (title, from, to) => {
+      await blockTitle.fill(title);
+      await blockForm.getByLabel('Block date', { exact: true }).fill('2027-03-10');
+      await blockStart.fill(from);
+      await blockForm.getByLabel('Block end', { exact: true }).fill(to);
+      await addBlock.press('Enter');
+      await timerPage.getByRole('button', {
+        name: `Edit study block: ${title} · 2027-03-10 · ${from}–${to}`, exact: true,
+      }).waitFor();
+    };
+    const blocks = timerPage.locator('#study-block-list');
+    const useDuration = blocks.getByRole('button', {
+      name: 'Use 35 minutes in Focus timer: Synthetic focus block · 2027-03-10 · 09:00–09:35', exact: true,
+    });
+    await seedBlock('Synthetic focus block', '09:00', '09:35');
+    const detachedDuration = await useDuration.elementHandle();
+    await seedBlock('Synthetic oversized block', '11:00', '13:01');
+    assert.equal(await blocks.getByRole('button', { name: /Use .* in Focus timer/ }).count(), 1);
+    assert.equal(await detachedDuration.evaluate(el => el.isConnected), false);
+    const unchangedBlocks = await blocks.getByRole('listitem').allTextContents();
+    await blockTitle.fill('Synthetic still-unsaved block');
+    await blockStart.fill('08:30');
+    await timerPage.setViewportSize({ width: 320, height: 780 });
+
+    await timerContext.setOffline(true);
+    await timerPage.getByText('Browser offline', { exact: true }).waitFor();
+    const durationTrace = await timerPage.evaluateHandle(() => {
+      const transaction = IDBDatabase.prototype.transaction;
+      const open = IDBFactory.prototype.open;
+      const calls = [];
+      IDBDatabase.prototype.transaction = function (...args) { calls.push('transaction'); return transaction.apply(this, args); };
+      IDBFactory.prototype.open = function (...args) { calls.push('open'); return open.apply(this, args); };
+      return { calls: () => [...calls], restore: () => {
+        IDBDatabase.prototype.transaction = transaction;
+        IDBFactory.prototype.open = open;
+      } };
+    });
+    try {
+      await blockTitle.focus();
+      await detachedDuration.evaluate(el => el.click());
+      await assertFocused(blockTitle);
+      assert.equal(await time.textContent(), '25:00');
+      await useDuration.press('Enter');
+      await assertFocused(minutes);
+      assert.equal(await minutes.inputValue(), '35');
+      assert.equal(await time.textContent(), '35:00');
+      assert.equal(await start.isEnabled(), true);
+      assert.equal(await pause.isEnabled(), false);
+      await timerPage.getByText('Block length prepared in Focus timer. Choose Start there when ready.', { exact: true }).waitFor();
+      await timerPage.clock.fastForward(2_000);
+      assert.equal(await time.textContent(), '35:00', 'Preparing a saved duration must not start the timer.');
+      assert.equal(await timerPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      for (const card of [focus, blocks]) {
+        assert.equal(await card.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+      }
+
+      await start.press('Enter');
+      await timerPage.clock.fastForward(5_000);
+      await useDuration.press('Enter');
+      await assertFocused(useDuration);
+      await timerPage.getByText('Focus timer is not ready. Finish or reset the existing session first.', { exact: true }).waitFor();
+      assert.equal(await time.textContent(), '34:55');
+      await pause.press('Enter');
+      await useDuration.press('Enter');
+      await assertFocused(useDuration);
+      assert.equal(await focus.getByRole('button', { name: 'Resume focus timer' }).isEnabled(), true);
+      assert.equal(await time.textContent(), '34:55');
+      await focus.getByRole('button', { name: 'Resume focus timer' }).press('Enter');
+      await timerPage.clock.fastForward(35 * 60_000);
+      await useDuration.press('Enter');
+      await assertFocused(useDuration);
+      await focus.getByText('Focus session complete.', { exact: true }).waitFor();
+      assert.equal(await time.textContent(), '00:00');
+      assert.equal(await breakControls.isVisible(), true);
+      assert.equal(await breakMinutes.inputValue(), '5');
+      assert.equal(await blockTitle.inputValue(), 'Synthetic still-unsaved block');
+      assert.equal(await blockStart.inputValue(), '08:30');
+      assert.deepEqual(await blocks.getByRole('listitem').allTextContents(), unchangedBlocks);
+      assert.deepEqual(await durationTrace.evaluate(trace => trace.calls()), []);
+      assert.deepEqual(timerRequests, []);
+    } finally {
+      await durationTrace.evaluate(trace => trace.restore());
+      await durationTrace.dispose();
+      await detachedDuration.dispose();
+      await timerContext.setOffline(false);
+      await timerPage.setViewportSize({ width: 360, height: 780 });
+    }
+    const durationBeforeLock = await useDuration.elementHandle();
+    console.log('Browser block duration handoff: explicit keyboard at 320px, offline ready-only, stale/active refusal, drafts unchanged and zero requests/database operations.');
     await minutes.fill('1');
     assert.equal(await time.textContent(), '01:00');
     await start.click();
@@ -1773,6 +1868,10 @@ try {
     await startBreak.press('Enter');
     await timerPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
     await assertOwnerPresentationCleared(timerPage);
+    assert.equal(await durationBeforeLock.evaluate(el => el.isConnected), false);
+    await durationBeforeLock.evaluate(el => el.click());
+    await durationBeforeLock.dispose();
+    assert.equal(await timerPage.locator('#focus-minutes').inputValue(), '25');
     assert.equal(await timerPage.locator('#focus-break-minutes').inputValue(), '5');
     assert.equal(await timerPage.locator('#focus-time').textContent(), '25:00');
     timerPage.off('request', recordTimerRequest);
