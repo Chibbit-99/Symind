@@ -4556,6 +4556,74 @@ try {
     }
     console.log('Browser Quick review: full 240-character prompt and literal answer reflow at 320px.');
 
+    await reviewPage.setViewportSize({ width: 320, height: 780 });
+    const correctionTrace = await reviewPage.evaluateHandle(() => {
+      const open = IDBFactory.prototype.open;
+      const transaction = IDBDatabase.prototype.transaction;
+      const calls = [];
+      IDBFactory.prototype.open = function (...args) { calls.push('open'); return open.apply(this, args); };
+      IDBDatabase.prototype.transaction = function (...args) { calls.push('transaction'); return transaction.apply(this, args); };
+      return { calls: () => [...calls], restore: () => {
+        IDBFactory.prototype.open = open;
+        IDBDatabase.prototype.transaction = transaction;
+      } };
+    });
+    const assertCorrectableLine = async (field, unchanged, selected) => {
+      await assertFocused(field);
+      assert.equal(await field.getAttribute('aria-invalid'), 'true');
+      assert.equal(await field.getAttribute('aria-errormessage'), 'quick-review-status');
+      assert.equal(await field.inputValue(), unchanged);
+      assert.equal(await field.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd)), selected);
+      assert.equal(await body.isVisible(), false);
+      assert.equal(await prompt.textContent(), '');
+      assert.equal(await hint.textContent(), '');
+      await assertScoringHidden();
+    };
+    try {
+      const invalidLine = '  Synthetic second 🌍 missing separator  ';
+      const pasted = 'Synthetic first 🌱 | Synthetic first answer\n\n' + invalidLine + '\nSynthetic third | Synthetic third answer';
+      await input.fill(pasted);
+      await startReview.press('Enter');
+      await panel.getByText('Check line 3: use one separator and up to 240 characters per side.', { exact: true }).waitFor();
+      await assertCorrectableLine(input, pasted, invalidLine);
+      assert.equal(await hints.getAttribute('aria-invalid'), null);
+      await reviewPage.keyboard.insertText('Synthetic second | Synthetic second answer');
+      assert.equal(await input.inputValue(), pasted.replace(invalidLine, 'Synthetic second | Synthetic second answer'));
+      assert.equal(await input.getAttribute('aria-invalid'), null);
+      assert.equal(await input.getAttribute('aria-errormessage'), null);
+      assert.equal(await status.textContent(), '');
+
+      const longHint = 'H'.repeat(241);
+      const pastedHints = 'Synthetic first hint 🌿\n\n' + longHint;
+      await hints.fill(pastedHints);
+      await startReview.press('Enter');
+      await panel.getByText('Check hint line 3: use up to 240 characters without control characters.', { exact: true }).waitFor();
+      await assertCorrectableLine(hints, pastedHints, longHint);
+      assert.equal(await input.getAttribute('aria-invalid'), null);
+      await assertNarrowOwnerReflow(reviewPage, [panel, status]);
+      await initialStructured.press('Enter');
+      assert.equal(await hints.getAttribute('aria-invalid'), null);
+      assert.equal(await hints.getAttribute('aria-errormessage'), null);
+      assert.equal(await status.textContent(), '');
+      await toPaste.press('Enter');
+
+      await input.fill(invalidLine);
+      await startReview.press('Enter');
+      assert.equal(await input.getAttribute('aria-invalid'), 'true');
+      await reviewPage.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+      assert.equal(await input.inputValue(), '');
+      assert.equal(await input.getAttribute('aria-invalid'), null);
+      assert.equal(await input.getAttribute('aria-errormessage'), null);
+      assert.equal(await status.textContent(), '');
+      assert.deepEqual(await correctionTrace.evaluate(trace => trace.calls()), []);
+      assert.deepEqual(requests, []);
+    } finally {
+      await correctionTrace.evaluate(trace => trace.restore());
+      await correctionTrace.dispose();
+      await reviewPage.setViewportSize(reviewViewport);
+    }
+    console.log('Browser Quick Review correction: literal line selection and accessible error at 320px, no early reveal, clearing and zero I/O.');
+
     const pairs = 'Synthetic first | <b>Literal first answer</b>\nSynthetic second\tLiteral second answer';
     await input.fill('Synthetic invalid input');
     await startReview.click();
@@ -4795,6 +4863,15 @@ try {
     assert.equal(await keepMissed.isChecked(), false);
     assert.equal(await hints.inputValue(), '');
     assert.equal(await hint.textContent(), '');
+    await input.fill('Synthetic private malformed text');
+    await startReview.press('Enter');
+    assert.equal(await input.getAttribute('aria-invalid'), 'true');
+    await reviewPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await assertOwnerPresentationCleared(reviewPage);
+    assert.equal(await input.inputValue(), '');
+    assert.equal(await input.getAttribute('aria-invalid'), null);
+    assert.equal(await input.getAttribute('aria-errormessage'), null);
+    assert.equal(await status.textContent(), '');
     console.log('Browser Quick review: literal hints and answers, opt-in retry, keyboard, privacy and lifecycle clearing passed.');
 
     await initialStructured.press('Enter');
