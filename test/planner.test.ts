@@ -61,6 +61,43 @@ test('backup deadline append refuses a batch that only partly fits without chang
   }
 });
 
+test('study block removal requires the exact reviewed row and live approval', async () => {
+  const factory = new IDBFactory();
+  const first = await openDraftStore(factory);
+  const second = await openDraftStore(factory);
+  const original = { id: 'reviewed', title: 'Original study time', day: '2027-03-10', start: '14:00', end: '15:00' };
+  const kept = { ...original, id: 'kept', title: 'Unrelated study time' };
+  const remove = (reviewed: typeof original, mayWrite = () => true) =>
+    first.updateStudyBlocks({ kind: 'remove', reviewed, mayWrite });
+  try {
+    await first.updateStudyBlocks({ kind: 'add', block: original });
+    await first.updateStudyBlocks({ kind: 'add', block: kept });
+    await first.update(make('unrelated-deadline'));
+    await first.writeStudyHours({ start: '13:00', end: '16:00' });
+    const newer = { ...original, title: 'Changed in second tab', end: '15:30' };
+    await second.updateStudyBlocks({ kind: 'edit', id: original.id, expected: original, input: newer });
+    for (const change of [original, { ...newer, title: original.title }, { ...newer, day: '2027-03-11' },
+      { ...newer, start: '13:00' }, { ...newer, end: original.end }, { ...newer, id: 'missing' }]) {
+      await assert.rejects(remove(change), /reviewed study block changed or is no longer available/);
+      assert.deepEqual(await second.readStudyBlocks(), [newer, kept]);
+    }
+    await assert.rejects(remove({ ...newer, id: 'bad id' }), /title and a valid date/);
+    await assert.rejects(remove(newer, () => false), /review is no longer current/);
+    assert.deepEqual(await second.readStudyBlocks(), [newer, kept]);
+
+    const reviewed = { ...newer };
+    const committed = remove(reviewed);
+    reviewed.title = 'Mutation after snapshot';
+    assert.deepEqual(await committed, [kept]);
+    assert.deepEqual(await second.readStudyBlocks(), [kept]);
+    assert.deepEqual((await second.read()).map(task => task.id), ['unrelated-deadline']);
+    assert.deepEqual(await second.readStudyHours(), { start: '13:00', end: '16:00' });
+  } finally {
+    second.close();
+    first.close();
+  }
+});
+
 test('reviewed subject rename changes only the exact bounded named bucket in place', async () => {
   const factory = new IDBFactory();
   const first = await openDraftStore(factory);
@@ -188,7 +225,7 @@ test('a changed or deleted source, late identical target, or full store aborts t
     await first.updateStudyBlocks({ kind: 'add', block: source });
     await other.updateStudyBlocks({ kind: 'edit', id: source.id, expected: source, input: changed });
     await refuses(reviewed, /reviewed study block changed/);
-    await other.updateStudyBlocks({ kind: 'remove', id: source.id });
+    await other.updateStudyBlocks({ kind: 'remove', reviewed: changed, mayWrite: () => true });
     await refuses({ ...reviewed, source: changed }, /no longer available/);
 
     await other.updateStudyBlocks({ kind: 'add', block: source });
@@ -241,7 +278,7 @@ test('weekly copies are all-or-none on stale source, guard, malformed target, ID
     const conflict = { ...source, title: 'Other study period', id: 'late-overlap', day: '2028-01-07', start: '15:30' };
     await other.updateStudyBlocks({ kind: 'add', block: conflict });
     await refuses(review, /overlaps an existing manual study block/);
-    await other.updateStudyBlocks({ kind: 'remove', id: conflict.id });
+    await other.updateStudyBlocks({ kind: 'remove', reviewed: conflict, mayWrite: () => true });
     const adjacent = { ...conflict, id: 'adjacent', start: '16:00', end: '16:30' };
     await other.updateStudyBlocks({ kind: 'add', block: adjacent });
     const before = await other.readStudyBlocks();
@@ -548,7 +585,7 @@ test('parallel study blocks reopen with warnings, and removal does not affect ot
   const reopened = await openDraftStore(factory);
   assert.deepEqual(orderedStudyBlocks(await reopened.readStudyBlocks()), [first, second]);
   assert.deepEqual(overlappingStudyBlocks(first, await reopened.readStudyBlocks()), [second]);
-  const remaining = await reopened.updateStudyBlocks({ kind: 'remove', id: second.id });
+  const remaining = await reopened.updateStudyBlocks({ kind: 'remove', reviewed: second, mayWrite: () => true });
   assert.deepEqual(remaining, [first]);
   assert.deepEqual(overlappingStudyBlocks(first, remaining), []);
   assert.deepEqual((await reopened.read()).map(item => item.id), ['draft']);
@@ -565,7 +602,8 @@ test('invalid, duplicate, stale and over-cap study block writes do not change sa
   await assert.rejects(store.updateStudyBlocks({ kind: 'add', block: { ...block('bad-title'), title: '   ' } }), /title/);
   await assert.rejects(store.updateStudyBlocks({ kind: 'add', block: block('overnight', '22:00', '07:00') }), /same day/);
   await assert.rejects(store.updateStudyBlocks({ kind: 'add', block: block('zero', '16:00', '16:00') }), /same day/);
-  await assert.rejects(store.updateStudyBlocks({ kind: 'remove', id: 'not-found' }), /no longer available/);
+  await assert.rejects(store.updateStudyBlocks({ kind: 'remove', reviewed: { ...first, id: 'not-found' },
+    mayWrite: () => true }), /no longer available/);
   assert.deepEqual(await store.readStudyBlocks(), [first]);
   for (let i = 1; i < MAX_STUDY_BLOCKS; i++) {
     await store.updateStudyBlocks({ kind: 'add', block: block(String(i)) });
@@ -622,7 +660,9 @@ test('invalid, stale or deleted study-block edits never replace or recreate reco
       kind: 'edit', id: initial.id, expected: initial, input: { ...initial, title: 'Stale attempt' },
     }), /changed in another tab/);
     assert.deepEqual(await a.readStudyBlocks(), otherTab);
-    await b.updateStudyBlocks({ kind: 'remove', id: initial.id });
+    const [current] = otherTab;
+    assert(current);
+    await b.updateStudyBlocks({ kind: 'remove', reviewed: current, mayWrite: () => true });
     await assert.rejects(a.updateStudyBlocks({
       kind: 'edit', id: initial.id, expected: initial, input: { ...initial, title: 'Must not reappear' },
     }), /no longer available/);
