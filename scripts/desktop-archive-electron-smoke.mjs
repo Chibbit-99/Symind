@@ -445,6 +445,11 @@ async function runSmoke() {
       });
       await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...key, type: 'keyUp' });
     }
+    async function pressEscape(modifiers = 0) {
+      const key = { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, modifiers };
+      await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...key, type: 'keyDown' });
+      await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...key, type: 'keyUp' });
+    }
     async function deliberateEnter(expected) {
       await pressEnter();
       await expectNotesStatus(expected);
@@ -641,7 +646,16 @@ async function runSmoke() {
       await expectNotesStatus('Note opened.');
       assert.equal(await inNotes("document.querySelector('#note-detail-body').textContent"), 'Outside the date.');
       const beforeClosingDated = bridgeInvocations;
-      await enterOn('#note-close');
+      assert.deepEqual(await inNotes(`[
+        document.activeElement.id, document.querySelector('#note-close').getAttribute('aria-keyshortcuts'),
+      ]`), ['note-detail', 'Escape']);
+      await pressEscape(8); // Chromium's Shift modifier.
+      assert.equal(await inNotes("document.querySelector('#note-detail').hidden"), false);
+      assert.equal(await inNotes(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape', bubbles: true, cancelable: true, isComposing: true,
+      }))`), true);
+      assert.equal(await inNotes("document.querySelector('#note-detail').hidden"), false);
+      await pressEscape();
       await expectNotesStatus('Trial note closed.');
       assert.deepEqual(await visibleTitles(), ['Synthetic note after selected date']);
       assert.deepEqual(await inNotes(`[
@@ -649,7 +663,7 @@ async function runSmoke() {
         document.querySelector('#notes-pages').hidden,
         document.activeElement === document.querySelector('#notes-results li:first-child button'),
       ]`), ['2027-03-15', false, true]);
-      assert.equal(bridgeInvocations, beforeClosingDated, 'Closing the reader does not refresh the date scope or page.');
+      assert.equal(bridgeInvocations, beforeClosingDated, 'Escape does not refresh the date scope or page.');
       await enterOn('#note-day-clear');
       await expectNotesStatus('Showing 30 notes.');
       assert.equal(await inNotes("document.querySelector('#note-day').value"), '');
@@ -726,6 +740,10 @@ async function runSmoke() {
         assert(entered && entered.operation === 'read' && typeof entered.id === 'string');
         assert.equal(bridgeInvocations, beforeHold + 1);
         assert.equal(await inNotes("document.querySelector('#note-search-next').getAttribute('aria-disabled')"), 'true');
+        assert.equal(await inNotes("document.activeElement.id"), 'note-search-next');
+        await pressEscape();
+        assert.equal(await noteTitle(), datedTop[0], 'Escape leaves the current note open during a pending read.');
+        assert.equal(bridgeInvocations, beforeHold + 1);
         await inNotes("document.querySelector('#note-search-next').dispatchEvent(new MouseEvent('click')); undefined;");
         assert.equal(bridgeInvocations, beforeHold + 1, 'A pending read cannot be duplicated.');
         await inNotes(`(() => {
@@ -820,9 +838,13 @@ async function runSmoke() {
       assert.equal((await findState())[0], 'Match 256 of the first 256 listed matches (more exist).');
 
       await findText(literal);
-      const escapeKey = { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 };
-      await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...escapeKey, type: 'keyDown' });
-      await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...escapeKey, type: 'keyUp' });
+      await inNotes("document.querySelector('#note-find-next').focus(); undefined;");
+      assert.equal(await inNotes("document.activeElement.id"), 'note-find-next');
+      await pressEscape();
+      assert.equal(await inNotes("document.querySelector('#note-find-form').hidden"), false);
+      assert.equal(await inNotes("document.querySelector('#note-detail').hidden"), false);
+      await findText(literal);
+      await pressEscape();
       assert.equal(await inNotes("document.activeElement.id"), 'note-find-open');
       assert.deepEqual(await findState(), ['', null, null, bodyToFind]);
       await enterOn('#note-find-open');
@@ -844,8 +866,25 @@ async function runSmoke() {
         return [close.hidden, document.querySelector('#note-edit-form').hidden, document.querySelector('#note-edit-body').value];
       })()`), [true, false, unsavedEdit]);
       assert.equal(bridgeInvocations, beforeFindCalls);
+      await inNotes("document.querySelector('#note-edit-body').focus(); undefined;");
+      await pressEscape();
+      assert.deepEqual(await inNotes(`[
+        document.activeElement.id,
+        document.querySelector('#note-edit-form').hidden,
+        document.querySelector('#note-edit-body').value,
+        document.querySelector('#note-detail').hidden,
+      ]`), ['note-edit-body', false, unsavedEdit, false]);
       await inNotes("document.querySelector('#note-edit-cancel').click()");
       await expectNotesStatus('Draft discarded.');
+      await enterOn('#note-remove');
+      await expectNotesStatus('Review the saved trial note before removing it.');
+      await pressEscape();
+      assert.deepEqual(await inNotes(`[
+        document.activeElement.id,
+        document.querySelector('#note-remove-review').hidden,
+        document.querySelector('#note-detail').hidden,
+      ]`), ['note-remove-cancel', false, false]);
+      await enterOn('#note-remove-cancel');
       await enterOn('#note-find-open');
       await findText(literal);
       await enterOn('#note-remove');
