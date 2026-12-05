@@ -13,6 +13,8 @@ type ParseResult = { ok: true; cards: Card[] } |
 const MAX_TEXT = 5000;
 const MAX_CARDS = 10;
 const MAX_REVIEW_FILE_BYTES = 32 * 1024;
+// A UTF-8 encoding uses at most three bytes per UTF-16 code unit.
+const MAX_TEXT_FILE_BYTES = MAX_TEXT * 3;
 const MAX_FIELD = 240;
 const MAX_HINT_TEXT = MAX_CARDS * MAX_FIELD + (MAX_CARDS - 1) * 2;
 type HintResult = { ok: true; cards: readonly Card[] } |
@@ -111,6 +113,14 @@ export function parseQuickReview(text: string): ParseResult {
     cards.push({ prompt, answer });
   }
   return cards.length === 0 ? { ok: false, code: 'empty' } : { ok: true, cards };
+}
+
+export function parseQuickReviewTextFile(bytes: Uint8Array): readonly Card[] | null {
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_TEXT_FILE_BYTES) return null;
+  try {
+    const parsed = parseQuickReview(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    return parsed.ok ? parsed.cards : null;
+  } catch { return null; }
 }
 
 // Separate positional input: the existing prompt/answer grammar is unchanged.
@@ -531,12 +541,16 @@ export function wireQuickReview() {
       if (fileToolsAvailable()) fileStatus.textContent = 'Clear authored fields before opening a file. Nothing was changed.';
       return;
     }
-    const fileError = 'Choose a valid Symind review JSON file: up to 32 KiB, 1–10 cards, 240 characters per field.';
+    const textFile = /\.(?:txt|tsv)$/i.test(file.name);
+    const maxBytes = textFile ? MAX_TEXT_FILE_BYTES : MAX_REVIEW_FILE_BYTES;
+    const fileError = textFile
+      ? 'Choose a valid UTF-8 review text file: up to 5000 characters, 1–10 pairs, 240 characters per field.'
+      : 'Choose a valid Symind review JSON file: up to 32 KiB, 1–10 cards, 240 characters per field.';
     const rejectFile = () => {
       clearImported();
       fileStatus.textContent = fileError;
     };
-    if (file.size === 0 || file.size > MAX_REVIEW_FILE_BYTES) { rejectFile(); return; }
+    if (file.size === 0 || file.size > maxBytes) { rejectFile(); return; }
     loading = true;
     drawFiles();
     fileStatus.textContent = 'Reading the review file on this device…';
@@ -547,7 +561,7 @@ export function wireQuickReview() {
         clearImported();
         return;
       }
-      const cards = parseQuickReviewFile(bytes);
+      const cards = textFile ? parseQuickReviewTextFile(bytes) : parseQuickReviewFile(bytes);
       if (!cards) { rejectFile(); return; }
       imported = cards;
       loading = false;

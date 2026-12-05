@@ -211,8 +211,11 @@
             <a id="quick-review-file-download" download="symind-quick-review.json" aria-describedby="quick-review-file-warning" hidden>Download review JSON</a>
             <p id="quick-review-file-help">With a blank editor, open a Symind review JSON file up to 32 KiB, with 1–10 cards and
               up to 240 characters per prompt, answer or hint. Opening a file does not start a review.</p>
+            <p id="quick-review-text-help">You can also open a UTF-8 .txt or .tsv file. Use one prompt and answer per line,
+              separated by a tab or a spaced pipe. Text files support up to 5000 characters and 10 pairs, with no hints.</p>
             <label for="quick-review-file-input">Open a local review file</label>
-            <input id="quick-review-file-input" type="file" accept=".json,application/json" aria-describedby="quick-review-file-help">
+            <input id="quick-review-file-input" type="file" accept=".json,.txt,.tsv,application/json,text/plain,text/tab-separated-values"
+              aria-describedby="quick-review-file-help quick-review-text-help">
             <button id="quick-review-file-start" type="button" hidden disabled>Start file review</button>
             <button id="quick-review-file-edit" type="button" aria-describedby="quick-review-copy-warning" hidden disabled>Edit a copy</button>
             <p id="quick-review-copy-warning">Editing shows all answers and hints. It does not start a review or change the original file.</p>
