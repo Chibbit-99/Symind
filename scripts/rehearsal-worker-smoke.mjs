@@ -33,14 +33,18 @@ async function json(path, data) {
   return response.json();
 }
 
+async function login() {
+  const response = await request('/api/owner/login', { token });
+  assert.equal(response.status, 200);
+  cookie = response.headers.get('Set-Cookie').split(';')[0];
+}
+
 const health = await json('/api/health');
 assert.equal(health.service, 'symind');
 assert.equal((await request(todayPath)).status, 401);
 assert.equal((await request(inboxPath)).status, 401);
 assert.equal((await request(activityPath)).status, 401);
-const signIn = await request('/api/owner/login', { token });
-assert.equal(signIn.status, 200);
-cookie = signIn.headers.get('Set-Cookie').split(';')[0];
+await login();
 assert.equal((await request('/api/owner/connections/canvas', {
   action: 'save', url: 'https://other-fixture.instructure.com/feeds/calendars/synthetic-only_123456.ics',
 })).status, 400);
@@ -99,18 +103,43 @@ try {
   const baseline = chemistryFrom(before);
   assert.equal(baseline.due.kind, 'date');
 
-  await runAt(switchAt + quarter, 'deadline_moved');
+  const sessions = db.prepare('SELECT count(*) AS n FROM owner_sessions');
+  assert.equal(sessions.get().n, 1);
+  assert.deepEqual(await json('/api/owner/logout', {}), { authenticated: false });
+  // Keep sending the old cookie only to prove that the server really revoked it.
+  assert.equal((await request(todayPath)).status, 401);
+  assert.equal((await request(inboxPath)).status, 401);
+  cookie = '';
+  assert.equal(sessions.get().n, 0);
+
+  const movedAt = switchAt + quarter;
+  await runAt(movedAt, 'deadline_moved');
+  await trigger(movedAt);
+  await runAt(switchAt + 2 * quarter, 'no_change');
+  assert.equal(sessions.get().n, 0);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM run_history').get().n, 3);
+  const expectedDate = new Date(Date.parse(baseline.due.value) + 86_400_000).toISOString().slice(0, 10);
+  const expectedSource = new URL(baseline.sourceUrl);
+  assert.equal(expectedSource.origin, REHEARSAL_ORIGIN);
+  expectedSource.searchParams.set('month', expectedDate.slice(5, 7));
+  expectedSource.searchParams.set('year', expectedDate.slice(0, 4));
+  const items = db.prepare(`
+    SELECT i.title, i.source_url, r.scheduled_at
+    FROM inbox_items i JOIN run_history r ON r.id = i.run_id
+  `).all();
+  assert.deepEqual(items.map(row => ({ ...row })), [{
+    title: 'Deadline moved: ' + baseline.title, source_url: expectedSource.href, scheduled_at: movedAt,
+  }]);
+  console.log('Local synthetic Cron completed with no owner session; exactly one source-linked change survived replay and a quiet check.');
+
+  await login();
   const after = chemistryFrom(await json(todayPath));
-  assert.equal(after.due.kind, 'date');
-  assert.equal(Date.parse(after.due.value) - Date.parse(baseline.due.value), 86_400_000);
+  assert.deepEqual(after.due, { kind: 'date', value: expectedDate });
+  assert.equal(after.sourceUrl, expectedSource.href);
   const inbox = await json(inboxPath);
   assert.equal(inbox.entries.length, 1);
+  assert.equal(inbox.entries[0].title, items[0].title);
   assert.equal(inbox.entries[0].sourceUrl, after.sourceUrl);
-  assert.equal(new URL(after.sourceUrl).origin, REHEARSAL_ORIGIN);
-  await trigger(switchAt + quarter);
-  await runAt(switchAt + 2 * quarter, 'no_change');
-  assert.equal((await json(inboxPath)).entries.length, 1);
-  assert.equal(db.prepare('SELECT count(*) AS n FROM run_history').get().n, 3);
   const activity = (await json(activityPath)).entries;
   assert.deepEqual(activity.map(row => row.outcome), ['quiet', 'updated', 'baseline']);
   assert.deepEqual(activity.map(row => row.scheduledAt),
