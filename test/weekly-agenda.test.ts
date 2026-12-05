@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { DraftTask, StudyBlock } from '../apps/web/src/planner-store.ts';
-import { manualAgendaForWeek, unallocatedPreferredMinutes } from '../apps/web/src/weekly-agenda.ts';
+import { agendaDeadlinesForSubject, agendaSubjectChoices, manualAgendaForWeek, unallocatedPreferredMinutes } from '../apps/web/src/weekly-agenda.ts';
 
 test('weekly manual agenda has seven date-only slots across year and daylight-saving boundaries', () => {
   assert.deepEqual(
@@ -91,4 +91,29 @@ test('preferred time deliberately uses wall-clock minutes on a spring transition
     if (previous === undefined) delete process.env.TZ;
     else process.env.TZ = previous;
   }
+});
+
+test('weekly subjects filter only available manual deadlines without mixing literal names and unassigned', () => {
+  const day = '2027-03-10';
+  const drafts = [
+    deadline('blank', day),
+    deadline('similar', day, { subject: 'Unassigned deadlines' }),
+    deadline('literal-key', day, { subject: 'all' }),
+    deadline('snoozed', day, { subject: 'Hidden', snoozedUntil: '2027-03-11' }),
+    deadline('outside', '2027-03-17', { subject: 'Outside range' }),
+  ];
+  const days = manualAgendaForWeek(drafts, [block('study', day, '16:00')], new Date(2027, 2, 10, 9));
+  const [first] = days;
+  assert(first);
+  assert.deepEqual(agendaSubjectChoices(days), [
+    { key: 'all', label: 'All subjects' },
+    { key: 'unassigned', label: 'Unassigned deadlines' },
+    { key: 'subject:all', label: 'Subject: all' },
+    { key: 'subject:Unassigned deadlines', label: 'Subject: Unassigned deadlines' },
+  ]);
+  assert.deepEqual(agendaDeadlinesForSubject(first, 'unassigned').map(task => task.id), ['blank']);
+  assert.deepEqual(agendaDeadlinesForSubject(first, 'subject:Unassigned deadlines').map(task => task.id), ['similar']);
+  assert.deepEqual(agendaDeadlinesForSubject(first, 'subject:all').map(task => task.id), ['literal-key']);
+  assert.equal(agendaDeadlinesForSubject(first, 'all').length, 3);
+  assert.deepEqual(first.blocks.map(row => row.id), ['study']);
 });
