@@ -4872,6 +4872,17 @@ try {
     assert.equal(await input.getAttribute('aria-invalid'), null);
     assert.equal(await input.getAttribute('aria-errormessage'), null);
     assert.equal(await status.textContent(), '');
+
+    // The correction check locks this tab. Explicitly reopen a clean review
+    // editor before the independent structured-draft lifecycle check below.
+    await reviewPage.getByLabel('Owner access token').fill(token);
+    await reviewPage.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await panel.waitFor();
+    assert.equal(await input.isVisible(), true);
+    assert.equal(await input.inputValue(), '');
+    assert.equal(await input.getAttribute('aria-invalid'), null);
+    assert.equal(await input.getAttribute('aria-errormessage'), null);
+    assert.equal(await status.textContent(), '');
     console.log('Browser Quick review: literal hints and answers, opt-in retry, keyboard, privacy and lifecycle clearing passed.');
 
     await initialStructured.press('Enter');
