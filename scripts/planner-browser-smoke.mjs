@@ -7541,38 +7541,176 @@ try {
     assert.equal(await due.inputValue(), '2027-03-10');
 
     const other = await handoffContext.newPage();
+    const rereview = handoffCalendar.getByRole('button', { name: 'Review saved calendar again', exact: true });
+    const storedTime = handoffCalendar.locator('#calendar-saved-meta time');
+    const savedAt = await storedTime.getAttribute('datetime');
+    const pendingFile = handoffCalendar.getByLabel('Choose a calendar export', { exact: true });
+    const pendingPreview = 'Synthetic preview remains separate from saved calendar review';
+    const dirtyTitle = 'Synthetic unsent planner text preserved during calendar review';
+    assert.equal(await rereview.isVisible(), false);
+    const oldUse = await selectUse(newer).elementHandle();
     try {
+      await other.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
       await other.goto(origin);
-      await calendarRegion(other).getByRole('button', { name: 'Use in manual planner: ' + newer, exact: true }).waitFor();
+      const there = calendarRegion(other);
+      await there.getByRole('button', { name: 'Use in manual planner: ' + newer, exact: true }).waitFor();
       await selectFile(other, latest);
       await waitPreview(other, latest);
-      await calendarRegion(other).getByRole('button', { name: 'Replace saved calendar' }).click();
-      await calendarRegion(other).getByRole('button', { name: 'Use in manual planner: ' + latest, exact: true }).waitFor();
-      await selectUse(newer).press('Enter');
-      await handoffCalendar.getByText('The saved calendar changed. Reload to review it before copying a deadline.',
-        { exact: true }).waitFor();
-      assert.equal(await title.inputValue(), '');
-      await agendaStatus.getByText('This tab could not verify the saved calendar. Review Calendar files.', { exact: true }).waitFor();
-      assert.equal(await weeklyFileStatus.textContent(), 'This tab could not verify saved-file deadline counts.');
-      assert.equal(await weeklyFile('2027-03-13').textContent(), '');
-      assert.equal(await weeklyFile('2027-03-13').isVisible(), false);
-      assert.equal(await agendaItems.getByRole('listitem').count(), 0);
-      assert.equal(await recheckDates.isDisabled(), true);
-      await calendarRegion(other).getByRole('button', { name: 'Remove saved calendar', exact: true }).press('Enter');
-      await calendarRegion(other).getByRole('button', { name: 'Confirm removal', exact: true }).press('Enter');
-      await calendarRegion(other).getByText('Saved calendar removed.', { exact: true }).waitFor();
-      await other.getByRole('region', { name: 'Saved calendar deadlines · next 7 days' })
-        .getByText('No saved calendar to show.', { exact: true }).waitFor();
-      assert.equal(await other.locator('#weekly-saved-file-status').textContent(),
-        'No saved calendar file. No saved-file deadline counts.');
-      assert.equal(await other.locator('#weekly-agenda-days [data-saved-file-day]:not([hidden])').count(), 0);
-      await selectUse(newer).press('Enter');
-      await handoffCalendar.getByText('The saved calendar changed. Reload to review it before copying a deadline.',
-        { exact: true }).waitFor();
-      assert.equal(await title.inputValue(), '');
+      await there.getByRole('button', { name: 'Replace saved calendar' }).click();
+      await there.getByRole('button', { name: 'Use in manual planner: ' + latest, exact: true }).waitFor();
+      assert.equal(await there.locator('#calendar-saved-meta time').getAttribute('datetime'), savedAt);
+      await handoffPage.bringToFront();
+      await selectFile(handoffPage, pendingPreview);
+      await waitPreview(handoffPage, pendingPreview);
+      await title.fill(dirtyTitle);
+      const fileName = await pendingFile.inputValue();
+      const previewText = await handoffCalendar.locator('#calendar-items').textContent();
+      const trace = await handoffPage.evaluateHandle(() => {
+        const transaction = IDBDatabase.prototype.transaction;
+        const get = IDBObjectStore.prototype.get;
+        const records = new WeakMap();
+        const calls = [];
+        IDBDatabase.prototype.transaction = function (...args) {
+          const tx = transaction.apply(this, args);
+          const record = { database: this.name, mode: tx.mode, keys: [] };
+          records.set(tx, record);
+          calls.push(record);
+          return tx;
+        };
+        IDBObjectStore.prototype.get = function (key) {
+          records.get(this.transaction)?.keys.push(key);
+          return get.call(this, key);
+        };
+        return { calls: () => [...calls], reset: () => { calls.length = 0; }, restore: () => {
+          IDBDatabase.prototype.transaction = transaction;
+          IDBObjectStore.prototype.get = get;
+        } };
+      });
+      const read = { database: 'symind-calendar-import', mode: 'readonly', keys: ['snapshot'] };
+      const ops = () => trace.evaluate(probe => probe.calls());
+      const stillDirty = async () => {
+        assert.equal(await title.inputValue(), dirtyTitle);
+        assert.equal(await due.inputValue(), '2027-03-10');
+        assert.equal(await pendingFile.inputValue(), fileName);
+        assert.equal(await handoffCalendar.locator('#calendar-items').textContent(), previewText);
+      };
+      const changed = 'The saved calendar changed. Review it again before copying a deadline. Nothing was copied.';
+      try {
+        await selectUse(newer).press('Enter');
+        await handoffCalendar.getByText(changed, { exact: true }).waitFor();
+        await assertFocused(rereview);
+        await stillDirty();
+        await agendaStatus.getByText('This tab could not verify the saved calendar. Review Calendar files.', { exact: true }).waitFor();
+        assert.equal(await weeklyFileStatus.textContent(), 'This tab could not verify saved-file deadline counts.');
+        assert.equal(await weeklyFile('2027-03-13').textContent(), '');
+        assert.equal(await weeklyFile('2027-03-13').isVisible(), false);
+        assert.equal(await agendaItems.getByRole('listitem').count(), 0);
+        assert.equal(await recheckDates.isDisabled(), true);
+        assert.equal(await saved.getByRole('listitem').count(), 0);
+        assert.equal(await handoffCalendar.getByRole('button', { name: 'Replace saved calendar', exact: true }).isDisabled(), true);
+        assert.equal(await handoffCalendar.getByRole('button', { name: 'Remove saved calendar', exact: true }).isDisabled(), true);
+        assert.equal(await oldUse.evaluate(el => el.isConnected), false);
+        await oldUse.dispatchEvent('click');
+        assert.deepEqual(await ops(), [read]);
+
+        await rereview.press('Enter');
+        await handoffCalendar.getByText('Saved calendar reviewed. Nothing was copied or changed.', { exact: true }).waitFor();
+        await assertFocused(handoffCalendar.locator('#calendar-storage-status'));
+        await selectUse(latest).waitFor();
+        assert.equal(await selectUse(newer).count(), 0);
+        assert.equal(await rereview.isVisible(), false);
+        await agendaItems.getByText(latest + ' · Due 2027-03-13 (all day)', { exact: true }).waitFor();
+        assert.equal(await weeklyFile('2027-03-13').textContent(), 'Saved-file deadlines: 2.');
+        assert.deepEqual(await ops(), [read, read]);
+        await stillDirty();
+
+        await other.bringToFront();
+        await there.getByRole('button', { name: 'Remove saved calendar', exact: true }).press('Enter');
+        await there.getByRole('button', { name: 'Confirm removal', exact: true }).press('Enter');
+        await there.getByText('Saved calendar removed.', { exact: true }).waitFor();
+        await other.getByRole('region', { name: 'Saved calendar deadlines · next 7 days' })
+          .getByText('No saved calendar to show.', { exact: true }).waitFor();
+        assert.equal(await other.locator('#weekly-saved-file-status').textContent(),
+          'No saved calendar file. No saved-file deadline counts.');
+        assert.equal(await other.locator('#weekly-agenda-days [data-saved-file-day]:not([hidden])').count(), 0);
+        await handoffPage.bringToFront();
+        await selectUse(latest).press('Enter');
+        await handoffCalendar.getByText(changed, { exact: true }).waitFor();
+        await rereview.waitFor();
+        await stillDirty();
+        assert.deepEqual(await ops(), [read, read, read]);
+        await rereview.press('Enter');
+        await handoffCalendar.getByText('No saved calendar remains in this browser. Nothing was copied or changed.',
+          { exact: true }).waitFor();
+        await agendaStatus.getByText('No saved calendar to show.', { exact: true }).waitFor();
+        assert.equal(await weeklyFileStatus.textContent(), 'No saved calendar file. No saved-file deadline counts.');
+        assert.equal(await saved.getByRole('listitem').count(), 0);
+        assert.equal(await rereview.isVisible(), false);
+        await stillDirty();
+        assert.deepEqual(await ops(), [read, read, read, read]);
+
+        // Separately seed another stale review with normal user actions.
+        await handoffCalendar.getByRole('button', { name: 'Save calendar on this browser', exact: true }).press('Enter');
+        await selectUse(pendingPreview).waitFor();
+        await other.bringToFront();
+        await other.reload();
+        await there.getByRole('button', { name: 'Use in manual planner: ' + pendingPreview, exact: true }).waitFor();
+        await there.getByRole('button', { name: 'Remove saved calendar', exact: true }).press('Enter');
+        await there.getByRole('button', { name: 'Confirm removal', exact: true }).press('Enter');
+        await there.getByText('Saved calendar removed.', { exact: true }).waitFor();
+        await handoffPage.bringToFront();
+        await trace.evaluate(probe => probe.reset());
+        await selectUse(pendingPreview).press('Enter');
+        await handoffCalendar.getByText(changed, { exact: true }).waitFor();
+        assert.deepEqual(await ops(), [read]);
+
+        // Hold the actual next readonly open so Lock and a duplicate action
+        // happen before a real result can settle.
+        await handoffPage.evaluate(() => {
+          const open = IDBFactory.prototype.open;
+          IDBFactory.prototype.open = function (name, ...args) {
+            const real = open.call(this, name, ...args);
+            if (name !== 'symind-calendar-import') return real;
+            IDBFactory.prototype.open = open;
+            const held = {};
+            real.onsuccess = () => {
+              const db = real.result;
+              const close = db.close.bind(db);
+              db.close = () => { close(); window.syntheticCalendarReviewClosed = true; };
+              held.result = db;
+              window.releaseSavedCalendarReview = () => held.onsuccess?.();
+            };
+            real.onerror = () => held.onerror?.();
+            return held;
+          };
+        });
+        const heldControl = await rereview.elementHandle();
+        try {
+          await rereview.press('Enter');
+          await handoffPage.waitForFunction(() => typeof window.releaseSavedCalendarReview === 'function');
+          assert.equal(await rereview.isDisabled(), true);
+          await heldControl.dispatchEvent('click');
+          assert.deepEqual(await ops(), [read]);
+          await handoffPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+          await assertOwnerPresentationCleared(handoffPage);
+          await heldControl.dispatchEvent('click');
+          await handoffPage.evaluate(() => window.releaseSavedCalendarReview());
+          await handoffPage.waitForFunction(() => window.syntheticCalendarReviewClosed === true);
+          assert.deepEqual(await ops(), [read, read]);
+          await assertOwnerPresentationCleared(handoffPage);
+          assert.equal(await handoffPage.locator('#calendar-storage-status').textContent(), '');
+          assert.equal(await handoffPage.locator('#calendar-review-saved').isVisible(), false);
+          assert.equal(await handoffPage.locator('#draft-form [name=title]').inputValue(), '');
+        } finally { await heldControl.dispose(); }
+      } finally {
+        await trace.evaluate(probe => probe.restore());
+        await trace.dispose();
+      }
     } finally {
+      await oldUse.dispose();
       await other.close();
     }
+    console.log('Browser calendar re-review: same-time replacement and removal, one explicit readonly key read each, separate previews and dirty input kept, duplicate/lock ignored.');
     assert.deepEqual(actions, [], 'Manual calendar handoff and explicit local Add must not use the network.');
     handoffPage.off('request', observe);
 
