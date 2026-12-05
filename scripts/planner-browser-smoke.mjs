@@ -24,7 +24,7 @@ async function assertOwnerPresentationCleared(page) {
   for (const item of ['draft-groups', 'subjects-summary', 'subjects-status', 'weekly-agenda-days', 'weekly-preferred-status', 'weekly-agenda-subject-status',
     'weekly-agenda-navigation-status',
     'next-study-status', 'study-block-list', 'study-slot-status', 'draft-capacity', 'study-block-capacity',
-    'subject-rename-scope', 'subject-rename-items', 'study-block-copy-source',
+    'subject-rename-scope', 'subject-rename-items', 'study-block-copy-source', 'study-block-copy-weekly-dates',
     'manual-week-status', 'manual-week-results', 'manual-week-choices', 'draft-search-status',
     'manual-week-review-scope', 'manual-week-review-rows', 'manual-week-effort-list', 'manual-week-explanation-rows',
     'deadline-prep-status', 'deadline-prep-results',
@@ -2115,6 +2115,10 @@ try {
     const copyDate = confirmForm.getByLabel('Copy date', { exact: true });
     const confirm = confirmForm.getByRole('button', { name: 'Copy study block', exact: true });
     const cancel = confirmForm.getByRole('button', { name: 'Cancel copy', exact: true });
+    const copyCount = confirmForm.getByRole('combobox', { name: 'Number of copies', exact: true });
+    const previewWeekly = confirmForm.getByRole('button', { name: 'Preview weekly copies', exact: true });
+    const weeklyCopy = confirmForm.getByRole('region', { name: 'Review weekly copies', exact: true });
+    const confirmWeekly = weeklyCopy.getByRole('button', { name: 'Add listed weekly copies', exact: true });
     const form = copyPage.getByRole('form', { name: 'Add a study block', exact: true });
     const title = form.getByLabel('Block title', { exact: true });
     const start = form.getByLabel('Block start', { exact: true });
@@ -2195,6 +2199,94 @@ try {
       assert.deepEqual(await read(), after);
       await cancel.press('Enter');
 
+      const oldViewport = copyPage.viewportSize();
+      await copyPage.setViewportSize({ width: 320, height: 780 });
+      const trace = await copyPage.evaluateHandle(() => {
+        const transaction = IDBDatabase.prototype.transaction;
+        const open = IDBFactory.prototype.open;
+        const counts = [];
+        IDBDatabase.prototype.transaction = function (stores, mode, ...args) {
+          counts.push(mode ?? 'readonly'); return transaction.call(this, stores, mode, ...args);
+        };
+        IDBFactory.prototype.open = function (...args) { counts.push('open'); return open.apply(this, args); };
+        return { counts: () => [...counts], reset: () => { counts.length = 0; }, restore: () => {
+          IDBDatabase.prototype.transaction = transaction;
+          IDBFactory.prototype.open = open;
+        } };
+      });
+      const expectedDates = ['2027-03-19', '2027-03-26', '2027-04-02'];
+      const weeklyPreview = async () => {
+        await copyDate.fill(expectedDates[0]);
+        await previewWeekly.press('Enter');
+        assert.deepEqual(await weeklyCopy.getByRole('listitem').allTextContents(),
+          expectedDates.map(day => `${day} · ${clock} local time`));
+      };
+      let afterWeekly = after;
+      try {
+        await sourceCopy.press('Enter');
+        await copyCount.selectOption('3');
+        await weeklyPreview();
+        await assertFocused(cancel);
+        assert.equal(await confirm.isVisible(), false);
+        await assertNarrowOwnerReflow(copyPage, [confirmForm, weeklyCopy]);
+        await copyDate.evaluate(date => { date.value = '2027-03-20'; });
+        await confirmWeekly.press('Enter');
+        await copyPage.getByText('Copy choices changed. Preview the weekly dates again. Nothing was copied.', { exact: true }).waitFor();
+        assert.equal(await weeklyCopy.isVisible(), false);
+        await assertFocused(copyDate);
+        assert.deepEqual(await trace.evaluate(log => log.counts()), []);
+        await weeklyPreview();
+        await cancel.press('Enter');
+        await assertFocused(sourceCopy);
+        assert.deepEqual(await trace.evaluate(log => log.counts()), []);
+        assert.deepEqual(await read(), after);
+
+        await sourceCopy.press('Enter');
+        await copyCount.selectOption('3');
+        await weeklyPreview();
+        const conflict = { ...original, id: 'synthetic-later-weekly-overlap', title: 'Synthetic later-week conflict',
+          day: expectedDates[2], start: '15:30' };
+        const setConflict = addConflict => other.evaluate(({ conflict, addConflict }) => new Promise((resolve, reject) => {
+          const open = indexedDB.open('symind-browser-drafts', 1);
+          open.onerror = () => reject(new Error('Synthetic other-tab blocks unavailable.'));
+          open.onsuccess = () => {
+            const db = open.result, tx = db.transaction('planner', 'readwrite');
+            const table = tx.objectStore('planner'), request = table.get('study-blocks');
+            request.onsuccess = () => table.put(addConflict ? [...request.result, conflict] :
+              request.result.filter(block => block.id !== conflict.id), 'study-blocks');
+            tx.oncomplete = () => { db.close(); resolve(); };
+            tx.onabort = () => { db.close(); reject(new Error('Synthetic cross-tab weekly conflict aborted.')); };
+          };
+        }), { conflict, addConflict });
+        await setConflict(true);
+        await confirmWeekly.press('Enter');
+        await copyPage.getByText('A weekly copy overlaps an existing manual study block. None were added.', { exact: true }).waitFor();
+        assert.deepEqual(await read(), [...after, conflict]);
+        assert.deepEqual(await trace.evaluate(log => log.counts()), ['readwrite']);
+        await setConflict(false);
+        await trace.evaluate(log => log.reset());
+
+        await weeklyPreview();
+        assert.deepEqual(await trace.evaluate(log => log.counts()), []);
+        await confirmWeekly.press('Enter');
+        await copyPage.getByText('Added 3 weekly copies in this browser. The original is unchanged.', { exact: true }).waitFor();
+        await assertFocused(copyButton(expectedDates[0]));
+        afterWeekly = await read();
+        const added = afterWeekly.slice(after.length);
+        assert.equal(new Set(added.map(block => block.id)).size, 3);
+        assert.deepEqual(added.map(({ title, day, start, end }) => ({ title, day, start, end })),
+          expectedDates.map(day => ({ title: blockTitle, day, start: '15:00', end: '16:00' })));
+        assert.deepEqual(afterWeekly.slice(0, after.length), after);
+        assert.equal(await title.inputValue(), 'Synthetic unsubmitted Add block');
+        assert.equal(await start.inputValue(), '10:00');
+        assert.deepEqual(await trace.evaluate(log => log.counts()), ['readwrite']);
+        assert.deepEqual(requests, []);
+      } finally {
+        await trace.evaluate(log => log.restore());
+        await trace.dispose();
+        if (oldViewport) await copyPage.setViewportSize(oldViewport);
+      }
+
       await sourceCopy.press('Enter');
       await copyDate.fill('2027-03-13');
       const newerTitle = 'Synthetic newer source in another tab';
@@ -2214,7 +2306,7 @@ try {
       await confirm.press('Enter');
       await copyPage.getByText('The reviewed study block changed or is no longer available. Nothing was copied. Reload and review again.',
         { exact: true }).waitFor();
-      assert.deepEqual(await read(), after.map(block => block.id === original.id ? { ...block, title: newerTitle } : block));
+      assert.deepEqual(await read(), afterWeekly.map(block => block.id === original.id ? { ...block, title: newerTitle } : block));
       assert.deepEqual(requests, []);
     } finally {
       copyPage.off('request', observe);
@@ -2225,6 +2317,9 @@ try {
     const persisted = await read();
     await copiedCopy.press('Enter');
     await copyDate.fill('2027-03-13');
+    await copyCount.selectOption('2');
+    await previewWeekly.press('Enter');
+    await weeklyCopy.waitFor();
     requests.length = 0;
     copyPage.on('request', observe);
     try {
@@ -2232,6 +2327,8 @@ try {
       await assertOwnerPresentationCleared(copyPage);
       assert.equal(await copyPage.locator('#study-block-copy-date').inputValue(), '');
       await copyPage.locator('#study-block-copy-form').dispatchEvent('submit');
+      await copyPage.locator('#study-block-copy-weekly-confirm').dispatchEvent('click');
+      assert.equal(await copyPage.locator('#study-block-copy-count').inputValue(), '1');
       assert.deepEqual(await read(), persisted);
       assert.deepEqual(requests, []);
     } finally {
