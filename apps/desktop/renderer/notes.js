@@ -381,12 +381,20 @@
     });
   });
 
-  close.addEventListener('click', () => {
+  const closeReader = () => {
     if (pending || editing() || close.hidden || !readingNote()) return;
     const returnFocus = noteOpener?.isConnected && results.contains(noteOpener) && !noteOpener.disabled ? noteOpener : recent;
     clearReader();
     say('Trial note closed.');
     returnFocus.focus();
+  };
+  close.addEventListener('click', closeReader);
+  detail.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat ||
+      event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !detail.contains(document.activeElement) ||
+      pending || editing() || removal || !findForm.hidden || close.hidden || !readingNote()) return;
+    event.preventDefault();
+    closeReader();
   });
 
   edit.addEventListener('click', () => {
