@@ -4395,6 +4395,8 @@ try {
     assert.equal(await answer.textContent(), '');
     assert.equal(await retryMissed.isVisible(), false);
     assert.equal(await retryMissed.isDisabled(), true);
+    assert.equal(await panel.locator('#quick-review-missed-prepare').isVisible(), false);
+    assert.equal(await panel.locator('#quick-review-missed-download').getAttribute('href'), null);
     await panel.getByRole('button', { name: 'Start over' }).click();
     assert.equal(await status.textContent(), '');
     assert.equal(await input.inputValue(), '');
@@ -4497,7 +4499,11 @@ try {
     assert.equal(await retryMissed.isVisible(), false);
     assert.equal(await keepMissed.isChecked(), false);
     await finishWithOptedInMiss();
+    await panel.getByRole('button', { name: 'Prepare missed cards file', exact: true }).press('Enter');
+    await panel.getByRole('link', { name: 'Download missed cards JSON', exact: true }).waitFor();
     await reviewPage.evaluate(() => { window.dispatchEvent(new Event('pagehide')); });
+    assert.equal(await panel.locator('#quick-review-missed-download').getAttribute('href'), null);
+    assert.equal(await panel.locator('#quick-review-missed-status').textContent(), '');
     assert.equal(await body.isVisible(), false);
     assert.equal(await prompt.textContent(), '');
     assert.equal(await answer.textContent(), '');
@@ -4708,6 +4714,73 @@ try {
     assert.equal(await link.isVisible(), false);
     assert.equal(await tools.locator('#quick-review-file-download').getAttribute('href'), null);
     assert.equal(downloadEvents, 1);
+    await noIo();
+
+    await panel.getByRole('button', { name: 'Use pasted pairs instead', exact: true }).press('Enter');
+    const pairs = panel.getByLabel('Review pairs', { exact: true });
+    const keep = panel.getByRole('checkbox', { name: 'Keep missed cards in this tab for one optional retry round', exact: true });
+    const start = panel.getByRole('button', { name: 'Start review', exact: true });
+    const reveal = panel.getByRole('button', { name: 'Reveal answer', exact: true });
+    const got = panel.getByRole('button', { name: 'Got it', exact: true });
+    const needs = panel.getByRole('button', { name: 'Needs practice', exact: true });
+    const missedPrepare = panel.getByRole('button', { name: 'Prepare missed cards file', exact: true });
+    const missedStatus = panel.locator('#quick-review-missed-status');
+    const missedLink = panel.locator('#quick-review-missed-download');
+    await pairs.fill('Synthetic first recall cue | Synthetic first recall answer\n' +
+      'Synthetic recalled cue | Synthetic recalled answer\nSynthetic last recall cue | Synthetic last recall answer');
+    await panel.getByLabel('Optional hints', { exact: true }).fill('Synthetic first hidden hint\n\nSynthetic last hidden hint');
+    await panel.getByRole('checkbox', { name: 'Swap prompts and answers', exact: true }).check();
+    await keep.check();
+    await start.press('Enter');
+    assert.equal(await missedPrepare.isVisible(), false);
+    await panel.getByRole('button', { name: 'Come back to this card', exact: true }).press('Enter');
+    await reveal.press('Enter');
+    await got.press('Enter');
+    await reveal.press('Enter');
+    await needs.press('Enter');
+    await reveal.press('Enter');
+    await needs.press('Enter');
+    await panel.getByText('Review complete. Got it: 1. Needs practice: 2.', { exact: true }).waitFor();
+    assert.equal(await missedLink.getAttribute('href'), null);
+    assert.equal(downloadEvents, 1);
+    await missedPrepare.press('Enter');
+    await assertFocused(missedLink);
+    assert.equal(await missedStatus.textContent(), 'Missed-card file ready. Nothing has been downloaded.');
+    assert.equal(downloadEvents, 1);
+    await assertNarrowOwnerReflow(page, [panel, panel.locator('#quick-review-missed-file'), panel.locator('#quick-review-missed-warning')]);
+    const [missed] = await Promise.all([page.waitForEvent('download'), missedLink.press('Enter')]);
+    assert.equal(missed.suggestedFilename(), 'symind-missed-review.json');
+    const exact = JSON.parse(await readFile(await missed.path(), 'utf8'));
+    assert.deepEqual(exact, { kind: 'symind-quick-review', version: 1, cards: [
+      { prompt: 'Synthetic first recall answer', answer: 'Synthetic first recall cue' },
+      { prompt: 'Synthetic last recall answer', answer: 'Synthetic last recall cue' },
+    ] });
+    assert.equal(downloadEvents, 2);
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      try { document.dispatchEvent(new Event('visibilitychange')); } finally { delete document.hidden; }
+    });
+    assert.equal(await missedLink.getAttribute('href'), null);
+    assert.equal(await missedStatus.textContent(), '');
+    await missedPrepare.press('Enter');
+    await panel.getByRole('button', { name: 'Retry missed cards', exact: true }).press('Enter');
+    assert.equal(await missedLink.getAttribute('href'), null);
+    await missedLink.dispatchEvent('click');
+    assert.equal(downloadEvents, 2);
+    assert.equal(await panel.locator('#quick-review-prompt').textContent(), 'Synthetic first recall answer');
+    await panel.getByRole('button', { name: 'Clear review', exact: true }).press('Enter');
+    await pairs.fill('Synthetic pending cue | Synthetic pending answer');
+    await keep.check();
+    await start.press('Enter');
+    await reveal.press('Enter');
+    await needs.press('Enter');
+    await missedPrepare.press('Enter');
+    await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await page.locator('#quick-review-missed-download').dispatchEvent('click');
+    await assertOwnerPresentationCleared(page);
+    assert.equal(await page.locator('#quick-review-missed-download').getAttribute('href'), null);
+    assert.equal(await page.locator('#quick-review-missed-status').textContent(), '');
+    assert.equal(downloadEvents, 2);
     await noIo();
   } finally {
     await exportReviewContext.close();

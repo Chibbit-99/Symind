@@ -200,10 +200,19 @@ export function scoreQuickReview(review: Review | null, choice: 'got' | 'needs-p
       ...(retryQueue ? { retryQueue } : {}) };
 }
 
+function missedQuickReviewCards(review: Review | null): Card[] | null {
+  if (review?.kind !== 'done' || !review.retryQueue?.length || review.retryQueue.length > MAX_CARDS) return null;
+  return review.retryQueue.toSorted((a, b) => a.position - b.position).map(({ card }) => card);
+}
+
 export function retryQuickReview(review: Review | null): Review | null {
-  if (review?.kind !== 'done' || !review.retryQueue?.length) return review;
-  const cards = review.retryQueue.toSorted((a, b) => a.position - b.position).map(({ card }) => card);
-  return beginQuickReview(cards);
+  const cards = missedQuickReviewCards(review);
+  return cards ? beginQuickReview(cards) : review;
+}
+
+export function encodeMissedQuickReviewFile(review: Review | null): string | null {
+  const cards = missedQuickReviewCards(review);
+  return cards ? encodeQuickReviewFile(cards) : null;
 }
 
 export function quickReviewView(review: Review | null) {
@@ -260,6 +269,10 @@ export function wireQuickReview() {
   const needsPractice = scoring?.querySelector<HTMLButtonElement>('#quick-review-needs');
   const clear = panel?.querySelector<HTMLButtonElement>('#quick-review-clear');
   const retry = panel?.querySelector<HTMLButtonElement>('#quick-review-retry');
+  const missedFile = panel?.querySelector<HTMLElement>('#quick-review-missed-file');
+  const prepareMissed = missedFile?.querySelector<HTMLButtonElement>('#quick-review-missed-prepare');
+  const downloadMissed = missedFile?.querySelector<HTMLAnchorElement>('#quick-review-missed-download');
+  const missedStatus = missedFile?.querySelector<HTMLElement>('#quick-review-missed-status');
   const files = panel?.querySelector<HTMLDetailsElement>('#quick-review-files');
   const prepareFile = files?.querySelector<HTMLButtonElement>('#quick-review-file-prepare');
   const download = files?.querySelector<HTMLAnchorElement>('#quick-review-file-download');
@@ -276,7 +289,8 @@ export function wireQuickReview() {
   if (!panel || !form || !input || !hints || !modeButton || !pastedEditor || !structuredEditor ||
       structuredInputs.length !== 3 || !keepMissed || !recallFirst || !swap || !status || !card || !prompt ||
       !recallNext || !feedback || !hint || !revealHint || !answer || !reveal || !defer || !scoring || !got ||
-      !needsPractice || !clear || !retry || !files || !prepareFile || !download || !fileInput || !startFile ||
+      !needsPractice || !clear || !retry || !missedFile || !prepareMissed || !downloadMissed || !missedStatus ||
+      !files || !prepareFile || !download || !fileInput || !startFile ||
       !cancelFile || !fileStatus || !editFile || !copyEditor || !copyFields || !prepareCopy || !discardCopy ||
       !copyDownload) return (_visible: boolean) => {};
 
@@ -287,6 +301,16 @@ export function wireQuickReview() {
   let imported: readonly Card[] | null = null;
   let downloadUrl: string | null = null;
   let preparedJson: string | null = null;
+  let missedUrl: string | null = null;
+  let preparedMissed: Review | null = null;
+  const clearMissedDownload = () => {
+    if (missedUrl) URL.revokeObjectURL(missedUrl);
+    missedUrl = null;
+    preparedMissed = null;
+    downloadMissed.removeAttribute('href');
+    downloadMissed.hidden = true;
+    missedStatus.textContent = '';
+  };
   const copyInputs: Array<Record<keyof StructuredRow, HTMLTextAreaElement>> = [];
   const editingCopy = () => copyInputs.length > 0;
   const editorClean = () => !input.value && !hints.value &&
@@ -395,6 +419,9 @@ export function wireQuickReview() {
     clear.textContent = view?.kind === 'done' ? 'Start over' : 'Clear review';
     retry.hidden = view?.kind !== 'done' || !view.canRetry;
     retry.disabled = retry.hidden;
+    missedFile.hidden = retry.hidden;
+    prepareMissed.disabled = missedFile.hidden;
+    if (preparedMissed !== review) clearMissedDownload();
     drawFiles();
   };
   const reset = () => {
@@ -624,7 +651,12 @@ export function wireQuickReview() {
     fileInput.focus();
   });
   files.addEventListener('toggle', () => { if (!files.open) clearFiles(); });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) clearFiles(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      clearFiles();
+      clearMissedDownload();
+    }
+  });
 
   const clearInputError = () => {
     if (panel.hidden || review !== null) return;
@@ -695,6 +727,32 @@ export function wireQuickReview() {
   };
   got.addEventListener('click', () => score('got'));
   needsPractice.addEventListener('click', () => score('needs-practice'));
+  const missedFileAvailable = () =>
+    !panel.hidden && !missedFile.hidden && document.visibilityState === 'visible';
+  prepareMissed.addEventListener('click', () => {
+    if (!missedFileAvailable() || prepareMissed.disabled) return;
+    clearMissedDownload();
+    const bytes = encodeMissedQuickReviewFile(review);
+    if (!bytes) return;
+    try {
+      missedUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/json' }));
+      preparedMissed = review;
+      downloadMissed.href = missedUrl;
+      downloadMissed.hidden = false;
+      missedStatus.textContent = 'Missed-card file ready. Nothing has been downloaded.';
+      downloadMissed.focus();
+    } catch {
+      clearMissedDownload();
+      missedStatus.textContent = 'Could not prepare a missed-card file.';
+    }
+  });
+  downloadMissed.addEventListener('click', event => {
+    if (!missedFileAvailable() || downloadMissed.hidden || !missedUrl ||
+      preparedMissed !== review || downloadMissed.getAttribute('href') !== missedUrl) {
+      event.preventDefault();
+      clearMissedDownload();
+    }
+  });
   retry.addEventListener('click', () => {
     if (panel.hidden || retry.disabled) return;
     const next = retryQuickReview(review);
