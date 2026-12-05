@@ -149,10 +149,12 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   const cancelCopy = copyForm?.querySelector<HTMLButtonElement>('#study-block-copy-cancel');
   const status = section?.querySelector<HTMLElement>('#study-block-status');
   const content = section?.querySelector<HTMLElement>('#study-block-list');
+  const filter = section?.querySelector<HTMLSelectElement>('#study-block-filter');
+  const filterStatus = section?.querySelector<HTMLElement>('#study-block-filter-status');
   if (!form || !fieldset || !title || !day || !start || !end || !editForm || !editFields || !editTitle ||
     !editDay || !editStart || !editEnd || !cancelEdit || !copyForm || !copyFields || !copyDetails ||
     !copyDate || !copyCount || !copySingle || !previewCopies || !weeklyCopy || !weeklyDates ||
-    !confirmWeeklyCopy || !cancelCopy || !status || !content) return null;
+    !confirmWeeklyCopy || !cancelCopy || !status || !content || !filter || !filterStatus) return null;
 
   let db: PlannerStore | null = null;
   let busy = false;
@@ -161,6 +163,12 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   let restoring = false;
   let editing: StudyBlock | null = null;
   let copySource: StudyBlock | null = null;
+  let loaded: StudyBlock[] = [];
+  let scope: 'all' | 'upcoming' | 'past' = 'all';
+  let shownDay = '';
+  const syncFilter = () => { filter.disabled = !db || busy || restoring || editing !== null || copySource !== null; };
+  const rowCurrent = (control: HTMLButtonElement) => db !== null && !restoring && !panel.hidden &&
+    document.visibilityState === 'visible' && content.contains(control) && !control.closest('[hidden], [inert]');
   type WeeklyCopyReview = { source: StudyBlock; days: string[]; count: string };
   let weeklyReview: WeeklyCopyReview | null = null;
   const clearWeeklyCopy = () => {
@@ -186,22 +194,24 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     copyDetails.textContent = '';
     content.inert = false;
     fieldset.disabled = !db || busy || restoring;
+    syncFilter();
   };
   const closeEdit = () => {
     editing = null;
     editForm.hidden = true;
     editFields.disabled = true;
     editForm.reset();
+    syncFilter();
   };
   const focusEditButton = (id: string) => {
     const match = [...content.querySelectorAll<HTMLButtonElement>('button[data-edit-block]')]
       .find(button => button.dataset.editBlock === id);
-    (match ?? title).focus();
+    (match ?? (scope === 'all' || filter.disabled ? title : filter)).focus();
   };
   const focusCopyButton = (id: string) => {
     const match = [...content.querySelectorAll<HTMLButtonElement>('button[data-copy-block]')]
       .find(button => button.dataset.copyBlock === id);
-    (match ?? title).focus();
+    (match ?? (scope === 'all' || filter.disabled ? title : filter)).focus();
   };
   const openCopy = (block: StudyBlock) => {
     if (panel.hidden || document.visibilityState !== 'visible' || busy || restoring || !db || copySource) return;
@@ -216,6 +226,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     copyFields.disabled = false;
     fieldset.disabled = true;
     content.inert = true;
+    syncFilter();
     status.textContent = '';
     copyDate.focus();
   };
@@ -233,6 +244,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     editEnd.value = block.end;
     editForm.hidden = false;
     editFields.disabled = false;
+    syncFilter();
     status.textContent = '';
     editTitle.focus();
   };
@@ -240,15 +252,22 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     ? Number(time.slice(0, 2)) * 60 + Number(time.slice(3))
     : Number.NaN;
   const draw = (blocks: StudyBlock[]) => {
+    loaded = blocks;
     const ordered = orderedStudyBlocks(blocks);
-    if (!ordered.length) {
+    shownDay = localDay(new Date());
+    const visible = scope === 'all' ? ordered : ordered.filter(block =>
+      scope === 'past' ? block.day < shownDay : block.day >= shownDay);
+    filterStatus.textContent = scope === 'all' ? '' :
+      `Showing ${visible.length} of ${ordered.length} saved study blocks. Local date: ${shownDay}.`;
+    if (!visible.length) {
       const empty = document.createElement('p');
-      empty.textContent = 'No study blocks saved in this browser.';
+      empty.textContent = ordered.length ? 'No saved study blocks match this date range.' :
+        'No study blocks saved in this browser.';
       content.replaceChildren(empty);
       return;
     }
     const list = document.createElement('ul');
-    for (const block of ordered) {
+    for (const block of visible) {
       const row = document.createElement('li');
       const detail = document.createElement('span');
       detail.textContent = describe(block);
@@ -271,9 +290,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       remove.setAttribute('aria-label', `Remove study block: ${detail.textContent}`);
       remove.addEventListener('click', () => {
         const attempt = session;
-        const mayWrite = () => db !== null && attempt === session && !restoring && !editing && !copySource &&
-          !panel.hidden && document.visibilityState === 'visible' && content.contains(remove) &&
-          !remove.closest('[hidden], [inert]');
+        const mayWrite = () => attempt === session && !editing && !copySource && rowCurrent(remove);
         if (busy || !mayWrite()) return;
         const reviewed = { ...block };
         if (window.confirm(`Remove this saved study block from this browser?\n\n${describe(reviewed)} local time`) && mayWrite()) {
@@ -285,13 +302,13 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       edit.textContent = 'Edit';
       edit.setAttribute('aria-label', `Edit study block: ${detail.textContent}`);
       edit.dataset.editBlock = block.id;
-      edit.addEventListener('click', () => openEdit(block));
+      edit.addEventListener('click', () => { if (rowCurrent(edit)) openEdit(block); });
       const copy = document.createElement('button');
       copy.type = 'button';
       copy.textContent = 'Copy to another date';
       copy.setAttribute('aria-label', `Copy to another date: ${detail.textContent}`);
       copy.dataset.copyBlock = block.id;
-      copy.addEventListener('click', () => openCopy(block));
+      copy.addEventListener('click', () => { if (rowCurrent(copy)) openCopy(block); });
       controls.append(edit, copy, remove);
       // Use only this displayed block's full local clock length, not elapsed or remaining time.
       const duration = minuteOfDay(block.end) - minuteOfDay(block.start);
@@ -301,8 +318,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
         focus.textContent = `Use ${duration} ${duration === 1 ? 'minute' : 'minutes'} in Focus timer`;
         focus.setAttribute('aria-label', `${focus.textContent}: ${detail.textContent}`);
         focus.addEventListener('click', () => {
-          if (!db || busy || restoring || editing || copySource || panel.hidden ||
-            document.visibilityState !== 'visible' || !content.contains(focus) || focus.closest('[hidden], [inert]')) return;
+          if (busy || editing || copySource || !rowCurrent(focus)) return;
           status.textContent = prepareFocusDuration(duration)
             ? 'Block length prepared in Focus timer. Choose Start there when ready.'
             : 'Focus timer is not ready. Finish or reset the existing session first.';
@@ -315,13 +331,33 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     content.replaceChildren(list);
   };
 
+  const refreshDateView = () => {
+    if (scope === 'all' || filter.disabled || panel.hidden || document.visibilityState !== 'visible' ||
+      shownDay === localDay(new Date())) return;
+    const restoreFocus = content.contains(document.activeElement);
+    draw(loaded);
+    if (restoreFocus) filter.focus();
+  };
+  filter.addEventListener('change', () => {
+    const selected = filter.value;
+    if (filter.disabled || panel.hidden || document.visibilityState !== 'visible' ||
+      (selected !== 'all' && selected !== 'upcoming' && selected !== 'past')) {
+      filter.value = scope;
+      return;
+    }
+    scope = selected;
+    draw(loaded);
+  });
+
   const apply = async (change: StudyBlockChange) => {
     if (!db || busy || restoring || panel.hidden || copySource || (change.kind === 'remove' && !change.mayWrite())) return;
     const attempt = session;
     busy = true;
+    syncFilter();
     fieldset.disabled = true;
     editFields.disabled = true;
     status.textContent = '';
+    let focusUpdated: string | undefined;
     try {
       const blocks = await db.updateStudyBlocks(change);
       if (attempt !== session || (change.kind === 'remove' && !change.mayWrite())) return;
@@ -341,7 +377,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
         status.textContent = updated && overlappingStudyBlocks(updated, blocks).length
           ? 'Study block updated with an overlap.'
           : 'Study block updated in this browser.';
-        focusEditButton(change.id);
+        focusUpdated = change.id;
       } else {
         status.textContent = 'Study block removed from this browser.';
       }
@@ -352,6 +388,8 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
         busy = false;
         fieldset.disabled = false;
         editFields.disabled = editForm.hidden;
+        syncFilter();
+        if (focusUpdated !== undefined) focusEditButton(focusUpdated);
       }
     }
   };
@@ -365,8 +403,10 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     const [first] = targets;
     if (!first) return;
     busy = true;
+    syncFilter();
     copyFields.disabled = true;
     status.textContent = 'Copying the reviewed study block in this browser…';
+    let focusCopied: string | undefined;
     try {
       const mayWrite = () => attempt === session && copySource === source && !panel.hidden && !copyForm.hidden &&
         document.visibilityState === 'visible' && copyDate.value === target &&
@@ -383,7 +423,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       else status.textContent = copied && overlappingStudyBlocks(copied, blocks).length
         ? 'Study block copied with an overlap. The original is unchanged.'
         : 'Study block copied in this browser. The original is unchanged.';
-      if (moveFocus) focusCopyButton(first.id);
+      if (moveFocus) focusCopied = first.id;
     } catch (error) {
       if (attempt === session) {
         if (review) clearWeeklyCopy();
@@ -394,7 +434,9 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
         busy = false;
         fieldset.disabled = copySource !== null;
         copyFields.disabled = copySource === null;
-        if (copySource && document.visibilityState === 'visible') copyDate.focus();
+        syncFilter();
+        if (focusCopied !== undefined) focusCopyButton(focusCopied);
+        else if (copySource && document.visibilityState === 'visible') copyDate.focus();
       }
     }
   };
@@ -458,7 +500,8 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     focusCopyButton(id);
   });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' || !copySource) return;
+    if (document.visibilityState === 'visible') { refreshDateView(); return; }
+    if (!copySource) return;
     closeCopy();
     if (!busy) status.textContent = 'Copy review closed when this tab was hidden. Nothing was copied.';
   });
@@ -488,12 +531,14 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
 
   return {
     saving: () => busy,
+    refreshDateView,
     restoreReady: () => db !== null && !fieldset.disabled && !busy && !restoring,
     dirty: () => editing !== null || copySource !== null || title.value !== '' || day.value !== initialDay || start.value !== '' ||
       end.value !== '' || [day, start, end].some(input => input.validity.badInput),
     lockRestore(locked: boolean) {
       restoring = locked;
       fieldset.disabled = locked || !db || busy || copySource !== null;
+      syncFilter();
     },
     acceptSavedBlocks(blocks: StudyBlock[]) { draw(blocks); receive(blocks); },
     prepare(slot: Pick<StudyBlock, 'day' | 'start' | 'end'>): 'prepared' | 'dirty' | 'unavailable' {
@@ -514,6 +559,11 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       busy = false;
       restoring = false;
       initialDay = '';
+      loaded = [];
+      scope = 'all';
+      shownDay = '';
+      filter.value = scope;
+      filterStatus.textContent = '';
       fieldset.disabled = true;
       closeCopy();
       closeEdit();
@@ -532,6 +582,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
         day.value = initialDay;
         db = store;
         fieldset.disabled = false;
+        syncFilter();
       } catch {
         if (attempt === session) {
           status.textContent = 'Browser storage is unavailable. Study blocks cannot be saved.';
@@ -1209,7 +1260,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     drawWeek(now);
     drawNextAction(now);
   };
-  agenda?.refresh.addEventListener('click', () => { drawWeek(); prep?.refresh(); manualWeek?.refresh(); });
+  agenda?.refresh.addEventListener('click', () => { drawWeek(); prep?.refresh(); manualWeek?.refresh(); studyBlocks?.refreshDateView(); });
   const studyHours = wireStudyHours(panel, value => {
     agendaHours = value;
     slot?.setHours(value);
