@@ -2780,6 +2780,182 @@ try {
     await hoursReviewContext.close();
   }
 
+  const blockFilterContext = await browser.newContext({
+    serviceWorkers: 'block', timezoneId: 'America/Los_Angeles', viewport: { width: 320, height: 780 },
+  });
+  try {
+    const page = await blockFilterContext.newPage();
+    page.setDefaultTimeout(8_000);
+    // UTC is already Mar 11, but the browser's local date is still Mar 10.
+    await page.clock.setFixedTime(new Date('2027-03-11T07:55:00Z'));
+    await page.goto(origin);
+    await page.getByText('Worker connected', { exact: true }).waitFor();
+    await page.getByLabel('Owner access token').fill(token);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    const blocks = page.getByRole('region', { name: 'Study blocks on this browser', exact: true });
+    const filter = blocks.getByRole('combobox', { name: 'Show saved study blocks', exact: true });
+    const view = blocks.locator('#study-block-filter-status');
+    const rows = blocks.locator('#study-block-list');
+    const form = blocks.getByRole('form', { name: 'Add a study block', exact: true });
+    const title = form.getByLabel('Block title', { exact: true });
+    const from = form.getByLabel('Block start', { exact: true });
+    const seed = async (name, day, start, end) => {
+      await title.fill(name);
+      await form.getByLabel('Block date', { exact: true }).fill(day);
+      await from.fill(start);
+      await form.getByLabel('Block end', { exact: true }).fill(end);
+      await form.getByRole('button', { name: 'Add study block', exact: true }).press('Enter');
+      await rows.getByRole('button', { name: `Edit study block: ${name} · ${day} · ${start}–${end}`, exact: true }).waitFor();
+    };
+    const past = 'Synthetic earlier study block';
+    const today = 'Synthetic local today block';
+    const overlap = 'Synthetic same-day overlapping block';
+    const future = 'Synthetic later study block';
+    await seed(past, '2027-03-09', '08:00', '08:30');
+    await seed(today, '2027-03-10', '08:00', '08:30');
+    await seed(overlap, '2027-03-10', '08:15', '08:45');
+    await seed(future, '2027-03-11', '08:00', '08:30');
+    const hours = page.getByRole('form', { name: 'Preferred study hours', exact: true });
+    await hours.getByLabel('Start time', { exact: true }).fill('08:00');
+    await hours.getByLabel('End time', { exact: true }).fill('10:00');
+    await hours.getByRole('button', { name: 'Save study hours', exact: true }).press('Enter');
+    await hours.getByText('Preferred study hours saved in this browser.', { exact: true }).waitFor();
+    const upcomingAgenda = page.locator('#weekly-agenda-days');
+    const agendaBefore = await upcomingAgenda.textContent();
+    assert.match(agendaBefore, /Synthetic later study block/);
+    const capacity = blocks.locator('#study-block-capacity');
+    const capacityBefore = await capacity.textContent();
+    assert.match(capacityBefore, /4 of 100 saved/);
+    assert.equal(await filter.inputValue(), 'all');
+    assert.equal(await rows.getByRole('listitem').count(), 4);
+    await title.fill('Synthetic dirty Add block kept through date filter');
+    await from.fill('09:35');
+    const oldPast = rows.getByRole('listitem').filter({ hasText: past });
+    const detachedControls = await oldPast.getByRole('button').elementHandles();
+    assert.equal(detachedControls.length, 4);
+    await blockFilterContext.setOffline(true);
+    await page.getByText('Browser offline', { exact: true }).waitFor();
+    const requests = [];
+    const dialogs = [];
+    const observe = request => requests.push(request.method());
+    const rejectUnexpected = async dialog => { dialogs.push(dialog.type()); await dialog.dismiss(); };
+    page.on('request', observe);
+    page.on('dialog', rejectUnexpected);
+    const trace = await page.evaluateHandle(() => {
+      const transaction = IDBDatabase.prototype.transaction;
+      const open = IDBFactory.prototype.open;
+      const calls = [];
+      IDBDatabase.prototype.transaction = function (...args) { calls.push('transaction'); return transaction.apply(this, args); };
+      IDBFactory.prototype.open = function (...args) { calls.push('open'); return open.apply(this, args); };
+      return { calls: () => [...calls], restore: () => {
+        IDBDatabase.prototype.transaction = transaction;
+        IDBFactory.prototype.open = open;
+      } };
+    });
+    const rowNames = async () => rows.getByRole('listitem').locator('span').allTextContents();
+    const edit = blocks.getByRole('form', { name: 'Edit a study block', exact: true });
+    const copy = blocks.getByRole('form', { name: 'Copy a study block to another date', exact: true });
+    const forcePast = () => filter.evaluate(el => { el.value = 'past'; el.dispatchEvent(new Event('change')); });
+    const assertDirty = async () => {
+      assert.equal(await title.inputValue(), 'Synthetic dirty Add block kept through date filter');
+      assert.equal(await from.inputValue(), '09:35');
+    };
+    try {
+      await filter.press('ArrowDown');
+      await assertFocused(filter);
+      assert.equal(await filter.inputValue(), 'upcoming');
+      await view.getByText('Showing 3 of 4 saved study blocks. Local date: 2027-03-10.', { exact: true }).waitFor();
+      assert.deepEqual(await rowNames(), [
+        today + ' · 2027-03-10 · 08:00–08:30', overlap + ' · 2027-03-10 · 08:15–08:45',
+        future + ' · 2027-03-11 · 08:00–08:30',
+      ]);
+      for (const old of detachedControls) {
+        assert.equal(await old.evaluate(el => el.isConnected), false);
+        await old.dispatchEvent('click');
+      }
+      assert.equal(await edit.isVisible(), false);
+      assert.equal(await copy.isVisible(), false);
+      assert.equal(await page.locator('#focus-time').textContent(), '25:00');
+      assert.deepEqual(dialogs, []);
+      assert.deepEqual(await rows.locator('.study-block-warning').allTextContents(), ['Overlaps ' + overlap, 'Overlaps ' + today]);
+
+      const todayEdit = rows.getByRole('button', { name: 'Edit study block: ' + today + ' · 2027-03-10 · 08:00–08:30', exact: true });
+      await todayEdit.press('Enter');
+      const editTitle = edit.getByLabel('Block title', { exact: true });
+      await editTitle.fill('Synthetic pending edited title');
+      assert.equal(await filter.isDisabled(), true);
+      await forcePast();
+      assert.equal(await filter.inputValue(), 'upcoming');
+      assert.equal(await editTitle.inputValue(), 'Synthetic pending edited title');
+      await edit.getByRole('button', { name: 'Cancel block edit', exact: true }).press('Enter');
+      await assertFocused(todayEdit);
+      const todayCopy = rows.getByRole('button', { name: 'Copy to another date: ' + today + ' · 2027-03-10 · 08:00–08:30', exact: true });
+      await todayCopy.press('Enter');
+      const copyDate = copy.getByLabel('Copy date', { exact: true });
+      await copyDate.fill('2027-03-12');
+      assert.equal(await filter.isDisabled(), true);
+      await forcePast();
+      assert.equal(await filter.inputValue(), 'upcoming');
+      assert.equal(await copyDate.inputValue(), '2027-03-12');
+      await copy.getByRole('button', { name: 'Cancel copy', exact: true }).press('Enter');
+      await assertFocused(todayCopy);
+
+      await filter.press('ArrowDown');
+      assert.equal(await filter.inputValue(), 'past');
+      await view.getByText('Showing 1 of 4 saved study blocks. Local date: 2027-03-10.', { exact: true }).waitFor();
+      assert.deepEqual(await rowNames(), [past + ' · 2027-03-09 · 08:00–08:30']);
+      assert.equal(await upcomingAgenda.textContent(), agendaBefore);
+      assert.equal(await capacity.textContent(), capacityBefore);
+      const slot = page.getByRole('region', { name: 'Find a study slot', exact: true });
+      await slot.getByRole('button', { name: 'Find slot', exact: true }).press('Enter');
+      await slot.getByText('2027-03-11 · 08:30–08:55 local time. Checked 2027-03-10 at 23:55. Nothing was added.',
+        { exact: true }).waitFor();
+      await assertDirty();
+
+      await page.clock.setFixedTime(new Date('2027-03-11T08:01:00Z'));
+      await page.getByRole('button', { name: 'Refresh preferred time estimates', exact: true }).press('Enter');
+      await view.getByText('Showing 3 of 4 saved study blocks. Local date: 2027-03-11.', { exact: true }).waitFor();
+      assert.deepEqual(await rowNames(), [
+        past + ' · 2027-03-09 · 08:00–08:30', today + ' · 2027-03-10 · 08:00–08:30',
+        overlap + ' · 2027-03-10 · 08:15–08:45',
+      ]);
+      await filter.press('Home');
+      assert.equal(await filter.inputValue(), 'all');
+      assert.equal(await rows.getByRole('listitem').count(), 4);
+      await filter.press('ArrowDown');
+      await view.getByText('Showing 1 of 4 saved study blocks. Local date: 2027-03-11.', { exact: true }).waitFor();
+      assert.deepEqual(await rowNames(), [future + ' · 2027-03-11 · 08:00–08:30']);
+      await assertNarrowOwnerReflow(page, [blocks, rows, view]);
+      await page.clock.setFixedTime(new Date('2027-03-12T08:01:00Z'));
+      await page.getByRole('button', { name: 'Refresh preferred time estimates', exact: true }).press('Enter');
+      await view.getByText('Showing 0 of 4 saved study blocks. Local date: 2027-03-12.', { exact: true }).waitFor();
+      await rows.getByText('No saved study blocks match this date range.', { exact: true }).waitFor();
+      await assertDirty();
+      assert.deepEqual(await trace.evaluate(log => log.calls()), []);
+      assert.deepEqual(requests, []);
+
+      await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+      await assertOwnerPresentationCleared(page);
+      const hiddenFilter = page.locator('#study-block-filter');
+      assert.equal(await hiddenFilter.inputValue(), 'all');
+      assert.equal(await hiddenFilter.isDisabled(), true);
+      await hiddenFilter.evaluate(el => { el.value = 'past'; el.dispatchEvent(new Event('change')); });
+      assert.equal(await hiddenFilter.inputValue(), 'all');
+      assert.equal(await page.locator('#study-block-filter-status').textContent(), '');
+      assert.deepEqual(await trace.evaluate(log => log.calls()), []);
+      assert.deepEqual(requests, []);
+    } finally {
+      page.off('request', observe);
+      page.off('dialog', rejectUnexpected);
+      await trace.evaluate(log => log.restore());
+      await trace.dispose();
+      for (const old of detachedControls) await old.dispose();
+    }
+    console.log('Browser study-block date filter: offline keyboard at 320px, local midnight, stale/pending actions fenced, agenda/slot/dirty inputs unchanged, zero IO and lock reset.');
+  } finally {
+    await blockFilterContext.close();
+  }
+
   const editContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
   try {
     const externalRequests = [];

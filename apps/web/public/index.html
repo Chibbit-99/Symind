@@ -613,6 +613,14 @@
             </fieldset>
           </form>
           <p id="study-block-status" role="status"></p>
+          <label for="study-block-filter">Show saved study blocks</label>
+          <select id="study-block-filter" aria-controls="study-block-list" aria-describedby="study-block-filter-help" disabled>
+            <option value="all">All</option>
+            <option value="upcoming">Today and later</option>
+            <option value="past">Before today</option>
+          </select>
+          <p id="study-block-filter-help">This only changes this list. All saved blocks still count in your plan.</p>
+          <p id="study-block-filter-status" role="status"></p>
           <div id="study-block-list"></div>
         </section>
       </section>
