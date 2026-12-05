@@ -4570,6 +4570,7 @@ try {
     await panel.getByLabel('Prompt 2', { exact: true }).fill(reusableCards[1].prompt);
     await panel.getByLabel('Answer 2', { exact: true }).fill(reusableCards[1].answer);
     await panel.getByLabel('Keep missed cards in this tab for one optional retry round').check();
+    await panel.getByRole('checkbox', { name: 'Swap prompts and answers', exact: true }).check();
     await revealTools();
     const prepare = tools.getByRole('button', { name: 'Prepare authored review file', exact: true });
     const link = tools.getByRole('link', { name: 'Download review JSON', exact: true });
@@ -4691,7 +4692,25 @@ try {
     await panel.getByRole('button', { name: 'Reveal answer', exact: true }).press('Enter');
     assert.equal(await answer.textContent(), reusableCards[0].answer);
     assert.equal(await answer.locator('b').count(), 0);
-    await panel.getByRole('button', { name: 'Clear review', exact: true }).press('Enter');
+    const clear = panel.getByRole('button', { name: 'Clear review', exact: true });
+    await clear.press('Enter');
+
+    // Swap applies at the file's explicit Start, not when choosing or downloading a file.
+    const swap = panel.getByRole('checkbox', { name: 'Swap prompts and answers', exact: true });
+    await swap.check();
+    await revealTools();
+    await choose(reviewFileBytes);
+    await ready();
+    await start.press('Enter');
+    await assertFocused(prompt);
+    assert.equal(await prompt.textContent(), reusableCards[0].answer);
+    assert.equal(await answer.textContent(), '');
+    assert.equal(await hint.textContent(), '');
+    assert.equal(await panel.getByRole('button', { name: 'Reveal hint', exact: true }).isVisible(), false);
+    await panel.getByRole('button', { name: 'Reveal answer', exact: true }).press('Enter');
+    assert.equal(await answer.textContent(), reusableCards[0].prompt);
+    await clear.press('Enter');
+    assert.equal(await swap.isChecked(), false);
 
     await revealTools();
     await hold();
@@ -5443,6 +5462,7 @@ try {
     const hints = review.getByLabel('Optional hints', { exact: true });
     const mode = review.getByRole('checkbox', { name: 'Try all prompts before feedback', exact: true });
     const keep = review.locator('#quick-review-keep-missed');
+    const swap = review.getByRole('checkbox', { name: 'Swap prompts and answers', exact: true });
     const start = review.getByRole('button', { name: 'Start review', exact: true });
     const prompt = review.locator('#quick-review-prompt');
     const card = review.locator('#quick-review-card');
@@ -5604,6 +5624,29 @@ try {
       await review.getByRole('button', { name: 'Start over', exact: true }).press('Enter');
       await assertFocused(input);
 
+      assert.equal(await swap.isChecked(), false);
+      await input.fill('Synthetic swapped target | <b>Synthetic swapped cue</b>');
+      await hints.fill('Synthetic original hint excluded');
+      await swap.press('Space');
+      assert.equal(await swap.isChecked(), true);
+      await start.press('Enter');
+      await assertFocused(prompt);
+      assert.equal(await prompt.textContent(), '<b>Synthetic swapped cue</b>');
+      assert.equal(await prompt.locator('b').count(), 0);
+      assert.doesNotMatch(await review.innerHTML(), /Synthetic swapped target|Synthetic original hint excluded/);
+      assert.equal(await revealHint.isVisible(), false);
+      await review.locator('#quick-review-reveal-hint').dispatchEvent('click');
+      assert.equal(await hint.textContent(), '');
+      await assertNarrowOwnerReflow(recallPage, [review, card, prompt]);
+      await recallPage.keyboard.press('Tab');
+      await assertFocused(reveal);
+      await recallPage.keyboard.press('Enter');
+      await assertFocused(answer);
+      assert.equal(await answer.textContent(), 'Synthetic swapped target');
+      await review.getByRole('button', { name: 'Clear review', exact: true }).press('Enter');
+      await assertFocused(input);
+      assert.equal(await swap.isChecked(), false);
+
       await mode.check();
       await input.fill('Synthetic prompt before page exit | Synthetic feedback answer on exit');
       await start.press('Enter');
@@ -5614,10 +5657,15 @@ try {
       assert.equal(await mode.isChecked(), false);
       assert.equal(await prompt.textContent(), '');
       assert.doesNotMatch(await review.innerHTML(), /Synthetic feedback answer on exit/);
+      await swap.check();
+      await recallPage.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+      assert.equal(await swap.isChecked(), false);
 
       await mode.check();
+      await swap.check();
       await input.fill('Synthetic prompt before lock | Synthetic feedback answer before lock');
       await start.press('Enter');
+      assert.equal(await prompt.textContent(), 'Synthetic feedback answer before lock');
       await finish.press('Enter');
       await feedback.waitFor();
       await recallPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
@@ -5625,7 +5673,8 @@ try {
       await recallPage.locator('#quick-review-defer').dispatchEvent('click');
       await assertOwnerPresentationCleared(recallPage);
       assert.equal(await recallPage.locator('#quick-review-recall-first').isChecked(), false);
-      assert.doesNotMatch(await recallPage.locator('#quick-review').innerHTML(), /Synthetic feedback answer before lock/);
+      assert.equal(await recallPage.locator('#quick-review-swap').isChecked(), false);
+      assert.doesNotMatch(await recallPage.locator('#quick-review').innerHTML(), /Synthetic (?:prompt|feedback answer) before lock/);
       assert.deepEqual(await recallPage.evaluate(() => window.recallTrace.calls), []);
       assert.deepEqual(requests, []);
     } finally {

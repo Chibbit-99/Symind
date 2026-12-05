@@ -133,10 +133,14 @@ export function addQuickReviewHints(cards: readonly Card[], text: string): HintR
   };
 }
 
-export function beginQuickReview(cards: readonly Card[], keepMissed = false, recallFirst = false): Review | null {
+export function beginQuickReview(
+  cards: readonly Card[], keepMissed = false, recallFirst = false, direction: 'as-written' | 'swapped' = 'as-written',
+): Review | null {
   if (!cards.length || cards.length > MAX_CARDS) return null;
-  if (recallFirst) return { kind: 'recall', cards, index: 0, keepMissed };
-  return { kind: 'card', remaining: cards.map((card, position) => ({ card, position })), total: cards.length,
+  // Original hints can disclose the new answer. The local file and authored pairs are never changed.
+  const round = direction === 'swapped' ? cards.map(({ prompt, answer }) => ({ prompt: answer, answer: prompt })) : cards;
+  if (recallFirst) return { kind: 'recall', cards: round, index: 0, keepMissed };
+  return { kind: 'card', remaining: round.map((card, position) => ({ card, position })), total: round.length,
     got: 0, needsPractice: 0, revealed: false,
     ...(keepMissed ? { retryQueue: [] } : {}) };
 }
@@ -230,6 +234,7 @@ export function wireQuickReview() {
   }
   const keepMissed = form?.querySelector<HTMLInputElement>('#quick-review-keep-missed');
   const recallFirst = form?.querySelector<HTMLInputElement>('#quick-review-recall-first');
+  const swap = form?.querySelector<HTMLInputElement>('#quick-review-swap');
   const status = panel?.querySelector<HTMLElement>('#quick-review-status');
   const card = panel?.querySelector<HTMLElement>('#quick-review-card');
   const prompt = card?.querySelector<HTMLElement>('#quick-review-prompt');
@@ -259,7 +264,7 @@ export function wireQuickReview() {
   const discardCopy = copyEditor?.querySelector<HTMLButtonElement>('#quick-review-copy-discard');
   const copyDownload = copyEditor?.querySelector<HTMLAnchorElement>('#quick-review-copy-download');
   if (!panel || !form || !input || !hints || !modeButton || !pastedEditor || !structuredEditor ||
-      structuredInputs.length !== 3 || !keepMissed || !recallFirst || !status || !card || !prompt ||
+      structuredInputs.length !== 3 || !keepMissed || !recallFirst || !swap || !status || !card || !prompt ||
       !recallNext || !feedback || !hint || !revealHint || !answer || !reveal || !defer || !scoring || !got ||
       !needsPractice || !clear || !retry || !files || !prepareFile || !download || !fileInput || !startFile ||
       !cancelFile || !fileStatus || !editFile || !copyEditor || !copyFields || !prepareCopy || !discardCopy ||
@@ -342,6 +347,7 @@ export function wireQuickReview() {
     }
     keepMissed.checked = false;
     recallFirst.checked = false;
+    swap.checked = false;
   };
   const draw = (deferred = false) => {
     const view = quickReviewView(review);
@@ -399,7 +405,7 @@ export function wireQuickReview() {
   });
 
   const start = (cards: readonly Card[]) => {
-    review = beginQuickReview(cards, keepMissed.checked, recallFirst.checked);
+    review = beginQuickReview(cards, keepMissed.checked, recallFirst.checked, swap.checked ? 'swapped' : 'as-written');
     clearEditor();
     clearFiles();
     files.open = false;
