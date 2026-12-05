@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  addQuickReviewHints, advanceQuickRecall, beginQuickReview, deferQuickReview, encodeQuickReviewFile, parseQuickReview, parseQuickReviewFile,
+  addQuickReviewHints, advanceQuickRecall, beginQuickReview, deferQuickReview, encodeMissedQuickReviewFile, encodeQuickReviewFile, parseQuickReview, parseQuickReviewFile,
   parseQuickReviewTextFile, parseStructuredQuickReview, quickReviewView, retryQuickReview, revealQuickReview, revealQuickReviewHint, scoreQuickReview,
   startQuickFeedback, validateEditedQuickReview,
 } from '../apps/web/src/quick-review.ts';
@@ -164,6 +164,39 @@ test('opt-in retry carries only missed pairs in their original order and cannot 
   assert.deepEqual(quickReviewView(finished), { kind: 'done', total: 2, got: 0, needsPractice: 2 });
   assert.equal(retryQuickReview(finished), finished);
   assert.doesNotMatch(JSON.stringify(finished), /Answer one|Answer two|Answer three/);
+});
+
+test('only an opted-in completed round can encode a missed-card file, in authored order and without score data', () => {
+  const cards = [
+    { prompt: 'First source cue', answer: 'First source answer', hint: 'First hint' },
+    { prompt: 'Second source cue', answer: 'Second source answer' },
+    { prompt: 'Third source cue', answer: 'Third source answer', hint: 'Third hint' },
+  ] as const;
+  const normal = scoreQuickReview(revealQuickReview(beginQuickReview(cards.slice(0, 1))), 'needs-practice');
+  assert.equal(encodeMissedQuickReviewFile(null), null);
+  assert.equal(encodeMissedQuickReviewFile(normal), null);
+  assert.equal(encodeMissedQuickReviewFile(beginQuickReview(cards, true)), null);
+  const got = scoreQuickReview(revealQuickReview(beginQuickReview(cards.slice(0, 1), true)), 'got');
+  assert.equal(encodeMissedQuickReviewFile(got), null);
+  const swapped = deferQuickReview(beginQuickReview(cards, true, false, 'swapped'));
+  const afterFirst = scoreQuickReview(revealQuickReview(swapped), 'got');
+  const afterSecond = scoreQuickReview(revealQuickReview(afterFirst), 'needs-practice');
+  assert.equal(encodeMissedQuickReviewFile(afterSecond), null);
+  const done = scoreQuickReview(revealQuickReview(afterSecond), 'needs-practice');
+  const file = encodeMissedQuickReviewFile(done);
+  assert(file);
+  assert.deepEqual(JSON.parse(file), { kind: 'symind-quick-review', version: 1, cards: [
+    { prompt: 'First source answer', answer: 'First source cue' },
+    { prompt: 'Third source answer', answer: 'Third source cue' },
+  ] });
+  const retry = retryQuickReview(done);
+  const retryLast = scoreQuickReview(revealQuickReview(retry), 'needs-practice');
+  assert.equal(encodeMissedQuickReviewFile(scoreQuickReview(revealQuickReview(retryLast), 'needs-practice')), null);
+
+  const opted = scoreQuickReview(revealQuickReview(beginQuickReview(cards.slice(0, 1), true)), 'needs-practice');
+  const normalFile = encodeMissedQuickReviewFile(opted);
+  assert(normalFile);
+  assert.deepEqual(parseQuickReviewFile(new TextEncoder().encode(normalFile)), [cards[0]]);
 });
 
 test('an opted-in round with no misses retains no cards', () => {

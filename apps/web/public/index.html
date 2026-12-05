@@ -248,6 +248,15 @@
           </div>
           <button id="quick-review-feedback" type="button" hidden disabled>Start feedback</button>
           <button id="quick-review-retry" type="button" hidden disabled>Retry missed cards</button>
+          <div id="quick-review-missed-file" hidden>
+            <p id="quick-review-missed-warning">The file contains missed prompts, answers and applicable hints as plaintext,
+              in the direction you practised. Anyone who can open the file can read it.</p>
+            <button id="quick-review-missed-prepare" type="button" aria-describedby="quick-review-missed-warning" disabled>
+              Prepare missed cards file</button>
+            <a id="quick-review-missed-download" download="symind-missed-review.json" aria-describedby="quick-review-missed-warning" hidden>
+              Download missed cards JSON</a>
+            <p id="quick-review-missed-status" aria-live="polite"></p>
+          </div>
           <button id="quick-review-clear" type="button">Clear review</button>
         </section>
         <section id="byok-setup-preview" aria-labelledby="byok-setup-heading">
