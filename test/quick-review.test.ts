@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import {
   addQuickReviewHints, advanceQuickRecall, beginQuickReview, deferQuickReview, encodeMissedQuickReviewFile, encodeQuickReviewFile, parseQuickReview, parseQuickReviewFile,
   parseQuickReviewTextFile, parseStructuredQuickReview, quickReviewView, retryQuickReview, revealQuickReview, revealQuickReviewHint, scoreQuickReview,
-  startQuickFeedback, validateEditedQuickReview,
+  quickReviewLineRange, startQuickFeedback, validateEditedQuickReview,
 } from '../apps/web/src/quick-review.ts';
 
 test('accepts bounded manual pipes or pasted tab-separated pairs, preserving literal text', () => {
@@ -14,6 +14,21 @@ test('accepts bounded manual pipes or pasted tab-separated pairs, preserving lit
   ] });
   assert.equal(parseQuickReview(Array(10).fill('A | B').join('\n')).ok, true);
   assert.equal(parseQuickReview('x'.repeat(240) + ' | ' + 'y'.repeat(240)).ok, true);
+});
+
+test('finds only the reported physical line with DOM-compatible offsets', () => {
+  const first = '🌱 | Valid answer';
+  const middle = '  星 missing separator  ';
+  const source = first + '\r\n\r\n' + middle + '\r\n';
+  const selectionStart = first.length + 4;
+  assert.deepEqual(parseQuickReview(source), { ok: false, code: 'bad-line', line: 3 });
+  assert.deepEqual(quickReviewLineRange(source, 1), { start: 0, end: first.length });
+  assert.deepEqual(quickReviewLineRange(source, 2), { start: first.length + 2, end: first.length + 2 });
+  assert.deepEqual(quickReviewLineRange(source, 3), { start: selectionStart, end: selectionStart + middle.length });
+  assert.deepEqual(quickReviewLineRange(source, 4), { start: source.length, end: source.length });
+  assert.deepEqual(quickReviewLineRange('a\nb', 2), { start: 2, end: 3 });
+  for (const line of [0, -1, 1.5, NaN, Infinity, 5]) assert.equal(quickReviewLineRange(source, line), null);
+  assert.equal(quickReviewLineRange('x'.repeat(5001), 1), null);
 });
 
 test('local review text accepts only bounded UTF-8 cards under the existing paste grammar', () => {

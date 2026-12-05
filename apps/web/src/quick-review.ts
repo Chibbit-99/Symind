@@ -95,6 +95,20 @@ export function validateEditedQuickReview(rows: readonly StructuredRow[]): Struc
   return { ok: true, cards };
 }
 
+// Textarea selection uses UTF-16 offsets, including blank physical lines.
+export function quickReviewLineRange(text: string, line: number): { start: number; end: number } | null {
+  if (text.length > MAX_TEXT || !Number.isInteger(line) || line < 1 || line > text.length + 1) return null;
+  let start = 0;
+  for (let current = 1; current < line; current++) {
+    const newline = text.indexOf('\n', start);
+    if (newline < 0) return null;
+    start = newline + 1;
+  }
+  const newline = text.indexOf('\n', start);
+  const end = newline < 0 ? text.length : newline;
+  return { start, end: end > start && newline >= 0 && text[end - 1] === '\r' ? end - 1 : end };
+}
+
 export function parseQuickReview(text: string): ParseResult {
   if (text.length > MAX_TEXT) return { ok: false, code: 'too-long' };
   const cards: Card[] = [];
@@ -371,7 +385,21 @@ export function wireQuickReview() {
     structuredEditor.disabled = !fields;
     modeButton.textContent = fields ? 'Use pasted pairs instead' : 'Use separate fields instead';
   };
+  const clearPasteError = () => {
+    for (const field of [input, hints]) {
+      field.removeAttribute('aria-invalid');
+      field.removeAttribute('aria-errormessage');
+    }
+  };
+  const focusPasteError = (field: HTMLTextAreaElement, line?: number) => {
+    field.setAttribute('aria-invalid', 'true');
+    field.setAttribute('aria-errormessage', status.id);
+    field.focus();
+    const range = line === undefined ? null : quickReviewLineRange(field.value, line);
+    if (range) field.setSelectionRange(range.start, range.end);
+  };
   const clearEditor = () => {
+    clearPasteError();
     input.value = '';
     hints.value = '';
     for (const { prompt, answer, hint } of structuredInputs) {
@@ -451,6 +479,7 @@ export function wireQuickReview() {
   };
 
   const readAuthoredCards = (report: boolean): readonly Card[] | null => {
+    if (report) clearPasteError();
     if (useFields) {
       const result = parseStructuredQuickReview(structuredInputs.map(({ prompt, answer, hint }) =>
         ({ prompt: prompt.value, answer: answer.value, hint: hint.value })));
@@ -470,6 +499,7 @@ export function wireQuickReview() {
         } else if (parsed.code === 'empty') status.textContent = 'Enter at least one prompt and answer.';
         else if (parsed.code === 'too-many') status.textContent = 'Use at most 10 pairs.';
         else status.textContent = 'Use no more than 5,000 characters.';
+        focusPasteError(input, parsed.code === 'bad-line' ? parsed.line : undefined);
       }
       return null;
     }
@@ -480,7 +510,7 @@ export function wireQuickReview() {
           status.textContent = 'Check hint line ' + withHints.line + ': use up to 240 characters without control characters.';
         } else if (withHints.code === 'too-many') status.textContent = 'Use at most one hint line for each pair.';
         else status.textContent = 'Use at most 2,418 characters for hints.';
-        hints.focus();
+        focusPasteError(hints, withHints.code === 'bad-line' ? withHints.line : undefined);
       }
       return null;
     }
@@ -660,6 +690,7 @@ export function wireQuickReview() {
 
   const clearInputError = () => {
     if (panel.hidden || review !== null) return;
+    clearPasteError();
     status.textContent = '';
     if (editingCopy()) {
       clearFiles();
