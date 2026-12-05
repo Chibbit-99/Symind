@@ -252,6 +252,34 @@ test('recall-first shows only each prompt, then requires explicit feedback befor
     { kind: 'card', prompt: 'First prompt', number: 1, total: 1, hasHint: true });
 });
 
+test('swap direction stays consistent through recall, deferral and retry without exposing original hints', () => {
+  const cards = Object.freeze([
+    Object.freeze({ prompt: '<First original prompt>', answer: 'First original answer', hint: 'Old hint' }),
+    Object.freeze({ prompt: 'Second original prompt', answer: 'Second original answer', hint: 'Another old hint' }),
+  ]);
+  assert.deepEqual(quickReviewView(beginQuickReview(cards)), {
+    kind: 'card', number: 1, total: 2, prompt: '<First original prompt>', hasHint: true,
+  });
+  const start = beginQuickReview(cards, true, true, 'swapped');
+  assert.deepEqual(quickReviewView(start), { kind: 'recall', number: 1, total: 2, prompt: 'First original answer' });
+  const second = advanceQuickRecall(start);
+  assert.deepEqual(quickReviewView(second), { kind: 'recall', number: 2, total: 2, prompt: 'Second original answer' });
+  const feedback = startQuickFeedback(advanceQuickRecall(second));
+  assert.deepEqual(quickReviewView(feedback), { kind: 'card', number: 1, total: 2, prompt: 'First original answer' });
+  assert.equal(revealQuickReviewHint(feedback), feedback);
+  assert.doesNotMatch(JSON.stringify(feedback), /Old hint|Another old hint/);
+  const skipped = deferQuickReview(feedback);
+  assert.deepEqual(quickReviewView(skipped), { kind: 'card', number: 1, total: 2, prompt: 'Second original answer' });
+  const revisited = scoreQuickReview(revealQuickReview(skipped), 'got');
+  assert.deepEqual(quickReviewView(revealQuickReview(revisited)), {
+    kind: 'card', number: 2, total: 2, prompt: 'First original answer', answer: '<First original prompt>',
+  });
+  const retry = retryQuickReview(scoreQuickReview(revealQuickReview(revisited), 'needs-practice'));
+  assert.deepEqual(quickReviewView(retry), { kind: 'card', number: 1, total: 1, prompt: 'First original answer' });
+  assert.equal(revealQuickReviewHint(retry), retry);
+  assert.deepEqual(JSON.parse(encodeQuickReviewFile(cards)).cards, cards);
+});
+
 test('recall mode is bounded and optional; a default session never has a feedback gate', () => {
   const card = { prompt: 'A prompt', answer: 'An answer' };
   assert.equal(beginQuickReview([], false, true), null);
