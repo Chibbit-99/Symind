@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   addQuickReviewHints, advanceQuickRecall, beginQuickReview, deferQuickReview, encodeQuickReviewFile, parseQuickReview, parseQuickReviewFile,
-  parseStructuredQuickReview, quickReviewView, retryQuickReview, revealQuickReview, revealQuickReviewHint, scoreQuickReview,
+  parseQuickReviewTextFile, parseStructuredQuickReview, quickReviewView, retryQuickReview, revealQuickReview, revealQuickReviewHint, scoreQuickReview,
   startQuickFeedback, validateEditedQuickReview,
 } from '../apps/web/src/quick-review.ts';
 
@@ -14,6 +14,23 @@ test('accepts bounded manual pipes or pasted tab-separated pairs, preserving lit
   ] });
   assert.equal(parseQuickReview(Array(10).fill('A | B').join('\n')).ok, true);
   assert.equal(parseQuickReview('x'.repeat(240) + ' | ' + 'y'.repeat(240)).ok, true);
+});
+
+test('local review text accepts only bounded UTF-8 cards under the existing paste grammar', () => {
+  const encode = (value: string) => new TextEncoder().encode(value);
+  assert.deepEqual(parseQuickReviewTextFile(encode('\ufeffCafé | Literal <em>answer</em>\r\n\n星\tSynthetic answer ✨')), [
+    { prompt: 'Café', answer: 'Literal <em>answer</em>' },
+    { prompt: '星', answer: 'Synthetic answer ✨' },
+  ]);
+  assert.deepEqual(parseQuickReviewTextFile(encode('A | B'.padEnd(5000))), [{ prompt: 'A', answer: 'B' }]);
+  assert.equal(parseQuickReviewTextFile(encode(Array(10).fill('A | B').join('\n')))?.length, 10);
+  for (const input of [
+    encode(''), encode('A | B'.padEnd(5001)), encode(Array(11).fill('A | B').join('\n')),
+    encode('A | B | C'), encode('A\tB\tC'), encode('A | B\tC'), encode('Missing prompt separator'),
+    encode('A | ' + '星'.repeat(241)), encode('A | B\u0000C'), encode('A | B'.padEnd(15_001)),
+    Uint8Array.of(0xff, 0xfe, 0x41, 0), Uint8Array.of(65, 9, 0xe2, 0x82),
+    encode(encodeQuickReviewFile([{ prompt: 'Some JSON prompt', answer: 'Some JSON answer' }])),
+  ]) assert.equal(parseQuickReviewTextFile(input), null);
 });
 
 test('rejects excessive, empty, malformed and overlong inputs without echoing private text', () => {

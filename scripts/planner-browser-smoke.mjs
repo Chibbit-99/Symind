@@ -4670,9 +4670,12 @@ try {
     const hint = panel.locator('#quick-review-hint');
     const answer = panel.locator('#quick-review-answer');
     const invalid = tools.getByText(/Choose a valid Symind review JSON file: up to 32 KiB/);
-    const choose = async bytes => {
+    const tsv = { name: 'synthetic-pairs.tsv', mimeType: 'text/tab-separated-values' };
+    const txt = { name: 'synthetic-pairs.TXT', mimeType: 'text/plain' };
+    const textBytes = Buffer.from('Synthetic plain <cue>\tSynthetic plain <answer>\r\nSynthetic second cue | Synthetic second answer');
+    const choose = async (bytes, file = { name: 'symind-quick-review.json', mimeType: 'application/json' }) => {
       const [chooser] = await Promise.all([page.waitForEvent('filechooser'), picker.click()]);
-      await chooser.setFiles({ name: 'symind-quick-review.json', mimeType: 'application/json', buffer: bytes });
+      await chooser.setFiles({ ...file, buffer: bytes });
     };
     const ready = async () => {
       await tools.getByText('2 card(s) ready. Start when you want to review them.', { exact: true }).waitFor();
@@ -4712,12 +4715,12 @@ try {
         });
       };
     });
-    const hold = async () => {
+    const hold = async (bytes = reviewFileBytes, file) => {
       await page.evaluate(() => {
         window.holdQuickReviewFile = true;
         window.releaseQuickReviewFile = undefined;
       });
-      await choose(reviewFileBytes);
+      await choose(bytes, file);
       await page.waitForFunction(() => typeof window.releaseQuickReviewFile === 'function');
       await tools.getByText('Reading the review file on this device…', { exact: true }).waitFor();
     };
@@ -4774,7 +4777,32 @@ try {
     assert.equal(await swap.isChecked(), false);
 
     await revealTools();
-    await hold();
+    const invalidText = tools.getByText(/Choose a valid UTF-8 review text file/);
+    await page.evaluate(() => { window.holdQuickReviewFile = true; window.releaseQuickReviewFile = undefined; });
+    await choose(Buffer.alloc(15_001, ' '), txt);
+    await invalidText.waitFor();
+    assert.equal(await page.evaluate(() => window.holdQuickReviewFile && window.releaseQuickReviewFile === undefined), true,
+      'An oversized text file must be rejected before reading any bytes.');
+    await page.evaluate(() => { window.holdQuickReviewFile = false; });
+    await choose(Buffer.from([0x41, 9, 0xff]), tsv);
+    await invalidText.waitFor();
+    assert.equal(await start.isVisible(), false);
+    await choose(textBytes, tsv);
+    await ready();
+    assert.doesNotMatch(await panel.innerHTML(), /Synthetic plain/);
+    await assertNarrowOwnerReflow(page, [tools]);
+    await start.press('Enter');
+    await assertFocused(prompt);
+    assert.equal(await prompt.textContent(), 'Synthetic plain <cue>');
+    assert.equal(await prompt.locator('cue').count(), 0);
+    assert.equal(await hint.textContent(), '');
+    assert.equal(await answer.textContent(), '');
+    await panel.getByRole('button', { name: 'Reveal answer', exact: true }).press('Enter');
+    assert.equal(await answer.textContent(), 'Synthetic plain <answer>');
+    assert.equal(await answer.locator('answer').count(), 0);
+    await clear.press('Enter');
+    await revealTools();
+    await hold(textBytes, txt);
     await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
     await release();
     await assertOwnerPresentationCleared(page);
