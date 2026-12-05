@@ -511,6 +511,13 @@
           </form>
           <p id="manual-week-status" role="status" tabindex="-1"></p>
           <ol id="manual-week-results" aria-label="Manual weekly suggestions"></ol>
+          <button id="manual-week-explain" type="button" aria-controls="manual-week-explanation" hidden disabled>
+            Explain sessions that didn’t fit</button>
+          <section id="manual-week-explanation" aria-labelledby="manual-week-explanation-heading" hidden>
+            <h4 id="manual-week-explanation-heading" tabindex="-1">Why sessions didn’t fit</h4>
+            <p>These reasons use your local preview only, not connected calendar availability.</p>
+            <ul id="manual-week-explanation-rows"></ul>
+          </section>
           <button id="manual-week-review-open" type="button" aria-controls="manual-week-review" hidden disabled>
             Review adding these sessions</button>
           <section id="manual-week-review" aria-labelledby="manual-week-review-heading" hidden>

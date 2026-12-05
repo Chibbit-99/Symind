@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { findStudySlot, manualWeekIsCurrent, previewManualStudyWeek, previewPrepSessions } from '../apps/web/src/study-slot.ts';
-import type { DraftTask, StudyBlock } from '../apps/web/src/planner-store.ts';
+import { explainManualWeekShortfalls, findStudySlot, manualWeekIsCurrent, previewManualStudyWeek, previewPrepSessions } from '../apps/web/src/study-slot.ts';
+import type { DraftTask, StudyBlock, StudyHours } from '../apps/web/src/planner-store.ts';
 
 const hours = { start: '09:00', end: '11:00' };
 const day = '2027-03-14';
@@ -67,7 +67,8 @@ test('skips missing, unequal-elapsed and ambiguous repeated wall times in named 
   for (const { zone, spring, autumn, repeatStart, repeatEnd } of cases) {
     const script = `
       import assert from 'node:assert/strict';
-      import { findStudySlot, previewManualStudyWeek, previewPrepSessions } from ${JSON.stringify(moduleUrl)};
+      import { explainManualWeekShortfalls, findStudySlot, previewManualStudyWeek, previewPrepSessions }
+        from ${JSON.stringify(moduleUrl)};
       assert.equal(Intl.DateTimeFormat().resolvedOptions().timeZone, ${JSON.stringify(zone)});
       const spring = ${JSON.stringify(spring)}, autumn = ${JSON.stringify(autumn)};
       const on = (day, start, end, duration, blocks = []) =>
@@ -101,6 +102,17 @@ test('skips missing, unequal-elapsed and ambiguous repeated wall times in named 
         { kind: 'slot', day: spring, start: '03:25', end: '03:40' },
         { kind: 'slot', day: spring, start: '03:40', end: '04:25' },
       ]);
+
+      const springDate = new Date(spring + 'T00:00:00');
+      const springDue = new Date(spring + 'T12:00:00');
+      springDue.setDate(springDue.getDate() + 1);
+      const onlyTomorrow = { ...tasks[0], dueDate: [
+        springDue.getFullYear(), springDue.getMonth() + 1, springDue.getDate(),
+      ].map(value => String(value).padStart(2, '0')).join('-') };
+      const gapHours = { start: '02:00', end: '02:45' };
+      const gapPlan = previewManualStudyWeek([onlyTomorrow], ['a'], gapHours, [], 20, springDate);
+      assert.deepEqual(explainManualWeekShortfalls(gapPlan, gapHours, [], 20, springDate),
+        [{ deadlineId: 'a', reason: 'no-valid-time' }]);
 
       const repeatStart = ${JSON.stringify(repeatStart)}, repeatEnd = ${JSON.stringify(repeatEnd)};
       const after = repeatEnd.startsWith('02') ? '02:25' : '03:25';
@@ -191,6 +203,33 @@ test('manual weekly effort applies per selected deadline without changing defaul
     [{ deadlineId: 'a', minutes: Number.NaN }],
     [...overrides, { deadlineId: 'c', minutes: 30 }, { deadlineId: 'd', minutes: 30 }],
   ]) assert.equal(previewManualStudyWeek(tasks, ids, hours, saved, 30, now, '', effort), null);
+});
+
+test('shortfall explanations remove exactly one local constraint and never return a counterfactual slot', () => {
+  const now = at('2027-03-10', '09:00:00');
+  const hours = { start: '09:00', end: '10:00' };
+  const a = deadline('a', '2027-03-11');
+  const b = deadline('b', '2027-03-11');
+  const inspect = (
+    tasks: DraftTask[], hours: StudyHours, saved: StudyBlock[], duration: number, skip = '',
+    effort: { deadlineId: string; minutes: number }[] = [],
+  ) => {
+    const plan = previewManualStudyWeek(tasks, tasks.map(task => task.id), hours, saved, duration, now, skip, effort);
+    assert(plan);
+    return explainManualWeekShortfalls(plan, hours, saved, duration, now, skip, effort);
+  };
+  const busy = block('09:45', '10:00', '2027-03-10');
+  assert.deepEqual(inspect([a], hours, [], 40, '2027-03-10'), [{ deadlineId: 'a', reason: 'skipped-date' }]);
+  assert.deepEqual(inspect([a, b], hours, [], 40), [{ deadlineId: 'b', reason: 'earlier-suggestions' }]);
+  assert.deepEqual(inspect([a], hours, [busy], 50), [{ deadlineId: 'a', reason: 'saved-blocks' }]);
+  assert.deepEqual(inspect([a], hours, [], 50), []);
+  assert.deepEqual(inspect([a], hours, [], 65), [{ deadlineId: 'a', reason: 'no-valid-time' }]);
+  // Neither removing the 20-minute proposal nor removing the saved block alone makes room.
+  assert.deepEqual(inspect([a, b], hours, [busy], 50, '', [{ deadlineId: 'a', minutes: 20 }]),
+    [{ deadlineId: 'b', reason: 'no-valid-time' }]);
+  // With mixed effort, the saved block is the only change needed to fit b.
+  assert.deepEqual(inspect([a, b], hours, [busy], 50, '', [{ deadlineId: 'a', minutes: 10 }]),
+    [{ deadlineId: 'b', reason: 'saved-blocks' }]);
 });
 
 test('manual week rejects stale/duplicate/unselected inputs without adding days or guessing due-day time', () => {
