@@ -95,6 +95,13 @@ test('skips missing, unequal-elapsed and ambiguous repeated wall times in named 
         { kind: 'slot', day: spring, start: '03:55', end: '04:25' },
       ]);
 
+      const mixed = previewManualStudyWeek(tasks, ['b', 'a'], { start: '01:45', end: '04:30' }, [block], 30,
+        new Date(spring + 'T00:00:00'), '', [{ deadlineId: 'a', minutes: 15 }, { deadlineId: 'b', minutes: 45 }]);
+      assert.deepEqual(mixed.map(entry => entry.slot), [
+        { kind: 'slot', day: spring, start: '03:25', end: '03:40' },
+        { kind: 'slot', day: spring, start: '03:40', end: '04:25' },
+      ]);
+
       const repeatStart = ${JSON.stringify(repeatStart)}, repeatEnd = ${JSON.stringify(repeatEnd)};
       const after = repeatEnd.startsWith('02') ? '02:25' : '03:25';
       assert.deepEqual(on(autumn, repeatStart, repeatEnd, 25), { kind: 'no-fit' });
@@ -152,6 +159,38 @@ test('manual week allocates shared gaps by earliest due date and stable ties, wi
   ]);
   assert.deepEqual(tasks.map(task => task.id), ['d-later', 'c', 'a', 'b']);
   assert.deepEqual(saved, [block('09:25', '09:35', '2027-03-10')]);
+});
+
+test('manual weekly effort applies per selected deadline without changing default or sharing a reserved gap', () => {
+  const now = at('2027-03-10', '09:00:00');
+  const hours = { start: '09:00', end: '10:30' };
+  const tasks = [deadline('a', '2027-03-11'), deadline('b', '2027-03-11'), deadline('c', '2027-03-11')];
+  const saved = [block('09:25', '09:30', '2027-03-10')];
+  const ids = ['c', 'b', 'a'];
+  const overrides = [{ deadlineId: 'b', minutes: 45 }, { deadlineId: 'a', minutes: 15 }];
+  const plan = previewManualStudyWeek(tasks, ids, hours, saved, 30, now, '', overrides);
+  assert(plan);
+  assert.deepEqual(plan.map(({ task, slot }) => [task.id, slot?.start ?? null, slot?.end ?? null]), [
+    ['a', '09:00', '09:15'], ['b', '09:30', '10:15'], ['c', null, null],
+  ]);
+  const defaultPlan = previewManualStudyWeek(tasks, ids, hours, saved, 30, now);
+  assert.deepEqual(previewManualStudyWeek(tasks, ids, hours, saved, 30, now, '', []), defaultPlan);
+  assert.deepEqual(defaultPlan?.map(({ slot }) => slot?.start ?? null), ['09:30', '10:00', null]);
+  assert.equal(manualWeekIsCurrent(plan, hours, saved, 30, now, '', overrides), true);
+  assert.equal(manualWeekIsCurrent(plan, hours, saved, 30, now, '', [{ deadlineId: 'b', minutes: 46 }, { deadlineId: 'a', minutes: 15 }]), false);
+  assert.equal(manualWeekIsCurrent(plan, hours, saved, 30, now), false);
+  assert.deepEqual(previewManualStudyWeek(tasks, ids, hours, saved, 30, now, '2027-03-10', overrides)
+    ?.map(({ slot }) => slot), [null, null, null]);
+
+  for (const effort of [
+    [{ deadlineId: 'foreign', minutes: 30 }],
+    [{ deadlineId: 'a', minutes: 15 }, { deadlineId: 'a', minutes: 30 }],
+    [{ deadlineId: 'a', minutes: 4 }],
+    [{ deadlineId: 'a', minutes: 121 }],
+    [{ deadlineId: 'a', minutes: 15.5 }],
+    [{ deadlineId: 'a', minutes: Number.NaN }],
+    [...overrides, { deadlineId: 'c', minutes: 30 }, { deadlineId: 'd', minutes: 30 }],
+  ]) assert.equal(previewManualStudyWeek(tasks, ids, hours, saved, 30, now, '', effort), null);
 });
 
 test('manual week rejects stale/duplicate/unselected inputs without adding days or guessing due-day time', () => {
