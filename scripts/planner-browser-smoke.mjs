@@ -7862,6 +7862,96 @@ try {
   } finally {
     await manifestCDP.detach();
   }
+
+  // Now use the same disposable regular profile for real process restart,
+  // after the public metadata checks above have finished.
+  const onlySyntheticOrigin = route =>
+    new URL(route.request().url()).origin === origin ? route.continue() : route.abort();
+  await appBrowser.route('**/*', onlySyntheticOrigin);
+  appPage.setDefaultTimeout(8_000);
+  await appPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+  await appPage.getByLabel('Owner access token').fill(token);
+  await appPage.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+  const savedTitle = 'Synthetic saved deadline across Chrome process restart';
+  const unsentTitle = 'Synthetic unsent planner input before Chrome process restart';
+  const promptText = 'Synthetic in-progress review prompt before Chrome process restart';
+  const answerText = 'Synthetic revealed answer before Chrome process restart';
+  const savedButton = page => page.getByRole('button', { name: 'Mark done: ' + savedTitle, exact: true });
+  const addDraft = appPage.getByRole('form', { name: 'Add a manual deadline', exact: true });
+  const title = addDraft.getByLabel('Title', { exact: true });
+  await title.fill(savedTitle);
+  await addDraft.getByLabel('Due date', { exact: true }).fill('2027-03-11');
+  await addDraft.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
+  await savedButton(appPage).waitFor();
+  await title.fill(unsentTitle);
+  const review = appPage.getByRole('region', { name: 'Quick review', exact: true });
+  await review.getByLabel('Review pairs', { exact: true }).fill(promptText + ' | ' + answerText);
+  await review.getByRole('button', { name: 'Start review', exact: true }).press('Enter');
+  await review.getByRole('button', { name: 'Reveal answer', exact: true }).press('Enter');
+  assert.equal(await appPage.locator('#quick-review-prompt').textContent(), promptText);
+  assert.equal(await appPage.locator('#quick-review-answer').textContent(), answerText);
+  assert.equal(await title.inputValue(), unsentTitle);
+
+  // Closing a persistent context closes its browser process. Reopen this
+  // profile rather than creating a fresh context or copying cookie state.
+  await appBrowser.close();
+  appBrowser = undefined;
+  appBrowser = await chromium.launchPersistentContext(appProfile, {
+    channel: 'chrome', headless: true, timeout: 20_000,
+  });
+  await appBrowser.route('**/*', onlySyntheticOrigin);
+  for (const candidate of appBrowser.pages()) {
+    assert.ok(['about:blank', 'chrome://newtab/'].includes(candidate.url()),
+      'Restart fixture must begin on a public blank tab before navigating.');
+  }
+  await appBrowser.addInitScript(() => {
+    const open = IDBFactory.prototype.open;
+    window.restartPlannerOpens = 0;
+    IDBFactory.prototype.open = function (name, ...args) {
+      if (name === 'symind-browser-drafts') window.restartPlannerOpens++;
+      return open.call(this, name, ...args);
+    };
+  });
+  const restarted = appBrowser.pages()[0] ?? await appBrowser.newPage();
+  restarted.setDefaultTimeout(8_000);
+  const sessionURL = origin + '/api/owner/session';
+  const sessionGET = request => request.url() === sessionURL && request.method() === 'GET';
+  let finishSession;
+  const heldSession = new Promise(resolve => { finishSession = resolve; });
+  await restarted.route(sessionURL, async route => {
+    await heldSession;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await Promise.all([
+      restarted.waitForRequest(sessionGET),
+      restarted.goto(origin, { timeout: 8_000, waitUntil: 'domcontentloaded' }),
+    ]);
+    await restarted.getByText('Worker connected', { exact: true }).waitFor();
+    await assertOwnerPresentationCleared(restarted);
+    assert.equal(await restarted.locator('#draft-form [name=title]').inputValue(), '');
+    assert.equal(await restarted.evaluate(() => window.restartPlannerOpens), 0);
+
+    const ownerResponse = restarted.waitForResponse(response => sessionGET(response.request()));
+    finishSession();
+    const verified = await ownerResponse;
+    assert.equal(verified.status(), 200);
+    assert.equal((await verified.json()).authenticated, true);
+    await restarted.getByText('Signed in as the owner.', { exact: true }).waitFor();
+    await savedButton(restarted).waitFor();
+    assert.ok(await restarted.evaluate(() => window.restartPlannerOpens > 0));
+    const drafts = restarted.locator('#draft-groups');
+    assert.equal(await drafts.getByRole('button', { name: /^Mark done: / }).count(), 1);
+    assert.equal(await drafts.getByText(unsentTitle, { exact: false }).count(), 0);
+    assert.equal(await restarted.locator('#draft-form [name=title]').inputValue(), '');
+    assert.equal(await restarted.locator('#quick-review-input').inputValue(), '');
+    assert.equal(await restarted.locator('#quick-review-prompt').textContent(), '');
+    assert.equal(await restarted.locator('#quick-review-answer').textContent(), '');
+    assert.equal(await restarted.locator('#quick-review-card').isVisible(), false);
+    console.log('Browser restart privacy: same disposable profile, owner gate held with no planner database open, saved deadline only after verification and no transient review or draft.');
+  } finally {
+    finishSession();
+  }
 } finally {
   try { await appBrowser?.close(); }
   finally { await rm(appProfile, { recursive: true, force: true }); }
