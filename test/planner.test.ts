@@ -3,7 +3,7 @@ import test from 'node:test';
 import { IDBFactory, IDBObjectStore as FakeObjectStore } from 'fake-indexeddb';
 import {
   inspectManualPlannerCopy, isLocalDay, localDay, MAX_DRAFTS, MAX_MANUAL_PLANNER_COPY_BYTES, MAX_STUDY_BLOCKS, openDraftStore,
-  orderedStudyBlocks, overlappingStudyBlocks, tasksForView, validateStudyHours,
+  orderedStudyBlocks, overlappingStudyBlocks, tasksForView, validateStudyHours, weeklyStudyBlockCopyDates,
 } from '../apps/web/src/planner-store.ts';
 
 const make = (id: string, dueDate = '2027-03-10', subject = 'Maths') =>
@@ -146,6 +146,63 @@ test('a changed or deleted source, late identical target, or full store aborts t
       await other.updateStudyBlocks({ kind: 'add', block: { ...source, id: `fill-${i}` } });
     }
     await refuses({ ...reviewed, day: '2027-03-13' }, /study block list is full/);
+  } finally { first.close(); other.close(); }
+});
+
+test('weekly block dates advance by Gregorian weeks without changing the original or guessing a timezone', () => {
+  assert.deepEqual(weeklyStudyBlockCopyDates('2027-11-01', '2027-12-24', 4),
+    ['2027-12-24', '2027-12-31', '2028-01-07', '2028-01-14']);
+  assert.deepEqual(weeklyStudyBlockCopyDates('2027-03-01', '2027-03-07', 3),
+    ['2027-03-07', '2027-03-14', '2027-03-21']);
+  assert.equal(weeklyStudyBlockCopyDates('2027-12-31', '2027-12-24', 3), null);
+  assert.equal(weeklyStudyBlockCopyDates('2027-11-01', '9999-12-27', 2), null);
+  assert.equal(weeklyStudyBlockCopyDates('2027-11-01', '2027-02-29', 2), null);
+  for (const count of [1, 5, 2.5, Number.NaN]) assert.equal(weeklyStudyBlockCopyDates('2027-11-01', '2027-12-24', count), null);
+});
+
+test('weekly copies are all-or-none on stale source, guard, malformed target, ID, overlap, or capacity', async () => {
+  const factory = new IDBFactory();
+  const first = await openDraftStore(factory);
+  const other = await openDraftStore(factory);
+  const source = { id: 'weekly-source', day: '2027-11-01', start: '15:00', end: '16:00', title: 'Practice' };
+  const targets = ['2027-12-24', '2027-12-31', '2028-01-07'].map((day, index) => ({ day, id: `weekly-copy-${index}` }));
+  const review = { source, targets };
+  const refuses = async (candidate: typeof review, error: RegExp, mayWrite = () => true) => {
+    const before = await other.readStudyBlocks();
+    await assert.rejects(first.copyWeeklyStudyBlock(candidate, mayWrite), error);
+    assert.deepEqual(await other.readStudyBlocks(), before);
+  };
+  try {
+    await other.updateStudyBlocks({ kind: 'add', block: source });
+    await other.update(make('separate-weekly-deadline'));
+    const drafts = await other.read();
+    await refuses(review, /review is no longer current/, () => false);
+    await refuses({ source: { ...source, title: 'Stale title' }, targets }, /reviewed study block changed/);
+    await refuses({ source: { ...source, id: 'no-longer-there' }, targets }, /no longer available/);
+    await refuses({ source, targets: targets.slice(0, 1) }, /two and four/);
+    const sparse = [...targets];
+    Reflect.deleteProperty(sparse, '1');
+    await refuses({ source, targets: sparse }, /weekly dates are not valid/);
+    await refuses({ source, targets: targets.map((t, i) => i === 1 ? { ...t, day: '2027-12-30' } : t) }, /weekly dates/);
+    await refuses({ source, targets: targets.map((t, i) => i === 2 ? { ...t, id: 'weekly-copy-0' } : t) }, /ID already exists/);
+    await refuses({ source, targets: targets.map((t, i) => i === 2 ? { ...t, id: source.id } : t) }, /ID already exists/);
+    const conflict = { ...source, title: 'Other study period', id: 'late-overlap', day: '2028-01-07', start: '15:30' };
+    await other.updateStudyBlocks({ kind: 'add', block: conflict });
+    await refuses(review, /overlaps an existing manual study block/);
+    await other.updateStudyBlocks({ kind: 'remove', id: conflict.id });
+    const adjacent = { ...conflict, id: 'adjacent', start: '16:00', end: '16:30' };
+    await other.updateStudyBlocks({ kind: 'add', block: adjacent });
+    const before = await other.readStudyBlocks();
+    const after = await first.copyWeeklyStudyBlock(review, () => true);
+    assert.deepEqual(after, [...before, ...targets.map(target => ({ ...source, ...target }))]);
+    assert.deepEqual(await other.read(), drafts);
+    await refuses({ source, targets: targets.map((t, i) => ({ ...t, id: `duplicate-series-${i}` })) }, /overlaps/);
+
+    for (let i = after.length; i < MAX_STUDY_BLOCKS - 1; i++) {
+      await other.updateStudyBlocks({ kind: 'add', block: { ...source, id: `capacity-${i}` } });
+    }
+    const next = ['2028-02-04', '2028-02-11'].map((day, i) => ({ day, id: `next-series-${i}` }));
+    await refuses({ source, targets: next }, /does not have room/);
   } finally { first.close(); other.close(); }
 });
 

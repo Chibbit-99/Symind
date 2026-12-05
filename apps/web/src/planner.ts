@@ -1,6 +1,6 @@
 import {
   inspectManualPlannerCopy, isLocalDay, localDay, MAX_DRAFTS, MAX_MANUAL_PLANNER_COPY_BYTES, MAX_STUDY_BLOCKS,
-  openDraftStore, orderedStudyBlocks, overlappingStudyBlocks, tasksForView, validateSubjectRename,
+  openDraftStore, orderedStudyBlocks, overlappingStudyBlocks, tasksForView, validateSubjectRename, weeklyStudyBlockCopyDates,
 } from './planner-store.ts';
 import type { DraftChange, DraftTask, ReviewedSubjectRename, StudyBlock, StudyBlockChange, StudyHours } from './planner-store.ts';
 import type { SavedFileDeadlineScope } from './calendar.ts';
@@ -126,12 +126,19 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   const copyFields = copyForm?.querySelector('fieldset');
   const copyDetails = copyForm?.querySelector<HTMLElement>('#study-block-copy-source');
   const copyDate = copyForm?.querySelector<HTMLInputElement>('#study-block-copy-date');
+  const copyCount = copyForm?.querySelector<HTMLSelectElement>('#study-block-copy-count');
+  const copySingle = copyForm?.querySelector<HTMLButtonElement>('#study-block-copy-single');
+  const previewCopies = copyForm?.querySelector<HTMLButtonElement>('#study-block-copy-preview-weekly');
+  const weeklyCopy = copyForm?.querySelector<HTMLElement>('#study-block-copy-weekly');
+  const weeklyDates = weeklyCopy?.querySelector<HTMLElement>('#study-block-copy-weekly-dates');
+  const confirmWeeklyCopy = weeklyCopy?.querySelector<HTMLButtonElement>('#study-block-copy-weekly-confirm');
   const cancelCopy = copyForm?.querySelector<HTMLButtonElement>('#study-block-copy-cancel');
   const status = section?.querySelector<HTMLElement>('#study-block-status');
   const content = section?.querySelector<HTMLElement>('#study-block-list');
   if (!form || !fieldset || !title || !day || !start || !end || !editForm || !editFields || !editTitle ||
     !editDay || !editStart || !editEnd || !cancelEdit || !copyForm || !copyFields || !copyDetails ||
-    !copyDate || !cancelCopy || !status || !content) return null;
+    !copyDate || !copyCount || !copySingle || !previewCopies || !weeklyCopy || !weeklyDates ||
+    !confirmWeeklyCopy || !cancelCopy || !status || !content) return null;
 
   let db: PlannerStore | null = null;
   let busy = false;
@@ -140,12 +147,28 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   let restoring = false;
   let editing: StudyBlock | null = null;
   let copySource: StudyBlock | null = null;
+  type WeeklyCopyReview = { source: StudyBlock; days: string[]; count: string };
+  let weeklyReview: WeeklyCopyReview | null = null;
+  const clearWeeklyCopy = () => {
+    weeklyReview = null;
+    weeklyCopy.hidden = true;
+    weeklyDates.replaceChildren();
+    confirmWeeklyCopy.disabled = true;
+  };
+  const updateCopyMode = () => {
+    copySingle.hidden = copyCount.value !== '1';
+    copySingle.disabled = copySingle.hidden;
+    previewCopies.hidden = !copySingle.hidden;
+    previewCopies.disabled = previewCopies.hidden;
+  };
   const describe = (block: StudyBlock) => `${block.title} · ${block.day} · ${block.start}–${block.end}`;
   const closeCopy = () => {
     copySource = null;
     copyForm.hidden = true;
     copyFields.disabled = true;
     copyForm.reset();
+    clearWeeklyCopy();
+    updateCopyMode();
     copyDetails.textContent = '';
     content.inert = false;
     fieldset.disabled = !db || busy || restoring;
@@ -295,38 +318,39 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     }
   };
 
-  copyForm.addEventListener('submit', async event => {
-    event.preventDefault();
-    const source = copySource;
-    if (!source || !db || busy || restoring || panel.hidden || copyForm.hidden ||
-      document.visibilityState !== 'visible') return;
-    const target = copyDate.value;
-    if (!isLocalDay(target) || target === source.day) {
-      status.textContent = 'Choose a different valid date. Nothing was copied.';
-      copyDate.focus();
-      return;
-    }
+  const copyAvailable = () => !busy && !restoring && !panel.hidden && !copyForm.hidden &&
+    document.visibilityState === 'visible';
+  const commitCopies = async (source: StudyBlock, target: string, review: WeeklyCopyReview | null) => {
+    if (!db || !copyAvailable()) return;
     const attempt = session;
-    const id = crypto.randomUUID();
+    const targets = (review?.days ?? [target]).map(day => ({ day, id: crypto.randomUUID() }));
+    const [first] = targets;
+    if (!first) return;
     busy = true;
     copyFields.disabled = true;
     status.textContent = 'Copying the reviewed study block in this browser…';
     try {
-      const blocks = await db.copyStudyBlock({ source, day: target, id },
-        () => attempt === session && copySource === source && !panel.hidden && !copyForm.hidden &&
-          document.visibilityState === 'visible' && copyDate.value === target);
+      const mayWrite = () => attempt === session && copySource === source && !panel.hidden && !copyForm.hidden &&
+        document.visibilityState === 'visible' && copyDate.value === target &&
+        (review ? weeklyReview === review && !weeklyCopy.hidden && copyCount.value === review.count : copyCount.value === '1');
+      const blocks = review ? await db.copyWeeklyStudyBlock({ source, targets }, mayWrite) :
+        await db.copyStudyBlock({ source, ...first }, mayWrite);
       if (attempt !== session) return;
-      const copied = blocks.find(block => block.id === id);
+      const copied = blocks.find(block => block.id === first.id);
       const moveFocus = copySource === source && document.visibilityState === 'visible';
       closeCopy();
       draw(blocks);
       receive(blocks);
-      status.textContent = copied && overlappingStudyBlocks(copied, blocks).length
+      if (review) status.textContent = `Added ${targets.length} weekly copies in this browser. The original is unchanged.`;
+      else status.textContent = copied && overlappingStudyBlocks(copied, blocks).length
         ? 'Study block copied with an overlap. The original is unchanged.'
         : 'Study block copied in this browser. The original is unchanged.';
-      if (moveFocus) focusCopyButton(id);
+      if (moveFocus) focusCopyButton(first.id);
     } catch (error) {
-      if (attempt === session) status.textContent = error instanceof Error ? error.message : 'Could not copy the study block.';
+      if (attempt === session) {
+        if (review) clearWeeklyCopy();
+        status.textContent = error instanceof Error ? error.message : 'Could not copy the study block.';
+      }
     } finally {
       if (attempt === session) {
         busy = false;
@@ -335,6 +359,58 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
         if (copySource && document.visibilityState === 'visible') copyDate.focus();
       }
     }
+  };
+  const copyInputChanged = () => {
+    if (!copySource || !copyAvailable()) return;
+    if (weeklyReview) status.textContent = 'Copy choices changed. Preview the weekly dates again. Nothing was copied.';
+    clearWeeklyCopy();
+    updateCopyMode();
+  };
+  copyForm.addEventListener('input', copyInputChanged);
+  copyForm.addEventListener('change', copyInputChanged);
+  copyForm.addEventListener('submit', event => {
+    event.preventDefault();
+    const source = copySource;
+    if (!source || !db || !copyAvailable()) return;
+    const first = copyDate.value;
+    if (copyCount.value === '1') {
+      if (!isLocalDay(first) || first === source.day) {
+        status.textContent = 'Choose a different valid date. Nothing was copied.';
+        copyDate.focus();
+        return;
+      }
+      void commitCopies(source, first, null);
+      return;
+    }
+    const days = weeklyStudyBlockCopyDates(source.day, first, Number(copyCount.value));
+    if (!days) {
+      clearWeeklyCopy();
+      status.textContent = 'Choose valid weekly dates that do not include the original block. Nothing was copied.';
+      copyDate.focus();
+      return;
+    }
+    weeklyReview = { source, days, count: copyCount.value };
+    weeklyDates.replaceChildren(...days.map(day => {
+      const li = document.createElement('li');
+      li.textContent = `${day} · ${source.start}–${source.end} local time`;
+      return li;
+    }));
+    weeklyCopy.hidden = false;
+    confirmWeeklyCopy.disabled = false;
+    status.textContent = 'Review the exact weekly dates. Nothing was copied.';
+    cancelCopy.focus();
+  });
+  confirmWeeklyCopy.addEventListener('click', () => {
+    const review = weeklyReview;
+    if (!review || weeklyCopy.hidden || confirmWeeklyCopy.disabled || !copyAvailable()) return;
+    const [first] = review.days;
+    if (first === undefined || copySource !== review.source || copyDate.value !== first || copyCount.value !== review.count) {
+      clearWeeklyCopy();
+      status.textContent = 'Copy choices changed. Preview the weekly dates again. Nothing was copied.';
+      copyDate.focus();
+      return;
+    }
+    void commitCopies(review.source, first, review);
   });
   cancelCopy.addEventListener('click', () => {
     if (panel.hidden || busy || !copySource) return;

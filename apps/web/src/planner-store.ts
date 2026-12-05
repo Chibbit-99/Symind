@@ -34,7 +34,13 @@ export type ReviewedStudyWeek = {
 type SaveStudyWeekResult = { kind: 'added'; blocks: StudyBlock[] } | { kind: 'stale' | 'capacity' | 'invalid' };
 
 export type ReviewedStudyBlockCopy = { source: StudyBlock; day: string; id: string };
-type StudyBlockMutation = StudyBlockChange | ({ kind: 'copy'; mayWrite: () => boolean } & ReviewedStudyBlockCopy);
+export type ReviewedWeeklyStudyBlockCopy = {
+  source: StudyBlock; targets: readonly Pick<StudyBlock, 'day' | 'id'>[];
+};
+const MAX_WEEKLY_COPIES = 4;
+type StudyBlockMutation = StudyBlockChange |
+  ({ kind: 'copy'; mayWrite: () => boolean } & ReviewedStudyBlockCopy) |
+  ({ kind: 'copy-weekly'; mayWrite: () => boolean } & ReviewedWeeklyStudyBlockCopy);
 const wallTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
 export function validateStudyHours({ start, end }: StudyHours): StudyHours {
@@ -83,6 +89,47 @@ function copyReviewedStudyBlock(blocks: StudyBlock[], { source, day, id }: Revie
   }
   if (blocks.length >= MAX_STUDY_BLOCKS) throw new Error('This browser’s study block list is full. Nothing was copied.');
   return [...blocks, copy];
+}
+
+export function weeklyStudyBlockCopyDates(sourceDay: string, first: string, count: number): string[] | null {
+  if (!Number.isInteger(count) || count < 2 || count > MAX_WEEKLY_COPIES || !isLocalDay(sourceDay) || !isLocalDay(first)) return null;
+  // Add whole Gregorian dates; a timezone offset is never part of these wall-clock blocks.
+  const day = new Date(first + 'T00:00:00Z');
+  const days: string[] = [];
+  for (let index = 0; index < count; index++) {
+    const date = day.toISOString().slice(0, 10);
+    if (!isLocalDay(date) || date === sourceDay) return null;
+    days.push(date);
+    day.setUTCDate(day.getUTCDate() + 7);
+  }
+  return days;
+}
+
+function copyReviewedWeeklyStudyBlock(blocks: StudyBlock[], review: ReviewedWeeklyStudyBlockCopy): StudyBlock[] {
+  const { source, targets } = review;
+  const matching = blocks.filter(block => block.id === source.id);
+  const [current] = matching;
+  if (!current || matching.length !== 1 || !sameBlockDetails(current, source)) {
+    throw new Error('The reviewed study block changed or is no longer available. No weekly copies were added. Reload and review again.');
+  }
+  const expected = weeklyStudyBlockCopyDates(current.day, targets[0]?.day ?? '', targets.length);
+  if (!expected || targets.some(({ day }, index) => day !== expected[index])) {
+    throw new Error('The reviewed weekly dates are not valid. No weekly copies were added.');
+  }
+  if (blocks.length + targets.length > MAX_STUDY_BLOCKS) {
+    throw new Error('This browser does not have room for every weekly copy. None were added.');
+  }
+  const ids = new Set(blocks.map(block => block.id));
+  const copies = targets.map(({ day, id }) => {
+    const copy = validateStudyBlock({ ...current, day, id });
+    if (ids.has(copy.id)) throw new Error('A copy ID already exists. No weekly copies were added.');
+    ids.add(copy.id);
+    if (overlappingStudyBlocks(copy, blocks).length) {
+      throw new Error('A weekly copy overlaps an existing manual study block. None were added.');
+    }
+    return copy;
+  });
+  return [...blocks, ...copies];
 }
 
 function applyStudyBlockChange(blocks: StudyBlock[], change: StudyBlockChange): StudyBlock[] {
@@ -415,6 +462,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
   readStudyBlocks: () => Promise<StudyBlock[]>;
   updateStudyBlocks: (change: StudyBlockChange) => Promise<StudyBlock[]>;
   copyStudyBlock: (review: ReviewedStudyBlockCopy, mayWrite: () => boolean) => Promise<StudyBlock[]>;
+  copyWeeklyStudyBlock: (review: ReviewedWeeklyStudyBlockCopy, mayWrite: () => boolean) => Promise<StudyBlock[]>;
   saveStudyWeek: (review: ReviewedStudyWeek, mayWrite: () => boolean) => Promise<SaveStudyWeekResult>;
   readStudyHours: () => Promise<StudyHours | null>;
   writeStudyHours: (value: StudyHours | null) => Promise<void>;
@@ -474,10 +522,11 @@ export function openDraftStore(factory: IDBFactory): Promise<{
           request.onsuccess = () => {
             const current: StudyBlock[] = request.result ?? [];
             try {
-              if (change?.kind === 'copy' && !change.mayWrite()) {
+              if ((change?.kind === 'copy' || change?.kind === 'copy-weekly') && !change.mayWrite()) {
                 throw new Error('The copy review is no longer current. Nothing was copied.');
               }
               output = change?.kind === 'copy' ? copyReviewedStudyBlock(current, change) :
+                change?.kind === 'copy-weekly' ? copyReviewedWeeklyStudyBlock(current, change) :
                 change ? applyStudyBlockChange(current, change) : current;
               if (change && output !== current) table.put(output, studyBlocksKey);
             } catch (error) {
@@ -594,6 +643,21 @@ export function openDraftStore(factory: IDBFactory): Promise<{
         readStudyBlocks: () => accessStudyBlocks(), updateStudyBlocks: change => accessStudyBlocks(change),
         copyStudyBlock: ({ source, day, id }, mayWrite) =>
           accessStudyBlocks({ kind: 'copy', source: { ...source }, day, id, mayWrite }),
+        copyWeeklyStudyBlock: ({ source, targets }, mayWrite) => {
+          const count = targets.length;
+          if (count < 2 || count > MAX_WEEKLY_COPIES) {
+            return Promise.reject(new Error('Choose between two and four weekly copies.'));
+          }
+          const copied: Pick<StudyBlock, 'day' | 'id'>[] = [];
+          for (let index = 0; index < count; index++) {
+            const target = targets[index];
+            if (!target || typeof target.day !== 'string' || typeof target.id !== 'string') {
+              return Promise.reject(new Error('The reviewed weekly dates are not valid. No weekly copies were added.'));
+            }
+            copied.push({ day: target.day, id: target.id });
+          }
+          return accessStudyBlocks({ kind: 'copy-weekly', source: { ...source }, targets: copied, mayWrite });
+        },
         readStudyHours, writeStudyHours, saveStudyWeek, close: () => db.close(),
       });
     };

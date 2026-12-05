@@ -575,11 +575,24 @@
             <fieldset disabled>
               <legend>Copy to another date</legend>
               <p id="study-block-copy-source"></p>
-              <p id="study-block-copy-help">Keep the original and add one block with the same local clock times.
+              <p id="study-block-copy-help">Keep the original and copy its local clock times.
+                Weekly copies are added only after review and cannot overlap saved manual study blocks.
                 This does not check calendar availability.</p>
               <label for="study-block-copy-date">Copy date</label>
               <input id="study-block-copy-date" required type="date" min="1000-01-01" max="9999-12-31">
-              <button type="submit">Copy study block</button>
+              <label for="study-block-copy-count">Number of copies</label>
+              <select id="study-block-copy-count">
+                <option value="1">One copy</option><option value="2">Two weekly copies</option>
+                <option value="3">Three weekly copies</option><option value="4">Four weekly copies</option>
+              </select>
+              <button id="study-block-copy-single" type="submit">Copy study block</button>
+              <button id="study-block-copy-preview-weekly" type="submit" hidden disabled>Preview weekly copies</button>
+              <div id="study-block-copy-weekly" role="region" aria-labelledby="study-block-copy-weekly-title" hidden>
+                <h4 id="study-block-copy-weekly-title">Review weekly copies</h4>
+                <p>Add exactly these dates, or none if any now overlap. No future copies are scheduled.</p>
+                <ul id="study-block-copy-weekly-dates"></ul>
+                <button id="study-block-copy-weekly-confirm" type="button" disabled>Add listed weekly copies</button>
+              </div>
               <button id="study-block-copy-cancel" type="button">Cancel copy</button>
             </fieldset>
           </form>
