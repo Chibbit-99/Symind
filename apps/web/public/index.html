@@ -79,6 +79,12 @@
           <p id="weekly-preferred-status" role="status"></p>
           <p>Saved-file deadlines are listed separately from your manual plans. They do not change available time or check calendar conflicts.</p>
           <p id="weekly-saved-file-status" role="status"></p>
+          <label for="weekly-agenda-subject">Manual deadlines by subject</label>
+          <select id="weekly-agenda-subject" aria-describedby="weekly-agenda-subject-help" disabled>
+            <option value="all">All subjects</option>
+          </select>
+          <p id="weekly-agenda-subject-help">This only filters manual deadlines below. Study blocks and saved calendar counts stay visible.</p>
+          <p id="weekly-agenda-subject-status" role="status"></p>
           <div id="weekly-agenda-days"></div>
         </section>
         <section id="saved-calendar-agenda" aria-labelledby="saved-calendar-agenda-heading" hidden>

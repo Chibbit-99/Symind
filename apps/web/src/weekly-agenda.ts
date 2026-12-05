@@ -3,6 +3,7 @@ import type { DraftTask, StudyBlock, StudyHours } from './planner-store.ts';
 import type { SavedFileDeadlineScope } from './calendar.ts';
 
 type AgendaDay = { date: string; deadlines: DraftTask[]; blocks: StudyBlock[] };
+type AgendaSnapshot = { days: AgendaDay[]; hours: StudyHours | null; now: Date };
 export type AgendaHours = StudyHours | null | 'reading' | 'unavailable';
 
 const minuteOfDay = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
@@ -48,13 +49,35 @@ export function manualAgendaForWeek(tasks: DraftTask[], blocks: StudyBlock[], no
   return days;
 }
 
+function deadlineSubjectKey(subject: string): string {
+  return subject ? `subject:${subject}` : 'unassigned';
+}
+
+export function agendaSubjectChoices(days: AgendaDay[]): Array<{ key: string; label: string }> {
+  const subjects = [...new Set(days.flatMap(day => day.deadlines.map(draft => draft.subject)))];
+  return [
+    { key: 'all', label: 'All subjects' },
+    ...subjects.sort((a, b) => a.localeCompare(b)).map(subject => ({
+      key: deadlineSubjectKey(subject),
+      label: subject ? `Subject: ${subject}` : 'Unassigned deadlines',
+    })),
+  ];
+}
+
+export function agendaDeadlinesForSubject(day: AgendaDay, subject: string): DraftTask[] {
+  return subject === 'all' ? day.deadlines : day.deadlines.filter(draft => deadlineSubjectKey(draft.subject) === subject);
+}
+
 export function wireWeeklyAgenda(panel: HTMLElement) {
   const content = panel.querySelector<HTMLElement>('#weekly-agenda-days');
   const refresh = panel.querySelector<HTMLButtonElement>('#weekly-preferred-refresh');
   const status = panel.querySelector<HTMLElement>('#weekly-preferred-status');
   const fileStatus = panel.querySelector<HTMLElement>('#weekly-saved-file-status');
-  if (!content || !refresh || !status || !fileStatus) return null;
+  const subject = panel.querySelector<HTMLSelectElement>('#weekly-agenda-subject');
+  const subjectStatus = panel.querySelector<HTMLElement>('#weekly-agenda-subject-status');
+  if (!content || !refresh || !status || !fileStatus || !subject || !subjectStatus) return null;
   let fileScope: SavedFileDeadlineScope = 'hidden';
+  let loaded: AgendaSnapshot | undefined;
   const showCount = (row: HTMLElement) => {
     const day = row.dataset.savedFileDay ?? '';
     row.hidden = typeof fileScope !== 'object';
@@ -64,6 +87,78 @@ export function wireWeeklyAgenda(panel: HTMLElement) {
     if (status.textContent !== text) status.textContent = text;
   };
   const dateLabel = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+
+  const setChoices = (days: AgendaDay[]) => {
+    const current = subject.value;
+    const choices = agendaSubjectChoices(days);
+    subject.replaceChildren(...choices.map(({ key, label }) => {
+      const option = document.createElement('option');
+      option.value = key;
+      option.textContent = label;
+      return option;
+    }));
+    subject.value = choices.some(choice => choice.key === current) ? current : 'all';
+    subject.disabled = choices.length === 1;
+  };
+
+  const clearChoices = () => {
+    loaded = undefined;
+    setChoices([]);
+    subjectStatus.textContent = '';
+  };
+
+  const render = ({ days, hours, now }: AgendaSnapshot) => {
+    const key = subject.value || 'all';
+    let matches = 0;
+    const nodes = document.createDocumentFragment();
+    for (const day of days) {
+      const section = document.createElement('section');
+      const heading = document.createElement('h4');
+      const time = document.createElement('time');
+      time.dateTime = day.date;
+      time.textContent = dateLabel.format(new Date(`${day.date}T12:00:00`));
+      heading.append(time);
+      section.append(heading);
+      const minutes = unallocatedPreferredMinutes(day.date, day.blocks, hours, now);
+      if (minutes !== null) {
+        const estimate = document.createElement('p');
+        estimate.textContent = `Unallocated preferred time: ${minutes} wall-clock minute${minutes === 1 ? '' : 's'}.`;
+        section.append(estimate);
+      }
+
+      const deadlines = agendaDeadlinesForSubject(day, key);
+      matches += deadlines.length;
+      if (!deadlines.length && !day.blocks.length) {
+        const empty = document.createElement('p');
+        empty.textContent = key === 'all' ? 'Nothing planned.' : 'No matching manual deadlines or study blocks.';
+        section.append(empty);
+      } else {
+        const items = document.createElement('ul');
+        for (const draft of deadlines) {
+          const row = document.createElement('li');
+          row.textContent = `Manual deadline: ${draft.title}${draft.subject ? ` · ${draft.subject}` : ''}`;
+          items.append(row);
+        }
+        for (const block of day.blocks) {
+          const row = document.createElement('li');
+          row.textContent = `Study block: ${block.start}–${block.end} · ${block.title}`;
+          items.append(row);
+        }
+        section.append(items);
+      }
+      const savedFile = document.createElement('p');
+      savedFile.dataset.savedFileDay = day.date;
+      showCount(savedFile);
+      section.append(savedFile);
+      nodes.append(section);
+    }
+    content.replaceChildren(nodes);
+    subjectStatus.textContent = key === 'all' ? '' :
+      `Showing ${matches} matching manual deadline${matches === 1 ? '' : 's'} in the next 7 days.`;
+  };
+  subject.addEventListener('change', () => {
+    if (loaded && !subject.disabled && !panel.hidden) render(loaded);
+  });
 
   return {
     refresh,
@@ -79,11 +174,13 @@ export function wireWeeklyAgenda(panel: HTMLElement) {
       for (const row of content.querySelectorAll<HTMLElement>('[data-saved-file-day]')) showCount(row);
     },
     clear() {
+      clearChoices();
       content.replaceChildren();
       refresh.disabled = true;
       setStatus('');
     },
     unavailable() {
+      clearChoices();
       refresh.disabled = true;
       setStatus('Preferred time estimates are unavailable.');
       const message = document.createElement('p');
@@ -103,47 +200,9 @@ export function wireWeeklyAgenda(panel: HTMLElement) {
       } else {
         setStatus('Save preferred study hours to see unallocated time.');
       }
-      const nodes = document.createDocumentFragment();
-      for (const day of days) {
-        const section = document.createElement('section');
-        const heading = document.createElement('h4');
-        const time = document.createElement('time');
-        time.dateTime = day.date;
-        time.textContent = dateLabel.format(new Date(`${day.date}T12:00:00`));
-        heading.append(time);
-        section.append(heading);
-        const minutes = unallocatedPreferredMinutes(day.date, day.blocks, savedHours, now);
-        if (minutes !== null) {
-          const estimate = document.createElement('p');
-          estimate.textContent = `Unallocated preferred time: ${minutes} wall-clock minute${minutes === 1 ? '' : 's'}.`;
-          section.append(estimate);
-        }
-
-        if (!day.deadlines.length && !day.blocks.length) {
-          const empty = document.createElement('p');
-          empty.textContent = 'Nothing planned.';
-          section.append(empty);
-        } else {
-          const items = document.createElement('ul');
-          for (const draft of day.deadlines) {
-            const row = document.createElement('li');
-            row.textContent = `Manual deadline: ${draft.title}${draft.subject ? ` · ${draft.subject}` : ''}`;
-            items.append(row);
-          }
-          for (const block of day.blocks) {
-            const row = document.createElement('li');
-            row.textContent = `Study block: ${block.start}–${block.end} · ${block.title}`;
-            items.append(row);
-          }
-          section.append(items);
-        }
-        const savedFile = document.createElement('p');
-        savedFile.dataset.savedFileDay = day.date;
-        showCount(savedFile);
-        section.append(savedFile);
-        nodes.append(section);
-      }
-      content.replaceChildren(nodes);
+      loaded = { days, hours: savedHours, now };
+      setChoices(days);
+      render(loaded);
     },
   };
 }

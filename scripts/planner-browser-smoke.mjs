@@ -21,7 +21,7 @@ async function assertOwnerPresentationCleared(page) {
     'canvas-connection', 'canvas-today', 'school-goal', 'calendar-preview', 'saved-calendar-agenda', 'inbox', 'activity']) {
     assert.equal(await page.locator('#' + panel).isVisible(), false, 'Owner panel must be hidden: ' + panel);
   }
-  for (const item of ['draft-groups', 'subjects-summary', 'subjects-status', 'weekly-agenda-days', 'weekly-preferred-status',
+  for (const item of ['draft-groups', 'subjects-summary', 'subjects-status', 'weekly-agenda-days', 'weekly-preferred-status', 'weekly-agenda-subject-status',
     'next-study-status', 'study-block-list', 'study-slot-status', 'draft-capacity', 'study-block-capacity',
     'subject-rename-scope', 'subject-rename-items', 'study-block-copy-source',
     'manual-week-status', 'manual-week-results', 'manual-week-choices', 'draft-search-status',
@@ -41,6 +41,9 @@ async function assertOwnerPresentationCleared(page) {
   for (const input of ['canvas-url', 'goal-zone', 'practice-target-title', 'quick-review-input']) {
     assert.equal(await page.locator('#' + input).inputValue(), '', 'Owner input must be cleared: ' + input);
   }
+  const weeklySubjects = page.locator('#weekly-agenda-subject');
+  assert.equal(await weeklySubjects.inputValue(), 'all');
+  assert.deepEqual(await weeklySubjects.locator('option').allTextContents(), ['All subjects']);
 }
 async function assertNarrowOwnerReflow(page, boxes) {
   const viewport = await page.evaluate(() => ({ width: innerWidth, content: document.documentElement.scrollWidth }));
@@ -411,6 +414,54 @@ try {
   await addLocalDraft(namedTitle, manualSubject);
   await addLocalDraft(lookalikeTitle, lookalikeSubject);
   await addLocalDraft(unassignedTitle, '');
+
+  const agendaSubject = agenda.getByLabel('Manual deadlines by subject', { exact: true });
+  const agendaSubjectStatus = agenda.locator('#weekly-agenda-subject-status');
+  const beforeFilter = await agendaFriday.getByRole('listitem').allTextContents();
+  const beforeEstimate = await preferredStatus.textContent();
+  const agendaFilterRequests = [];
+  const observeAgendaFilter = request => agendaFilterRequests.push(request.method());
+  const filterViewport = page.viewportSize();
+  const storageFilterProbe = await page.evaluateHandle(() => {
+    const open = IDBFactory.prototype.open, transaction = IDBDatabase.prototype.transaction;
+    let uses = 0;
+    IDBFactory.prototype.open = function (...args) { uses++; return open.apply(this, args); };
+    IDBDatabase.prototype.transaction = function (...args) { uses++; return transaction.apply(this, args); };
+    return { count: () => uses, restore: () => {
+      IDBFactory.prototype.open = open;
+      IDBDatabase.prototype.transaction = transaction;
+    } };
+  });
+  page.on('request', observeAgendaFilter);
+  try {
+    await page.setViewportSize({ width: 320, height: 780 });
+    await agendaSubject.focus();
+    await agendaSubject.press('ArrowDown');
+    await agendaSubjectStatus.getByText('Showing 1 matching manual deadline in the next 7 days.', { exact: true }).waitFor();
+    assert.equal(await agendaSubject.inputValue(), 'unassigned');
+    await assertFocused(agendaSubject);
+    assert.deepEqual(await agendaFriday.getByRole('listitem').allTextContents(),
+      beforeFilter.filter(line => !line.includes(namedTitle) && !line.includes(lookalikeTitle)));
+    await agendaSubject.selectOption({ label: 'Subject: ' + lookalikeSubject });
+    assert.deepEqual(await agendaFriday.getByRole('listitem').allTextContents(),
+      beforeFilter.filter(line => !line.includes(namedTitle) && !line.includes(unassignedTitle)));
+    assert.equal(await agendaFriday.getByText(estimate(30), { exact: true }).count(), 1);
+    assert.equal(await preferredStatus.textContent(), beforeEstimate);
+    assert.equal(await page.locator('#draft-groups').getByText(unassignedTitle, { exact: false }).count(), 1);
+    await assertNarrowOwnerReflow(page, [agenda]);
+    await agendaSubject.press('Home');
+    assert.equal(await agendaSubject.inputValue(), 'all');
+    assert.deepEqual(await agendaFriday.getByRole('listitem').allTextContents(), beforeFilter);
+    assert.equal(await storageFilterProbe.evaluate(probe => probe.count()), 0);
+    assert.deepEqual(agendaFilterRequests, []);
+  } finally {
+    page.off('request', observeAgendaFilter);
+    await storageFilterProbe.evaluate(probe => probe.restore());
+    await storageFilterProbe.dispose();
+    if (filterViewport) await page.setViewportSize(filterViewport);
+  }
+  console.log('Browser weekly manual deadline subject filter: keyboard, distinct unassigned, preserved blocks and checked time, no HTTP/IDB.');
+
   for (const title of [namedTitle, unassignedTitle]) {
     await page.getByRole('button', { name: 'Mark done: ' + title, exact: true }).press('Enter');
     await page.getByRole('button', { name: 'Reopen: ' + title, exact: true }).waitFor();
@@ -6091,6 +6142,12 @@ try {
     await manualItem.waitFor();
     assert.equal(await manualItem.getByRole('link').count(), 0);
     assert.equal(await manualItem.locator('literal').count(), 0);
+    const subjectOnly = weekly.getByLabel('Manual deadlines by subject', { exact: true });
+    await subjectOnly.selectOption('unassigned');
+    assert.equal(await weeklyFile('2027-03-13').textContent(), 'Saved-file deadlines: 2.');
+    assert.equal(await weeklyDay('2027-03-13').getByText('Unallocated preferred time: 60 wall-clock minutes.',
+      { exact: true }).count(), 1);
+    await subjectOnly.selectOption('all');
     await selectUse(eligible).waitFor();
 
     await selectFile(handoffPage, newer);
