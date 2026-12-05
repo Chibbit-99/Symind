@@ -4,6 +4,7 @@ import {
 } from './planner-store.ts';
 import type { DraftChange, DraftTask, ReviewedSubjectRename, StudyBlock, StudyBlockChange, StudyHours } from './planner-store.ts';
 import type { SavedFileDeadlineScope } from './calendar.ts';
+import { MAX_FOCUS_MINUTES } from './focus-timer.ts';
 import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS } from './manual-deadline-ics.ts';
 import { nextStudyAction } from './next-study-action.ts';
 import { wireDeadlinePrepPlan, wireManualStudyWeek, wireStudySlot } from './study-slot.ts';
@@ -107,7 +108,8 @@ function wireStudyHours(panel: HTMLElement, receive: (hours: StudyHours | null) 
   };
 }
 
-function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => void, onReadError: () => void) {
+function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => void, onReadError: () => void,
+  prepareFocusDuration: (minutes: number) => boolean) {
   const section = panel.querySelector<HTMLElement>('#study-blocks');
   const form = section?.querySelector<HTMLFormElement>('#study-block-form');
   const fieldset = form?.querySelector('fieldset');
@@ -222,6 +224,9 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     status.textContent = '';
     editTitle.focus();
   };
+  const minuteOfDay = (time: string) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)
+    ? Number(time.slice(0, 2)) * 60 + Number(time.slice(3))
+    : Number.NaN;
   const draw = (blocks: StudyBlock[]) => {
     const ordered = orderedStudyBlocks(blocks);
     if (!ordered.length) {
@@ -270,6 +275,22 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       copy.dataset.copyBlock = block.id;
       copy.addEventListener('click', () => openCopy(block));
       controls.append(edit, copy, remove);
+      // Use only this displayed block's full local clock length, not elapsed or remaining time.
+      const duration = minuteOfDay(block.end) - minuteOfDay(block.start);
+      if (Number.isInteger(duration) && duration >= 1 && duration <= MAX_FOCUS_MINUTES) {
+        const focus = document.createElement('button');
+        focus.type = 'button';
+        focus.textContent = `Use ${duration} ${duration === 1 ? 'minute' : 'minutes'} in Focus timer`;
+        focus.setAttribute('aria-label', `${focus.textContent}: ${detail.textContent}`);
+        focus.addEventListener('click', () => {
+          if (!db || busy || restoring || editing || copySource || panel.hidden ||
+            document.visibilityState !== 'visible' || !content.contains(focus) || focus.closest('[hidden], [inert]')) return;
+          status.textContent = prepareFocusDuration(duration)
+            ? 'Block length prepared in Focus timer. Choose Start there when ready.'
+            : 'Focus timer is not ready. Finish or reset the existing session first.';
+        });
+        controls.append(focus);
+      }
       row.append(controls);
       list.append(row);
     }
@@ -930,7 +951,7 @@ function wireManualPlannerRestore(panel: HTMLElement, restore: ConfirmLocalResto
   return clear;
 }
 
-export function wirePlanner() {
+export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) {
   const panel = document.getElementById('planner');
   const form = document.querySelector<HTMLFormElement>('#draft-form');
   const fieldset = form?.querySelector('fieldset');
@@ -1092,7 +1113,7 @@ export function wirePlanner() {
     slot?.unavailable();
     prep?.unavailable();
     manualWeek?.unavailable();
-  });
+  }, prepareFocusDuration);
   let session = 0;
   let busy = false;
   let drawnDay = '';

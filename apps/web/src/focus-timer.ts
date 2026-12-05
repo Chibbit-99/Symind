@@ -87,7 +87,7 @@ export function wireFocusTimer() {
   const time = panel?.querySelector<HTMLElement>('#focus-time');
   const status = panel?.querySelector<HTMLElement>('#focus-status');
   if (!panel || !form || !minutes || !start || !pause || !reset || !breakForm || !breakMinutes || !time || !status) {
-    return (_visible: boolean) => {};
+    return { show: (_visible: boolean) => {}, prepareDuration: (_duration: number) => false };
   }
 
   const timer = createFocusTimer(() => performance.now());
@@ -165,7 +165,7 @@ export function wireFocusTimer() {
     if (!panel.hidden) draw();
   });
 
-  return (visible: boolean) => {
+  const show = (visible: boolean) => {
     if (!visible) {
       panel.hidden = true;
       timer.reset(DEFAULT_FOCUS_MINUTES);
@@ -175,5 +175,18 @@ export function wireFocusTimer() {
       panel.hidden = false;
     }
     draw();
+  };
+
+  return {
+    show,
+    prepareDuration(duration: number) {
+      if (panel.hidden || document.visibilityState !== 'visible' || timer.snapshot().phase !== 'ready' ||
+        !Number.isInteger(duration) || duration < 1 || duration > MAX_FOCUS_MINUTES) return false;
+      timer.reset(duration);
+      minutes.value = String(duration);
+      draw();
+      minutes.focus();
+      return true;
+    },
   };
 }
