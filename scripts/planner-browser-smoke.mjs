@@ -4599,7 +4599,13 @@ try {
       } finally { await targetContext.close(); }
     };
 
-    await withRestoreTarget(async ({ target, chooser, cancel, confirm, status, pick, form }) => {
+    await withRestoreTarget(async ({ targetContext, target, chooser, cancel, confirm, status, pick, form }) => {
+      // Authorize and load the empty planner online; recovery itself must not
+      // depend on a reachable Worker or unlock a cold offline page.
+      await target.getByText('Worker connected', { exact: true }).waitFor();
+      await targetContext.setOffline(true);
+      await target.getByText('Browser offline', { exact: true }).waitFor();
+      assert.equal(await target.evaluate(() => navigator.onLine), false);
       const calls = [];
       const observe = request => calls.push(request.method());
       target.on('request', observe);
@@ -4636,6 +4642,7 @@ try {
       assert.deepEqual(await target.evaluate(() => window.manualRestoreTransactions), []);
       assert.equal(await titleInput.inputValue(), 'Synthetic unfinished draft');
       await titleInput.fill('');
+      assert.equal(await target.evaluate(() => navigator.onLine), false);
       await confirm.press('Enter');
       await status.getByText('Reviewed manual planner copy restored in this browser only.', { exact: true }).waitFor();
       await target.getByRole('button', { name: 'Reopen: ' + label, exact: true }).waitFor();
@@ -4643,12 +4650,19 @@ try {
       assert.equal(await hours.getByLabel('Start time', { exact: true }).inputValue(), '14:00');
       assert.equal(await hours.getByLabel('End time', { exact: true }).inputValue(), '16:00');
       assert.deepEqual(await target.evaluate(() => window.manualRestoreTransactions), ['readwrite']);
-      assert.deepEqual(calls, [], 'Selecting, canceling, blocking and confirming a restore stay local.');
+      assert.equal(await target.evaluate(() => navigator.onLine), false);
+      assert.deepEqual(calls, [], 'Selecting, canceling, blocking and confirming the offline restore stay local.');
       target.off('request', observe);
-      await target.reload();
+      await targetContext.setOffline(false);
+      await target.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
+      assert.equal(await target.evaluate(() => navigator.onLine), true);
+      const reloaded = await target.reload();
+      assert.equal(reloaded?.status(), 200);
       await target.getByRole('button', { name: 'Reopen: ' + label, exact: true }).waitFor();
       await target.waitForFunction(() => document.querySelector('#study-hours-form fieldset:enabled') !== null);
       assert.equal(await hours.getByLabel('Start time', { exact: true }).inputValue(), '14:00');
+      assert.equal(await hours.getByLabel('End time', { exact: true }).inputValue(), '16:00');
+      console.log('Browser fresh planner restore: already authorized, genuine offline file review and singleton local restore, no requests, then reconnect/reload.');
     });
 
     await withRestoreTarget(async ({ targetContext, target, confirm, status, pick, form }) => {
