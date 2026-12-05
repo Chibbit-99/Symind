@@ -1,8 +1,9 @@
 type Card = Readonly<{ prompt: string; answer: string; hint?: string }>;
 type ReviewCounts = Readonly<{ total: number; got: number; needsPractice: number }>;
-type Review = (ReviewCounts & { kind: 'card'; remaining: readonly Card[]; revealed: boolean;
-  hintRevealed?: boolean; retryQueue?: readonly Card[] }) |
-  (ReviewCounts & { kind: 'done'; retryQueue?: readonly Card[] }) |
+type QueuedCard = Readonly<{ card: Card; position: number; deferred?: true }>;
+type Review = (ReviewCounts & { kind: 'card'; remaining: readonly QueuedCard[]; revealed: boolean;
+  hintRevealed?: boolean; retryQueue?: readonly QueuedCard[] }) |
+  (ReviewCounts & { kind: 'done'; retryQueue?: readonly QueuedCard[] }) |
   { kind: 'recall'; cards: readonly Card[]; index: number; keepMissed: boolean } |
   { kind: 'feedback-ready'; cards: readonly Card[]; keepMissed: boolean };
 type ParseResult = { ok: true; cards: Card[] } |
@@ -135,7 +136,8 @@ export function addQuickReviewHints(cards: readonly Card[], text: string): HintR
 export function beginQuickReview(cards: readonly Card[], keepMissed = false, recallFirst = false): Review | null {
   if (!cards.length || cards.length > MAX_CARDS) return null;
   if (recallFirst) return { kind: 'recall', cards, index: 0, keepMissed };
-  return { kind: 'card', remaining: cards, total: cards.length, got: 0, needsPractice: 0, revealed: false,
+  return { kind: 'card', remaining: cards.map((card, position) => ({ card, position })), total: cards.length,
+    got: 0, needsPractice: 0, revealed: false,
     ...(keepMissed ? { retryQueue: [] } : {}) };
 }
 
@@ -151,12 +153,23 @@ export function startQuickFeedback(review: Review | null): Review | null {
 }
 
 export function revealQuickReviewHint(review: Review | null): Review | null {
-  return review?.kind === 'card' && !review.revealed && !review.hintRevealed && review.remaining[0]?.hint
+  return review?.kind === 'card' && !review.revealed && !review.hintRevealed && review.remaining[0]?.card.hint
     ? { ...review, hintRevealed: true } : review;
 }
 
 export function revealQuickReview(review: Review | null): Review | null {
   return review?.kind === 'card' && !review.revealed ? { ...review, revealed: true } : review;
+}
+
+function canDeferQuickReview(review: Review | null): review is Extract<Review, { kind: 'card' }> {
+  return review?.kind === 'card' && !review.revealed && !review.hintRevealed &&
+    review.remaining.length > 1 && !review.remaining[0]?.deferred;
+}
+
+export function deferQuickReview(review: Review | null): Review | null {
+  if (!canDeferQuickReview(review)) return review;
+  const [current, ...rest] = review.remaining;
+  return current ? { ...review, remaining: [...rest, { ...current, deferred: true }] } : review;
 }
 
 export function scoreQuickReview(review: Review | null, choice: 'got' | 'needs-practice'): Review | null {
@@ -175,7 +188,8 @@ export function scoreQuickReview(review: Review | null, choice: 'got' | 'needs-p
 
 export function retryQuickReview(review: Review | null): Review | null {
   if (review?.kind !== 'done' || !review.retryQueue?.length) return review;
-  return beginQuickReview(review.retryQueue);
+  const cards = review.retryQueue.toSorted((a, b) => a.position - b.position).map(({ card }) => card);
+  return beginQuickReview(cards);
 }
 
 export function quickReviewView(review: Review | null) {
@@ -189,7 +203,7 @@ export function quickReviewView(review: Review | null) {
     const { total, got, needsPractice } = review;
     return { kind: 'done' as const, total, got, needsPractice, ...(review.retryQueue?.length ? { canRetry: true } : {}) };
   }
-  const [card] = review.remaining;
+  const card = review.remaining[0]?.card;
   if (!card) return null;
   return {
     kind: 'card' as const, number: review.got + review.needsPractice + 1, total: review.total,
@@ -225,6 +239,7 @@ export function wireQuickReview() {
   const revealHint = card?.querySelector<HTMLButtonElement>('#quick-review-reveal-hint');
   const answer = card?.querySelector<HTMLElement>('#quick-review-answer');
   const reveal = card?.querySelector<HTMLButtonElement>('#quick-review-reveal');
+  const defer = card?.querySelector<HTMLButtonElement>('#quick-review-defer');
   const scoring = card?.querySelector<HTMLElement>('#quick-review-scoring');
   const got = scoring?.querySelector<HTMLButtonElement>('#quick-review-got');
   const needsPractice = scoring?.querySelector<HTMLButtonElement>('#quick-review-needs');
@@ -245,7 +260,7 @@ export function wireQuickReview() {
   const copyDownload = copyEditor?.querySelector<HTMLAnchorElement>('#quick-review-copy-download');
   if (!panel || !form || !input || !hints || !modeButton || !pastedEditor || !structuredEditor ||
       structuredInputs.length !== 3 || !keepMissed || !recallFirst || !status || !card || !prompt ||
-      !recallNext || !feedback || !hint || !revealHint || !answer || !reveal || !scoring || !got ||
+      !recallNext || !feedback || !hint || !revealHint || !answer || !reveal || !defer || !scoring || !got ||
       !needsPractice || !clear || !retry || !files || !prepareFile || !download || !fileInput || !startFile ||
       !cancelFile || !fileStatus || !editFile || !copyEditor || !copyFields || !prepareCopy || !discardCopy ||
       !copyDownload) return (_visible: boolean) => {};
@@ -328,7 +343,7 @@ export function wireQuickReview() {
     keepMissed.checked = false;
     recallFirst.checked = false;
   };
-  const draw = () => {
+  const draw = (deferred = false) => {
     const view = quickReviewView(review);
     card.hidden = view?.kind !== 'card' && view?.kind !== 'recall';
     recallNext.hidden = view?.kind !== 'recall';
@@ -347,10 +362,15 @@ export function wireQuickReview() {
     answer.hidden = visibleAnswer === undefined;
     reveal.hidden = view?.kind !== 'card' || visibleAnswer !== undefined;
     reveal.disabled = reveal.hidden;
+    defer.hidden = !canDeferQuickReview(review);
+    defer.disabled = defer.hidden;
     scoring.hidden = visibleAnswer === undefined;
     got.disabled = visibleAnswer === undefined;
     needsPractice.disabled = visibleAnswer === undefined;
-    if (view?.kind === 'card') status.textContent = 'Card ' + view.number + ' of ' + view.total + '.';
+    if (view?.kind === 'card') {
+      const position = 'Card ' + view.number + ' of ' + view.total + '.';
+      status.textContent = deferred ? 'Card moved to the end of this round. ' + position : position;
+    }
     else if (view?.kind === 'recall') status.textContent = `Recall prompt ${view.number} of ${view.total}.`;
     else if (view?.kind === 'feedback-ready') status.textContent = 'Recall pass complete. Start feedback when ready.';
     else if (view?.kind === 'done') {
@@ -627,6 +647,14 @@ export function wireQuickReview() {
     review = next;
     draw();
     hint.focus();
+  });
+  defer.addEventListener('click', () => {
+    if (panel.hidden || defer.disabled) return;
+    const next = deferQuickReview(review);
+    if (next === review) return;
+    review = next;
+    draw(true);
+    prompt.focus();
   });
   reveal.addEventListener('click', () => {
     if (panel.hidden) return;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  addQuickReviewHints, advanceQuickRecall, beginQuickReview, encodeQuickReviewFile, parseQuickReview, parseQuickReviewFile,
+  addQuickReviewHints, advanceQuickRecall, beginQuickReview, deferQuickReview, encodeQuickReviewFile, parseQuickReview, parseQuickReviewFile,
   parseStructuredQuickReview, quickReviewView, retryQuickReview, revealQuickReview, revealQuickReviewHint, scoreQuickReview,
   startQuickFeedback, validateEditedQuickReview,
 } from '../apps/web/src/quick-review.ts';
@@ -73,6 +73,48 @@ test('reveals only the current answer and scores each revealed card exactly once
   assert.equal(revealQuickReview(done), done);
   assert.equal(retryQuickReview(done), done);
   assert.doesNotMatch(JSON.stringify(done), /First answer|Second answer/);
+});
+
+test('defers each unseen card at most once in a round without scoring or losing any cards', () => {
+  const cards = Object.freeze([
+    { prompt: 'A', answer: 'First answer', hint: 'First hint' },
+    { prompt: 'B', answer: 'Second answer' },
+    { prompt: 'C', answer: 'Last answer' },
+  ]);
+  const first = beginQuickReview(cards, true);
+  const afterA = deferQuickReview(first);
+  const afterB = deferQuickReview(afterA);
+  const afterC = deferQuickReview(afterB);
+  assert.deepEqual([afterA, afterB, afterC].map(state => quickReviewView(state)), [
+    { kind: 'card', number: 1, total: 3, prompt: 'B' },
+    { kind: 'card', number: 1, total: 3, prompt: 'C' },
+    { kind: 'card', number: 1, total: 3, prompt: 'A', hasHint: true },
+  ]);
+  assert.deepEqual(quickReviewView(first), quickReviewView(afterC));
+  assert.equal(deferQuickReview(afterC), afterC);
+  assert.equal(deferQuickReview(null), null);
+  const recall = beginQuickReview(cards, true, true);
+  assert.equal(deferQuickReview(recall), recall);
+  const single = beginQuickReview(cards.slice(0, 1));
+  assert.equal(deferQuickReview(single), single);
+  const hinted = revealQuickReviewHint(first);
+  const revealed = revealQuickReview(first);
+  assert.equal(deferQuickReview(hinted), hinted);
+  assert.equal(deferQuickReview(revealed), revealed);
+
+  const backToA = scoreQuickReview(revealQuickReview(afterA), 'needs-practice');
+  assert.equal(quickReviewView(backToA)?.kind, 'card');
+  const last = scoreQuickReview(revealQuickReview(backToA), 'got');
+  assert.equal(deferQuickReview(last), last);
+  const done = scoreQuickReview(revealQuickReview(last), 'needs-practice');
+  assert.deepEqual(quickReviewView(done), { kind: 'done', total: 3, got: 1, needsPractice: 2, canRetry: true });
+  assert.equal(deferQuickReview(done), done);
+  const retry = retryQuickReview(done);
+  assert.deepEqual(quickReviewView(retry), { kind: 'card', number: 1, total: 2, prompt: 'A', hasHint: true });
+  assert.deepEqual(quickReviewView(deferQuickReview(retry)), { kind: 'card', number: 1, total: 2, prompt: 'B' });
+  const lastMiss = scoreQuickReview(revealQuickReview(retry), 'needs-practice');
+  const finished = scoreQuickReview(revealQuickReview(lastMiss), 'needs-practice');
+  assert.equal(retryQuickReview(finished), finished);
 });
 
 test('an empty or reset session cannot reveal, score or expose material', () => {

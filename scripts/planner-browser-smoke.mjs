@@ -5457,6 +5457,7 @@ try {
     const missed = review.getByRole('button', { name: 'Needs practice', exact: true });
     const got = review.getByRole('button', { name: 'Got it', exact: true });
     const retry = review.getByRole('button', { name: 'Retry missed cards', exact: true });
+    const defer = review.getByRole('button', { name: 'Come back to this card', exact: true });
     const title = 'Synthetic recall <prompt> '.padEnd(240, 'W');
     const second = 'Synthetic second recall prompt';
     const secretAnswer = '<b>Synthetic feedback answer one</b>';
@@ -5468,6 +5469,7 @@ try {
       assert.equal(await missed.isVisible(), false);
       assert.equal(await retry.isVisible(), false);
       assert.equal(await review.getByRole('textbox').count(), 0);
+      assert.equal(await defer.isVisible(), false);
       assert.equal(await hint.textContent(), '');
       assert.equal(await answer.textContent(), '');
       assert.doesNotMatch(await review.innerHTML(), /Synthetic feedback (?:answer|hint)/);
@@ -5506,7 +5508,7 @@ try {
       assert.equal(await hints.inputValue(), '');
       assert.equal(await feedback.isVisible(), false);
       await assertNoFeedback();
-      for (const id of ['feedback', 'reveal-hint', 'reveal', 'got', 'needs', 'retry']) {
+      for (const id of ['feedback', 'reveal-hint', 'reveal', 'got', 'needs', 'retry', 'defer']) {
         await recallPage.locator('#quick-review-' + id).dispatchEvent('click');
       }
       await assertNoFeedback();
@@ -5562,6 +5564,46 @@ try {
       await assertFocused(input);
       assert.equal(await mode.isChecked(), false);
 
+      await input.fill('Synthetic round first | Synthetic defer answer one\nSynthetic round second | Synthetic defer answer two');
+      await hints.fill('Synthetic defer hint one');
+      await start.press('Enter');
+      await assertFocused(prompt);
+      await assertNarrowOwnerReflow(recallPage, [review, card, prompt]);
+      const deferBox = await defer.boundingBox();
+      assert.ok(deferBox && deferBox.x >= 0 && deferBox.x + deferBox.width <= 320);
+      await recallPage.keyboard.press('Tab');
+      await assertFocused(revealHint);
+      await recallPage.keyboard.press('Tab');
+      await assertFocused(reveal);
+      await recallPage.keyboard.press('Tab');
+      await assertFocused(defer);
+      await recallPage.keyboard.press('Enter');
+      await assertFocused(prompt);
+      assert.equal(await prompt.textContent(), 'Synthetic round second');
+      assert.equal(await status.textContent(), 'Card moved to the end of this round. Card 1 of 2.');
+      assert.doesNotMatch(await review.innerHTML(), /Synthetic defer (?:answer|hint)/);
+      assert.equal(await got.isVisible(), false);
+      assert.equal(await missed.isVisible(), false);
+      await reveal.press('Enter');
+      assert.equal(await defer.isVisible(), false);
+      await review.locator('#quick-review-defer').dispatchEvent('click');
+      assert.equal(await prompt.textContent(), 'Synthetic round second');
+      assert.equal(await answer.textContent(), 'Synthetic defer answer two');
+      await got.press('Enter');
+      await assertFocused(prompt);
+      assert.equal(await prompt.textContent(), 'Synthetic round first');
+      assert.equal(await status.textContent(), 'Card 2 of 2.');
+      assert.equal(await defer.isVisible(), false);
+      assert.equal(await answer.textContent(), '');
+      assert.equal(await hint.textContent(), '');
+      await reveal.press('Enter');
+      await missed.press('Enter');
+      await assertFocused(status);
+      assert.equal(await status.textContent(), 'Review complete. Got it: 1. Needs practice: 1.');
+      assert.equal(await retry.isVisible(), false);
+      await review.getByRole('button', { name: 'Start over', exact: true }).press('Enter');
+      await assertFocused(input);
+
       await mode.check();
       await input.fill('Synthetic prompt before page exit | Synthetic feedback answer on exit');
       await start.press('Enter');
@@ -5580,6 +5622,7 @@ try {
       await feedback.waitFor();
       await recallPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
       await recallPage.locator('#quick-review-feedback').dispatchEvent('click');
+      await recallPage.locator('#quick-review-defer').dispatchEvent('click');
       await assertOwnerPresentationCleared(recallPage);
       assert.equal(await recallPage.locator('#quick-review-recall-first').isChecked(), false);
       assert.doesNotMatch(await recallPage.locator('#quick-review').innerHTML(), /Synthetic feedback answer before lock/);
@@ -5631,9 +5674,12 @@ try {
     await locker.getByRole('button', { name: retained, exact: true }).waitFor();
     await title.fill('Synthetic unsaved input must clear');
     const quick = locker.getByRole('region', { name: 'Quick review', exact: true });
-    await quick.getByLabel('Review pairs', { exact: true }).fill('Synthetic private question | Synthetic hidden answer');
+    await quick.getByLabel('Review pairs', { exact: true }).fill('Synthetic private question | Synthetic hidden answer\n' +
+      'Synthetic active question | Synthetic hidden active answer');
     await quick.getByRole('button', { name: 'Start review', exact: true }).press('Enter');
     await locker.locator('#quick-review-prompt').getByText('Synthetic private question', { exact: true }).waitFor();
+    await quick.getByRole('button', { name: 'Come back to this card', exact: true }).press('Enter');
+    await locker.locator('#quick-review-prompt').getByText('Synthetic active question', { exact: true }).waitFor();
     assert.equal(await lockWarning.isVisible(), true);
     assert.match(await lockWarning.textContent(), /discards unsaved inputs in this tab only/);
     assert.match(await lockWarning.textContent(), /does not sign you out or lock other tabs\. Reloading may reopen private views/);
@@ -5667,6 +5713,10 @@ try {
         await locker.getByText(localNotice, { exact: true }).waitFor();
         await assertFocused(input);
         await assertOwnerPresentationCleared(locker);
+        await locker.locator('#quick-review-defer').dispatchEvent('click');
+        const clearedQuick = locker.locator('#quick-review');
+        assert.doesNotMatch(await clearedQuick.innerHTML(), /Synthetic (?:private question|active question|hidden (?:active )?answer)/);
+        assert.equal(await clearedQuick.locator('#quick-review-prompt').textContent(), '');
         assert.equal(await locker.locator('#draft-form [name=title]').inputValue(), '');
         assert.equal(await lock.isVisible(), false);
         assert.equal(await lockWarning.isVisible(), false);
