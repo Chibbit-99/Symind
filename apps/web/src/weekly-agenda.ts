@@ -68,14 +68,15 @@ export function agendaDeadlinesForSubject(day: AgendaDay, subject: string): Draf
   return subject === 'all' ? day.deadlines : day.deadlines.filter(draft => deadlineSubjectKey(draft.subject) === subject);
 }
 
-export function wireWeeklyAgenda(panel: HTMLElement) {
+export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft: DraftTask) => string) {
   const content = panel.querySelector<HTMLElement>('#weekly-agenda-days');
   const refresh = panel.querySelector<HTMLButtonElement>('#weekly-preferred-refresh');
   const status = panel.querySelector<HTMLElement>('#weekly-preferred-status');
   const fileStatus = panel.querySelector<HTMLElement>('#weekly-saved-file-status');
   const subject = panel.querySelector<HTMLSelectElement>('#weekly-agenda-subject');
   const subjectStatus = panel.querySelector<HTMLElement>('#weekly-agenda-subject-status');
-  if (!content || !refresh || !status || !fileStatus || !subject || !subjectStatus) return null;
+  const navigationStatus = panel.querySelector<HTMLElement>('#weekly-agenda-navigation-status');
+  if (!content || !refresh || !status || !fileStatus || !subject || !subjectStatus || !navigationStatus) return null;
   let fileScope: SavedFileDeadlineScope = 'hidden';
   let loaded: AgendaSnapshot | undefined;
   const showCount = (row: HTMLElement) => {
@@ -105,9 +106,11 @@ export function wireWeeklyAgenda(panel: HTMLElement) {
     loaded = undefined;
     setChoices([]);
     subjectStatus.textContent = '';
+    navigationStatus.textContent = '';
   };
 
   const render = ({ days, hours, now }: AgendaSnapshot) => {
+    navigationStatus.textContent = '';
     const key = subject.value || 'all';
     let matches = 0;
     const nodes = document.createDocumentFragment();
@@ -136,7 +139,14 @@ export function wireWeeklyAgenda(panel: HTMLElement) {
         const items = document.createElement('ul');
         for (const draft of deadlines) {
           const row = document.createElement('li');
-          row.textContent = `Manual deadline: ${draft.title}${draft.subject ? ` · ${draft.subject}` : ''}`;
+          const target = document.createElement('button');
+          target.type = 'button';
+          target.textContent = `Manual deadline: ${draft.title}${draft.subject ? ` · ${draft.subject}` : ''}`;
+          target.setAttribute('aria-label', `${target.textContent} · Find in manual planner`);
+          target.addEventListener('click', () => {
+            if (loaded && !panel.hidden && content.contains(target)) navigationStatus.textContent = findManualDeadline(draft);
+          });
+          row.append(target);
           items.append(row);
         }
         for (const block of day.blocks) {

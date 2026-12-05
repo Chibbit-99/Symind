@@ -22,6 +22,7 @@ async function assertOwnerPresentationCleared(page) {
     assert.equal(await page.locator('#' + panel).isVisible(), false, 'Owner panel must be hidden: ' + panel);
   }
   for (const item of ['draft-groups', 'subjects-summary', 'subjects-status', 'weekly-agenda-days', 'weekly-preferred-status', 'weekly-agenda-subject-status',
+    'weekly-agenda-navigation-status',
     'next-study-status', 'study-block-list', 'study-slot-status', 'draft-capacity', 'study-block-capacity',
     'subject-rename-scope', 'subject-rename-items', 'study-block-copy-source',
     'manual-week-status', 'manual-week-results', 'manual-week-choices', 'draft-search-status',
@@ -409,11 +410,13 @@ try {
     await weeklyDraft.getByLabel('Subject (optional)').fill(subject);
     await weeklyDraft.getByLabel('Due date').fill('2027-03-12');
     await weeklyDraft.getByRole('button', { name: 'Add draft' }).click();
-    await page.locator('#draft-groups').getByText(name, { exact: false }).waitFor();
+    await page.locator('#draft-groups').getByText(`${name} · Due 2027-03-12${subject ? ` · ${subject}` : ''}`, { exact: true }).waitFor();
   };
   await addLocalDraft(namedTitle, manualSubject);
   await addLocalDraft(lookalikeTitle, lookalikeSubject);
   await addLocalDraft(unassignedTitle, '');
+  const otherAgendaSubject = 'Synthetic agenda duplicate subject';
+  await addLocalDraft(namedTitle, otherAgendaSubject);
 
   const agendaSubject = agenda.getByLabel('Manual deadlines by subject', { exact: true });
   const agendaSubjectStatus = agenda.locator('#weekly-agenda-subject-status');
@@ -452,6 +455,60 @@ try {
     await agendaSubject.press('Home');
     assert.equal(await agendaSubject.inputValue(), 'all');
     assert.deepEqual(await agendaFriday.getByRole('listitem').allTextContents(), beforeFilter);
+    const agendaJump = agendaFriday.getByRole('button', {
+      name: `Manual deadline: ${namedTitle} · ${otherAgendaSubject} · Find in manual planner`, exact: true,
+    });
+    const jumpStatus = agenda.locator('#weekly-agenda-navigation-status');
+    const manualRows = page.locator('#draft-groups');
+    const destination = manualRows.getByText(`${namedTitle} · Due 2027-03-12 · ${otherAgendaSubject}`, { exact: true });
+    const topicFilter = page.getByLabel('Filter by subject');
+    const literalSearch = page.getByLabel('Search manual deadlines');
+    const draftTitle = weeklyDraft.getByLabel('Title');
+    await draftTitle.fill('Synthetic unsaved agenda navigation draft');
+    await agendaJump.press('Enter');
+    await assertFocused(destination);
+    assert.equal(await page.locator('#draft-edit-form').isVisible(), false);
+    assert.equal(await draftTitle.inputValue(), 'Synthetic unsaved agenda navigation draft');
+    const jumpBox = await agendaJump.boundingBox();
+    assert.ok(jumpBox && jumpBox.x >= 0 && jumpBox.x + jumpBox.width <= 320);
+    await topicFilter.selectOption(manualSubject);
+    await agendaJump.press('Enter');
+    await assertFocused(agendaJump);
+    assert.equal(await jumpStatus.textContent(), 'This deadline is hidden by your manual planner filters or search.');
+    assert.equal(await topicFilter.inputValue(), manualSubject);
+    await topicFilter.selectOption({ label: 'All subjects' });
+    await literalSearch.fill('no matching manual deadline');
+    await agendaJump.press('Enter');
+    await assertFocused(agendaJump);
+    assert.equal(await jumpStatus.textContent(), 'This deadline is hidden by your manual planner filters or search.');
+    assert.equal(await literalSearch.inputValue(), 'no matching manual deadline');
+    await page.getByRole('button', { name: 'Clear deadline search', exact: true }).press('Enter');
+
+    const duplicateRow = manualRows.getByRole('listitem').filter({ hasText: otherAgendaSubject });
+    await duplicateRow.getByRole('button', { name: `Edit: ${namedTitle}`, exact: true }).press('Enter');
+    const editor = page.getByRole('form', { name: 'Edit a manual deadline', exact: true });
+    const editedTitle = editor.getByLabel('Title', { exact: true });
+    await editedTitle.fill('Synthetic unfinished deadline edit');
+    await agendaJump.press('Enter');
+    await assertFocused(agendaJump);
+    assert.equal(await jumpStatus.textContent(), 'Finish what you are doing in the manual planner before finding a deadline.');
+    assert.equal(await editedTitle.inputValue(), 'Synthetic unfinished deadline edit');
+    await editor.getByRole('button', { name: 'Cancel edit', exact: true }).press('Enter');
+
+    const staleJump = await agendaJump.elementHandle();
+    assert.ok(staleJump);
+    await agendaSubject.selectOption({ label: 'Subject: ' + lookalikeSubject });
+    await agendaSubject.focus();
+    await staleJump.evaluate(button => button.click());
+    await assertFocused(agendaSubject);
+    assert.equal(await jumpStatus.textContent(), '');
+    await staleJump.dispose();
+    await agendaSubject.press('Home');
+    await agendaJump.press('Enter');
+    await assertFocused(destination);
+    assert.equal(await jumpStatus.textContent(), '');
+    assert.equal(await draftTitle.inputValue(), 'Synthetic unsaved agenda navigation draft');
+    await draftTitle.fill('');
     assert.equal(await storageFilterProbe.evaluate(probe => probe.count()), 0);
     assert.deepEqual(agendaFilterRequests, []);
   } finally {
@@ -460,7 +517,11 @@ try {
     await storageFilterProbe.dispose();
     if (filterViewport) await page.setViewportSize(filterViewport);
   }
-  console.log('Browser weekly manual deadline subject filter: keyboard, distinct unassigned, preserved blocks and checked time, no HTTP/IDB.');
+  const duplicateAgendaRow = page.locator('#draft-groups').getByRole('listitem').filter({ hasText: otherAgendaSubject });
+  page.once('dialog', dialog => dialog.accept());
+  await duplicateAgendaRow.getByRole('button', { name: `Remove: ${namedTitle}`, exact: true }).press('Enter');
+  await duplicateAgendaRow.waitFor({ state: 'detached' });
+  console.log('Browser weekly manual agenda: keyboard filter and exact-row navigation, stale and masked guard, no HTTP/IDB.');
 
   for (const title of [namedTitle, unassignedTitle]) {
     await page.getByRole('button', { name: 'Mark done: ' + title, exact: true }).press('Enter');
@@ -5721,6 +5782,12 @@ try {
     await form.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
     const retained = 'Mark done: Synthetic saved draft survives lock';
     await locker.getByRole('button', { name: retained, exact: true }).waitFor();
+    const lockAgendaEntry = locker.locator('#weekly-agenda').getByRole('button', {
+      name: 'Manual deadline: Synthetic saved draft survives lock · Find in manual planner', exact: true,
+    });
+    await lockAgendaEntry.waitFor();
+    const staleAgendaEntry = await lockAgendaEntry.elementHandle();
+    assert.ok(staleAgendaEntry);
     await title.fill('Synthetic unsaved input must clear');
     const quick = locker.getByRole('region', { name: 'Quick review', exact: true });
     await quick.getByLabel('Review pairs', { exact: true }).fill('Synthetic private question | Synthetic hidden answer\n' +
@@ -5762,6 +5829,10 @@ try {
         await locker.getByText(localNotice, { exact: true }).waitFor();
         await assertFocused(input);
         await assertOwnerPresentationCleared(locker);
+        await staleAgendaEntry.evaluate(button => button.click());
+        await staleAgendaEntry.dispose();
+        await assertFocused(input);
+        assert.equal(await locker.locator('#weekly-agenda-navigation-status').textContent(), '');
         await locker.locator('#quick-review-defer').dispatchEvent('click');
         const clearedQuick = locker.locator('#quick-review');
         assert.doesNotMatch(await clearedQuick.innerHTML(), /Synthetic (?:private question|active question|hidden (?:active )?answer)/);

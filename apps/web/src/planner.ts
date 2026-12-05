@@ -961,7 +961,7 @@ export function wirePlanner() {
       }
     }
   });
-  const agenda = wireWeeklyAgenda(panel);
+  const agenda = wireWeeklyAgenda(panel, draft => findAgendaDeadline(draft));
   const nextAction = wireNextStudyAction(panel);
   const updateDeadlineCalendar = wireManualDeadlineCalendar(panel);
   const deadlineActivity = wireManualDeadlineActivity();
@@ -1047,6 +1047,19 @@ export function wirePlanner() {
   const bulkSubject = () => {
     const scope = subjectScope();
     return scope === drawnSubjectScope && scope !== null ? scope : undefined;
+  };
+  const findAgendaDeadline = (draft: DraftTask): string => {
+    if (panel.hidden || document.visibilityState !== 'visible') return '';
+    if (!store || !agendaTasksReady || !tasks.includes(draft)) return 'This manual deadline is no longer available in this tab.';
+    if (busy || editing || snoozing || cleanupReview || renameReview || content.inert) {
+      return 'Finish what you are doing in the manual planner before finding a deadline.';
+    }
+    if (!deadlineInCurrentScope(draft.id)) return 'This deadline is hidden by your manual planner filters or search.';
+    const row = [...content.querySelectorAll<HTMLElement>('[data-deadline-row]')]
+      .find(element => element.dataset.deadlineRow === draft.id);
+    if (!row) return 'This manual deadline is no longer visible in this tab.';
+    row.focus();
+    return '';
   };
   const rowCanAct = (button: HTMLButtonElement, id: string) =>
     !busy && !panel.hidden && !content.inert && content.contains(button) && deadlineInCurrentScope(id);
@@ -1201,6 +1214,8 @@ export function wirePlanner() {
       for (const task of visible) {
         const li = document.createElement('li');
         const text = document.createElement('span');
+        text.tabIndex = -1;
+        text.dataset.deadlineRow = task.id;
         text.textContent = `${task.title} · Due ${task.dueDate}${task.subject ? ` · ${task.subject}` : ''}` +
           (key === 'snoozed' ? ` · Snoozed until ${task.snoozedUntil}` : '');
         const controls = document.createElement('div');
