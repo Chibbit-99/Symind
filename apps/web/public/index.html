@@ -234,6 +234,23 @@
           <button id="quick-review-retry" type="button" hidden disabled>Retry missed cards</button>
           <button id="quick-review-clear" type="button">Clear review</button>
         </section>
+        <section id="byok-setup-preview" aria-labelledby="byok-setup-heading">
+          <h3 id="byok-setup-heading">AI is off in this build</h3>
+          <p>No key is needed for the manual planner, Focus timer, or Quick Review.</p>
+          <details>
+            <summary>See a future AI setup example</summary>
+            <p>These are made-up examples. No provider is connected and no study text is shown or sent.</p>
+            <p>A future review would show the exact recipient operation, model, output cap, and only the text selected for that request.</p>
+            <ul>
+              <li>Chat Completions: <code>https://study-provider.example/v1/chat/completions</code>.
+                Cap: <code>max_completion_tokens</code> 32, or <code>max_tokens</code> 32 if explicitly chosen; never both.</li>
+              <li>Messages: <code>https://study-provider.example/v1/messages</code>.
+                Cap: <code>max_tokens</code> 32.</li>
+            </ul>
+            <p>Example model: <code>example-study-model</code>. Any future request would require explicit approval,
+              without automatic retries or a switch to paid inference.</p>
+          </details>
+        </section>
         <section id="canvas-today" aria-labelledby="today-canvas-heading" hidden>
           <div class="section-heading">
             <h3 id="today-canvas-heading">Canvas deadlines</h3>
