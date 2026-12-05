@@ -16,7 +16,7 @@ test('reviewed backup deadlines append atomically as new open tasks into occupie
   try {
     await store.update(make('existing'));
     await store.update({ kind: 'complete', id: 'existing' });
-    await store.writeStudyHours({ start: '13:00', end: '14:00' });
+    await store.writeStudyHours({ start: '13:00', end: '14:00' }, null, () => true);
     const block = { id: 'kept', title: 'Kept block', day: '2027-03-08', start: '13:00', end: '14:00' };
     await store.updateStudyBlocks({ kind: 'add', block });
     const before = await store.read();
@@ -61,6 +61,59 @@ test('backup deadline append refuses a batch that only partly fits without chang
   }
 });
 
+test('reviewed study hours compare current window or absence before save and clear', async () => {
+  const factory = new IDBFactory();
+  const first = await openDraftStore(factory);
+  const second = await openDraftStore(factory);
+  const initial = { start: '09:00', end: '11:00' };
+  const newer = { start: '12:00', end: '14:00' };
+  const typed = { start: '09:30', end: '11:30' };
+  const live = () => true;
+  try {
+    await first.update(make('unchanged-deadline'));
+    const block = { id: 'unchanged', title: 'Unchanged block', day: '2027-03-11', start: '16:00', end: '17:00' };
+    await first.updateStudyBlocks({ kind: 'add', block });
+    assert.deepEqual(await first.writeStudyHours(initial, null, live), { kind: 'saved' });
+    assert.deepEqual(await second.writeStudyHours(newer, initial, live), { kind: 'saved' });
+    assert.deepEqual(await first.writeStudyHours(typed, initial, live), { kind: 'changed', current: newer });
+    assert.deepEqual(await first.writeStudyHours(null, initial, live), { kind: 'changed', current: newer });
+    assert.deepEqual(await first.writeStudyHours(typed, null, live), { kind: 'changed', current: newer });
+    assert.deepEqual(await first.writeStudyHours(null, newer, () => false), { kind: 'stale' });
+    assert.deepEqual(await second.readStudyHours(), newer);
+    assert.deepEqual(await second.writeStudyHours(null, newer, live), { kind: 'saved' });
+    assert.deepEqual(await first.writeStudyHours(typed, newer, live), { kind: 'changed', current: null });
+    const reviewed = { ...typed };
+    const pending = first.writeStudyHours(reviewed, null, live);
+    reviewed.start = '10:15';
+    assert.deepEqual(await pending, { kind: 'saved' });
+    assert.deepEqual(await second.readStudyHours(), typed);
+
+    const replaceRawHours = (value: unknown) => new Promise<void>((resolve, reject) => {
+      const open = factory.open('symind-browser-drafts', 1);
+      open.onerror = () => reject(new Error('Could not open the synthetic database.'));
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction('planner', 'readwrite');
+        tx.objectStore('planner').put(value, 'study-hours');
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onabort = () => { db.close(); reject(new Error('Could not seed malformed synthetic study hours.')); };
+      };
+    });
+    const malformed = [undefined, null, { ...initial, other: 'unsupported' },
+      { start: '11:00', end: '09:00' }, { start: '09:00\n', end: '11:00' }];
+    for (const raw of malformed) {
+      await replaceRawHours(raw);
+      await assert.rejects(first.writeStudyHours(typed, null, live), /Could not verify the saved study hours/);
+      await assert.rejects(first.writeStudyHours(null, null, live), /Could not verify the saved study hours/);
+    }
+    assert.deepEqual(await second.readStudyBlocks(), [block]);
+    assert.deepEqual((await second.read()).map(draft => draft.id), ['unchanged-deadline']);
+  } finally {
+    second.close();
+    first.close();
+  }
+});
+
 test('study block removal requires the exact reviewed row and live approval', async () => {
   const factory = new IDBFactory();
   const first = await openDraftStore(factory);
@@ -73,7 +126,7 @@ test('study block removal requires the exact reviewed row and live approval', as
     await first.updateStudyBlocks({ kind: 'add', block: original });
     await first.updateStudyBlocks({ kind: 'add', block: kept });
     await first.update(make('unrelated-deadline'));
-    await first.writeStudyHours({ start: '13:00', end: '16:00' });
+    await first.writeStudyHours({ start: '13:00', end: '16:00' }, null, () => true);
     const newer = { ...original, title: 'Changed in second tab', end: '15:30' };
     await second.updateStudyBlocks({ kind: 'edit', id: original.id, expected: original, input: newer });
     for (const change of [original, { ...newer, title: original.title }, { ...newer, day: '2027-03-11' },
@@ -303,7 +356,7 @@ test('adding a reviewed weekly batch appends every session atomically and leaves
     await local.update(make('batch-a', '2027-03-12'));
     await local.update(make('batch-b', '2027-03-13'));
     const hours = { start: '09:00', end: '11:00' };
-    await local.writeStudyHours(hours);
+    await local.writeStudyHours(hours, null, () => true);
     const block = { id: 'fixed-block', title: 'Other work', day: '2027-03-10', start: '09:00', end: '09:15' };
     await local.updateStudyBlocks({ kind: 'add', block });
     const selected = await local.read();
@@ -333,7 +386,7 @@ test('changed cross-tab deadlines, hours, busy blocks or exhausted capacity leav
   const fixed = { id: 'existing', title: 'Fixed', day: '2027-03-10', start: '09:00', end: '09:10' };
   try {
     await local.update(make('batch', '2027-03-12'));
-    await local.writeStudyHours(hours);
+    await local.writeStudyHours(hours, null, () => true);
     await local.updateStudyBlocks({ kind: 'add', block: fixed });
     const sessions = [{ deadlineId: 'batch', block: {
       id: 'candidate', title: 'Practice batch', day: '2027-03-10', start: '09:10', end: '09:35',
@@ -351,9 +404,10 @@ test('changed cross-tab deadlines, hours, busy blocks or exhausted capacity leav
     await refused(beforeSnooze, 'stale');
     await other.update({ kind: 'unsnooze', id: 'batch' });
     const beforeHours = await review();
-    await other.writeStudyHours({ start: '09:00', end: '11:30' });
+    const movedHours = { start: '09:00', end: '11:30' };
+    await other.writeStudyHours(movedHours, hours, () => true);
     await refused(beforeHours, 'stale');
-    await other.writeStudyHours(hours);
+    await other.writeStudyHours(hours, movedHours, () => true);
     const beforeBlock = await review();
     await other.updateStudyBlocks({ kind: 'add', block: { ...fixed, id: 'another-block', day: '2027-03-11' } });
     await refused(beforeBlock, 'stale');
@@ -529,8 +583,8 @@ test('preferred hours survive reopening, preserve tasks and are only cleared exp
   const two = await openDraftStore(factory);
   assert.equal(await one.readStudyHours(), null);
   const hours = { start: '16:15', end: '18:30' };
-  await Promise.all([one.writeStudyHours(hours), two.update(make('unrelated'))]);
-  await assert.rejects(two.writeStudyHours({ start: '18:30', end: '16:15' }), /same day/);
+  await Promise.all([one.writeStudyHours(hours, null, () => true), two.update(make('unrelated'))]);
+  await assert.rejects(two.writeStudyHours({ start: '18:30', end: '16:15' }, hours, () => true), /same day/);
   assert.deepEqual(await two.readStudyHours(), hours);
   one.close();
   two.close();
@@ -538,7 +592,7 @@ test('preferred hours survive reopening, preserve tasks and are only cleared exp
   const reopened = await openDraftStore(factory);
   assert.deepEqual(await reopened.readStudyHours(), hours);
   assert.deepEqual((await reopened.read()).map(task => task.id), ['unrelated']);
-  await reopened.writeStudyHours(null);
+  await reopened.writeStudyHours(null, hours, () => true);
   reopened.close();
   const cleared = await openDraftStore(factory);
   assert.equal(await cleared.readStudyHours(), null);
@@ -578,7 +632,7 @@ test('parallel study blocks reopen with warnings, and removal does not affect ot
     a.updateStudyBlocks({ kind: 'add', block: first }),
     b.updateStudyBlocks({ kind: 'add', block: second }),
     a.update(make('draft')),
-    b.writeStudyHours(hours),
+    b.writeStudyHours(hours, null, () => true),
   ]);
   a.close();
   b.close();
@@ -680,7 +734,7 @@ test('reviewed completed cleanup compares the whole batch before deleting only t
     }
     for (const id of ['review-a', 'review-b', 'other-subject']) await first.update({ kind: 'complete', id });
     await first.update({ kind: 'snooze', id: 'snoozed', today: '2027-03-10', until: '2027-03-12' });
-    await first.writeStudyHours({ start: '14:00', end: '16:00' });
+    await first.writeStudyHours({ start: '14:00', end: '16:00' }, null, () => true);
     const blocks = await first.updateStudyBlocks({ kind: 'add',
       block: { id: 'separate-block', title: 'Separate block', day: '2027-03-11', start: '14:00', end: '15:00' } });
     const targets = await first.read();
@@ -850,7 +904,7 @@ test('restores the exact validated copy to a fresh local planner only, without t
     await source.update({ kind: 'snooze', id: 'restore-snoozed', today: '2027-03-10', until: '2027-03-11' });
     await source.updateStudyBlocks({ kind: 'add',
       block: { id: 'restore-block', title: 'Synthetic local block', day: '2027-03-13', start: '11:00', end: '12:00' } });
-    await source.writeStudyHours({ start: '11:00', end: '12:00' });
+    await source.writeStudyHours({ start: '11:00', end: '12:00' }, null, () => true);
     const exact = await source.prepareManualCopy();
     const bytes = new TextEncoder().encode(exact.json);
     await set('unrelated-synthetic', true);

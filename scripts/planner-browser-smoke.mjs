@@ -2609,6 +2609,177 @@ try {
     await removeBlockContext.close();
   }
 
+  const hoursReviewContext = await browser.newContext({
+    serviceWorkers: 'block', timezoneId: 'UTC', viewport: { width: 320, height: 780 },
+  });
+  try {
+    const target = await hoursReviewContext.newPage();
+    target.setDefaultTimeout(8_000);
+    await target.clock.setFixedTime(new Date('2027-03-10T08:00:00Z'));
+    await target.goto(origin);
+    await target.getByText('Worker connected', { exact: true }).waitFor();
+    await target.getByLabel('Owner access token').fill(token);
+    await target.getByRole('button', { name: 'Sign in', exact: true }).click();
+    const controls = page => {
+      const form = page.getByRole('form', { name: 'Preferred study hours', exact: true });
+      return { form, start: form.getByLabel('Start time', { exact: true }), end: form.getByLabel('End time', { exact: true }),
+        save: form.getByRole('button', { name: 'Save study hours', exact: true }),
+        clear: form.getByRole('button', { name: 'Clear study hours', exact: true }), status: form.getByRole('status') };
+    };
+    const here = controls(target);
+    const typeHours = async ({ start, end }, from, to) => { await start.fill(from); await end.fill(to); };
+    const saveHours = async (fields, from, to) => {
+      await typeHours(fields, from, to);
+      await fields.save.press('Enter');
+      await fields.status.getByText('Preferred study hours saved in this browser.', { exact: true }).waitFor();
+    };
+    await saveHours(here, '09:00', '11:00');
+    const draft = target.getByRole('form', { name: 'Add a manual deadline', exact: true });
+    await draft.getByLabel('Title', { exact: true }).fill('Synthetic deadline stays independent of study hours');
+    await draft.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
+    await target.getByRole('button', { name: 'Mark done: Synthetic deadline stays independent of study hours', exact: true }).waitFor();
+    const block = target.getByRole('form', { name: 'Add a study block', exact: true });
+    await block.getByLabel('Block title', { exact: true }).fill('Synthetic study block stays independent');
+    await block.getByLabel('Block date', { exact: true }).fill('2027-03-10');
+    await block.getByLabel('Block start', { exact: true }).fill('17:00');
+    await block.getByLabel('Block end', { exact: true }).fill('18:00');
+    await block.getByRole('button', { name: 'Add study block', exact: true }).press('Enter');
+    await target.getByRole('button', { name: /^Edit study block: Synthetic study block stays independent/ }).waitFor();
+
+    const other = await hoursReviewContext.newPage();
+    await other.goto(origin);
+    await other.getByText('Worker connected', { exact: true }).waitFor();
+    const there = controls(other);
+    await there.clear.waitFor();
+    await other.waitForFunction(() => document.querySelector('#study-hours-clear:enabled') !== null);
+    assert.equal(await there.start.inputValue(), '09:00');
+    const read = () => other.evaluate(() => new Promise((resolve, reject) => {
+      const req = indexedDB.open('symind-browser-drafts', 1);
+      req.onerror = () => reject(new Error('Synthetic study-hours snapshot unavailable.'));
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction('planner', 'readonly');
+        const table = tx.objectStore('planner');
+        const hours = table.get('study-hours'), drafts = table.get('drafts'), blocks = table.get('study-blocks');
+        tx.oncomplete = () => { db.close(); resolve({ hours: hours.result, drafts: drafts.result, blocks: blocks.result }); };
+        tx.onabort = () => { db.close(); reject(new Error('Synthetic study-hours snapshot aborted.')); };
+      };
+    }));
+    const original = await read();
+    assert.equal(original.drafts.length, 1);
+    assert.equal(original.blocks.length, 1);
+    await hoursReviewContext.setOffline(true);
+    await other.getByText('Browser offline', { exact: true }).waitFor();
+    await saveHours(there, '12:00', '14:00');
+    await target.bringToFront();
+    await target.getByText('Browser offline', { exact: true }).waitFor();
+    await typeHours(here, '09:30', '11:30');
+    const trace = await target.evaluateHandle(() => {
+      const transaction = IDBDatabase.prototype.transaction;
+      const openCursor = IDBObjectStore.prototype.openCursor;
+      const put = IDBObjectStore.prototype.put;
+      const del = IDBObjectStore.prototype.delete;
+      const records = new WeakMap();
+      const calls = [];
+      IDBDatabase.prototype.transaction = function (...args) {
+        const tx = transaction.apply(this, args);
+        const record = { name: this.name, mode: tx.mode, read: [], changes: [] };
+        records.set(tx, record);
+        calls.push(record);
+        return tx;
+      };
+      IDBObjectStore.prototype.openCursor = function (key, ...args) {
+        records.get(this.transaction)?.read.push(key);
+        return openCursor.call(this, key, ...args);
+      };
+      IDBObjectStore.prototype.put = function (value, key) {
+        records.get(this.transaction)?.changes.push(['put', key]);
+        return put.call(this, value, key);
+      };
+      IDBObjectStore.prototype.delete = function (key) {
+        records.get(this.transaction)?.changes.push(['delete', key]);
+        return del.call(this, key);
+      };
+      return { calls: () => [...calls], restore: () => {
+        IDBDatabase.prototype.transaction = transaction;
+        IDBObjectStore.prototype.openCursor = openCursor;
+        IDBObjectStore.prototype.put = put;
+        IDBObjectStore.prototype.delete = del;
+      } };
+    });
+    const record = changes => ({ name: 'symind-browser-drafts', mode: 'readwrite', read: ['study-hours'], changes });
+    const ops = () => trace.evaluate(capture => capture.calls());
+    const requests = [];
+    const observe = request => requests.push(request.method());
+    target.on('request', observe);
+    const conflict = range => `Saved study hours changed in another tab: ${range}. Nothing was changed here. ` +
+      'Your typed times are unchanged. Review the current window before choosing Save or Clear again.';
+    const typedUnchanged = async () => {
+      assert.equal(await here.start.inputValue(), '09:30');
+      assert.equal(await here.end.inputValue(), '11:30');
+    };
+    const slot = target.getByRole('region', { name: 'Find a study slot', exact: true });
+    const search = slot.getByRole('button', { name: 'Find slot', exact: true });
+    const assertSlot = async (from, to) => {
+      await search.press('Enter');
+      await slot.getByText(`2027-03-10 · ${from}–${to} local time. Checked 2027-03-10 at 08:00. Nothing was added.`,
+        { exact: true }).waitFor();
+    };
+    try {
+      await here.save.press('Enter');
+      await here.status.getByText(conflict('12:00–14:00'), { exact: true }).waitFor();
+      await typedUnchanged();
+      assert.deepEqual(await read(), { ...original, hours: { start: '12:00', end: '14:00' } });
+      await assertSlot('12:00', '12:25');
+      assert.deepEqual(await ops(), [record([])]);
+
+      await other.bringToFront();
+      await saveHours(there, '14:00', '16:00');
+      await target.bringToFront();
+      await here.clear.press('Enter');
+      await here.status.getByText(conflict('14:00–16:00'), { exact: true }).waitFor();
+      await typedUnchanged();
+      assert.deepEqual(await read(), { ...original, hours: { start: '14:00', end: '16:00' } });
+      await assertSlot('14:00', '14:25');
+      assert.deepEqual(await ops(), [record([]), record([])]);
+
+      await here.clear.press('Enter');
+      await here.status.getByText('Preferred study hours cleared from this browser.', { exact: true }).waitFor();
+      assert.equal(await search.isDisabled(), true);
+      assert.deepEqual(await read(), { ...original, hours: undefined });
+      await saveHours(here, '10:15', '11:45');
+      await assertSlot('10:15', '10:40');
+      const expected = [record([]), record([]), record([['delete', 'study-hours']]), record([['put', 'study-hours']])];
+      assert.deepEqual(await ops(), expected);
+
+      const oldSave = await here.save.elementHandle();
+      try {
+        await target.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+        await assertOwnerPresentationCleared(target);
+        assert.equal(await oldSave.evaluate(el => el.matches(':disabled')), true);
+        await oldSave.evaluate(el => el.form.dispatchEvent(new Event('submit', { cancelable: true })));
+        await target.locator('#study-hours-clear').dispatchEvent('click');
+      } finally { await oldSave.dispose(); }
+      assert.deepEqual(await ops(), expected);
+      assert.deepEqual(await read(), { ...original, hours: { start: '10:15', end: '11:45' } });
+      assert.deepEqual(requests, []);
+    } finally {
+      target.off('request', observe);
+      await trace.evaluate(capture => capture.restore());
+      await trace.dispose();
+      await hoursReviewContext.setOffline(false);
+    }
+
+    await target.reload();
+    await target.waitForFunction(() => document.querySelector('#study-hours-clear:enabled') !== null);
+    assert.equal(await here.start.inputValue(), '10:15');
+    assert.equal(await here.end.inputValue(), '11:45');
+    await assertSlot('10:15', '10:40');
+    console.log('Browser preferred hours review: genuine offline two-tab conflict on Save/Clear, same-transaction projection, dirty inputs and separate data intact, lock and reload.');
+  } finally {
+    await hoursReviewContext.close();
+  }
+
   const editContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
   try {
     const externalRequests = [];

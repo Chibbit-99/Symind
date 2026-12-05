@@ -16,6 +16,7 @@ export type DraftChange =
 export const MAX_DRAFTS = 200;
 export const MAX_DEADLINES_FROM_COPY = 5;
 export type StudyHours = { start: string; end: string };
+type StudyHoursWrite = { kind: 'saved' | 'stale' } | { kind: 'changed'; current: StudyHours | null };
 const studyHoursKey = 'study-hours';
 const studyBlocksKey = 'study-blocks';
 export const MAX_STUDY_BLOCKS = 100;
@@ -45,7 +46,8 @@ type StudyBlockMutation = StudyBlockChange |
 const wallTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
 export function validateStudyHours({ start, end }: StudyHours): StudyHours {
-  if (!wallTime.test(start) || !wallTime.test(end) || start >= end) {
+  if (typeof start !== 'string' || typeof end !== 'string' || start.length !== 5 || end.length !== 5 ||
+    !wallTime.test(start) || !wallTime.test(end) || start >= end) {
     throw new Error('Choose a start time before the end time on the same day.');
   }
   return { start, end };
@@ -495,7 +497,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
   copyWeeklyStudyBlock: (review: ReviewedWeeklyStudyBlockCopy, mayWrite: () => boolean) => Promise<StudyBlock[]>;
   saveStudyWeek: (review: ReviewedStudyWeek, mayWrite: () => boolean) => Promise<SaveStudyWeekResult>;
   readStudyHours: () => Promise<StudyHours | null>;
-  writeStudyHours: (value: StudyHours | null) => Promise<void>;
+  writeStudyHours: (value: StudyHours | null, expected: StudyHours | null, mayWrite: () => boolean) => Promise<StudyHoursWrite>;
   update: (change: DraftChange) => Promise<DraftTask[]>;
   appendDeadlinesFromCopy: (reviewed: readonly DraftInput[], mayWrite: () => boolean) => Promise<DraftTask[]>;
   removeReviewed: (reviewed: DraftTask, mayWrite: () => boolean) => Promise<DraftTask[]>;
@@ -653,15 +655,41 @@ export function openDraftStore(factory: IDBFactory): Promise<{
           tx.onabort = () => fail(new Error('Could not read preferred study hours from this browser.'));
         });
       }
-      async function writeStudyHours(value: StudyHours | null): Promise<void> {
+      async function writeStudyHours(value: StudyHours | null, expected: StudyHours | null,
+        mayWrite: () => boolean): Promise<StudyHoursWrite> {
         const hours = value === null ? null : validateStudyHours(value);
-        await new Promise<void>((finish, fail) => {
+        const reviewed = expected === null ? null : validateStudyHours(expected);
+        return new Promise((finish, fail) => {
           const tx = db.transaction('planner', 'readwrite');
           const table = tx.objectStore('planner');
-          tx.oncomplete = () => finish();
+          // A missing cursor proves absence; an existing key with an invalid value does not.
+          const request = table.openCursor(studyHoursKey);
+          let outcome: StudyHoursWrite = { kind: 'stale' };
+          tx.oncomplete = () => finish(outcome);
           tx.onabort = () => fail(new Error('Could not save preferred study hours in this browser.'));
-          if (hours === null) table.delete(studyHoursKey);
-          else table.put(hours, studyHoursKey);
+          request.onsuccess = () => {
+            try {
+              if (!mayWrite()) return;
+              const cursor = request.result;
+              const current = cursor === null ? null : storedStudyHours(cursor.value);
+              if (cursor !== null && (!current || Object.keys(cursor.value).length !== 2 ||
+                !Object.hasOwn(cursor.value, 'start') || !Object.hasOwn(cursor.value, 'end'))) {
+                throw new Error('Could not verify the saved study hours. Nothing was changed.');
+              }
+              if (current?.start !== reviewed?.start || current?.end !== reviewed?.end) {
+                outcome = { kind: 'changed', current };
+                return;
+              }
+              if (current?.start !== hours?.start || current?.end !== hours?.end) {
+                if (hours === null) table.delete(studyHoursKey);
+                else table.put(hours, studyHoursKey);
+              }
+              outcome = { kind: 'saved' };
+            } catch (error) {
+              fail(error);
+              tx.abort();
+            }
+          };
         });
       }
       resolve({
