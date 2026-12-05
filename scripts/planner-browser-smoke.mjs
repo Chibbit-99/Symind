@@ -26,7 +26,7 @@ async function assertOwnerPresentationCleared(page) {
     'next-study-status', 'study-block-list', 'study-slot-status', 'draft-capacity', 'study-block-capacity',
     'subject-rename-scope', 'subject-rename-items', 'study-block-copy-source',
     'manual-week-status', 'manual-week-results', 'manual-week-choices', 'draft-search-status',
-    'manual-week-review-scope', 'manual-week-review-rows', 'manual-week-effort-list',
+    'manual-week-review-scope', 'manual-week-review-rows', 'manual-week-effort-list', 'manual-week-explanation-rows',
     'deadline-prep-status', 'deadline-prep-results',
     'calendar-saved-items', 'calendar-saved-meta', 'saved-calendar-agenda-status', 'saved-calendar-agenda-imported',
     'saved-calendar-agenda-items', 'weekly-saved-file-status', 'draft-cleanup-scope', 'draft-cleanup-items', 'manual-planner-copy-status',
@@ -2531,6 +2531,8 @@ try {
     const skipDate = week.getByRole('combobox', { name: 'Skip a date', exact: true });
     const status = week.getByRole('status');
     const rows = week.getByRole('list', { name: 'Manual weekly suggestions', exact: true }).getByRole('listitem');
+    const explain = week.getByRole('button', { name: 'Explain sessions that didn’t fit', exact: true });
+    const reasons = week.getByRole('region', { name: 'Why sessions didn’t fit', exact: true });
     const reviewOpen = week.getByRole('button', { name: 'Review adding these sessions', exact: true });
     const review = week.getByRole('region', { name: 'Review adding manual study sessions', exact: true });
     const cancel = review.getByRole('button', { name: 'Cancel adding sessions', exact: true });
@@ -2649,12 +2651,24 @@ try {
         orderedLabels[1] + ' · 2027-03-10 · 09:30–10:15 local time · Requested 45 min',
         orderedLabels[2] + ' · No session fit before the due date. · Requested 30 min',
       ]);
+      assert.equal(await reasons.isVisible(), false);
+      await explain.press('Enter');
+      await assertFocused(reasons.getByRole('heading', { name: 'Why sessions didn’t fit', exact: true }));
+      assert.deepEqual(await reasons.getByRole('listitem').allTextContents(), [
+        orderedLabels[2] + ' · 30 min · A session would fit without the earlier suggestions in this preview.',
+      ]);
+      assert.doesNotMatch(await reasons.textContent(), /Synthetic shared busy gap|\d{2}:\d{2}/);
+      await assertNarrowOwnerReflow(weekPage, [week, reasons, reasons.getByRole('listitem').first()]);
+      assert.equal(await title.inputValue(), 'Synthetic unsaved manual block');
+      assert.deepEqual(await weekPage.evaluate(() => window.weekTrace.calls), []);
+      assert.deepEqual(requests, []);
       await reviewOpen.press('Enter');
       assert.match(await review.getByRole('listitem').nth(1).textContent(), /09:30–10:15 local time · Requested 45 min$/);
       await efforts.nth(1).evaluate(input => { input.value = '46'; });
       await confirm.press('Enter');
       await status.getByText('The reviewed plan is no longer current. Nothing was added. Preview it again.', { exact: true }).waitFor();
       assert.equal(await rows.count(), 0);
+      assert.equal(await reasons.isVisible(), false);
       await efforts.nth(1).fill('121');
       await preview.press('Enter');
       assert.equal(await rows.count(), 0);
@@ -2685,6 +2699,12 @@ try {
       await status.getByText(/Suggested 0 of 3 sessions\. 3 did not fit\. Skipped 2027-03-10\./).waitFor();
       assert.deepEqual(await rows.allTextContents(), orderedLabels.map(label => label + ' · No session fit before the due date.'));
       assert.equal(await reviewOpen.isVisible(), false);
+      await explain.press('Enter');
+      assert.equal(await reasons.getByText(/would fit if you did not skip the selected date/).count(), 3);
+      await skipDate.evaluate(select => { select.value = ''; });
+      await explain.press('Enter');
+      await status.getByText('The reviewed plan is no longer current. Nothing was added. Preview it again.', { exact: true }).waitFor();
+      assert.equal(await reasons.isVisible(), false);
       assert.deepEqual(await weekPage.evaluate(() => window.weekTrace.calls), []);
       assert.deepEqual(requests, []);
       await skipDate.selectOption('');
@@ -2820,7 +2840,9 @@ try {
       try {
         await weekPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
         await weekPage.locator('#manual-week-review-confirm').dispatchEvent('click');
+        await weekPage.locator('#manual-week-explain').dispatchEvent('click');
         await assertOwnerPresentationCleared(weekPage);
+        assert.equal(await weekPage.locator('#manual-week-explanation').evaluate(element => element.hidden), true);
         assert.equal(await weekPage.locator('#manual-week-minutes').inputValue(), '25');
         assert.equal(await weekPage.locator('#manual-week-skip-date').inputValue(), '');
         assert.deepEqual(requests, []);
