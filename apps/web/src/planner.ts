@@ -1220,7 +1220,10 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     titleInput.focus();
   });
   const slot = wireStudySlot(panel, proposal => studyBlocks?.prepare(proposal) ?? 'unavailable');
-  const prep = wireDeadlinePrepPlan(panel);
+  const prep = wireDeadlinePrepPlan(panel, proposal => {
+    if (opening || busy || !studyBlocks?.restoreReady()) return 'unavailable';
+    return studyBlocks.dirty() ? 'dirty' : studyBlocks.prepare(proposal);
+  });
   const manualWeek = wireManualStudyWeek(panel, async (review, mayWrite) => {
     if (panel.hidden || !mayWrite()) return 'stale';
     if (!store || opening || busy || !agendaTasksReady || fieldset.disabled || !studyHours?.restoreReady() ||

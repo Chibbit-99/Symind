@@ -502,7 +502,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
   };
 }
 
-export function wireDeadlinePrepPlan(panel: HTMLElement) {
+export function wireDeadlinePrepPlan(panel: HTMLElement, prepare: PrepareSlot) {
   const form = panel.querySelector<HTMLFormElement>('#deadline-prep-form');
   const fieldset = form?.querySelector('fieldset');
   const deadline = form?.querySelector<HTMLSelectElement>('[name=deadline]');
@@ -550,11 +550,39 @@ export function wireDeadlinePrepPlan(panel: HTMLElement) {
       return;
     }
     const count = Number(requested.value);
-    const result = previewPrepSessions(hours, blocks, selected.dueDate, duration.valueAsNumber, count, now);
+    const minutes = duration.valueAsNumber;
+    const result = previewPrepSessions(hours, blocks, selected.dueDate, minutes, count, now);
     if (!result) { clearResult('Choose 1–3 sessions of 5–120 whole minutes each.'); return; }
     const rows = result.slots.map(slot => {
       const li = document.createElement('li');
-      li.textContent = `${slot.day} · ${slot.start}–${slot.end} local time`;
+      const time = document.createElement('span');
+      time.textContent = `${slot.day} · ${slot.start}–${slot.end} local time`;
+      const use = document.createElement('button');
+      use.type = 'button';
+      use.textContent = 'Use these times';
+      use.setAttribute('aria-label', `Use these times: ${time.textContent}`);
+      use.addEventListener('click', () => {
+        if (panel.hidden || fieldset.disabled || document.visibilityState !== 'visible' ||
+            !results.contains(use) || use.closest('[hidden], [inert]') || !hours || blocks === undefined) return;
+        const checked = new Date();
+        const current = deadline.value === selected.id && duration.valueAsNumber === minutes &&
+          Number(requested.value) === count && candidates(checked).includes(selected)
+          ? previewPrepSessions(hours, blocks, selected.dueDate, minutes, count, checked) : null;
+        if (!current?.slots.some(candidate => candidate.day === slot.day &&
+          candidate.start === slot.start && candidate.end === slot.end)) {
+          status.textContent = 'This prep session is no longer current. Preview again. Nothing was added.';
+          return;
+        }
+        const outcome = prepare(slot);
+        if (outcome === 'prepared') {
+          status.textContent = 'Times copied to the manual study block form. Nothing was added.';
+        } else if (outcome === 'dirty') {
+          status.textContent = 'The study block form has unsaved changes. Nothing was changed.';
+        } else {
+          status.textContent = 'The study block form is unavailable. Nothing was changed.';
+        }
+      });
+      li.append(time, ' ', use);
       return li;
     });
     results.replaceChildren(...rows);
