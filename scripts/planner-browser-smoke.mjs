@@ -33,6 +33,8 @@ async function assertOwnerPresentationCleared(page) {
     'manual-planner-inspect-status', 'manual-planner-inspect-hours', 'manual-planner-inspect-deadlines',
     'manual-planner-inspect-blocks', 'manual-planner-inspect-more-deadlines', 'manual-planner-inspect-more-blocks',
     'manual-planner-inspect-options', 'manual-planner-inspect-review-rows', 'manual-planner-restore-status',
+    'manual-planner-restore-deadlines', 'manual-planner-restore-more-deadlines', 'manual-planner-restore-blocks',
+    'manual-planner-restore-more-blocks', 'manual-planner-restore-hours',
     'calendar-items', 'canvas-status', 'goal-status', 'goal-review-schedule', 'goal-review-dispatch',
     'today-canvas-deadlines', 'today-canvas-freshness',
     'inbox-items', 'activity-items', 'focus-status', 'practice-target-label', 'practice-target-status',
@@ -5153,9 +5155,21 @@ try {
       } finally { await targetContext.close(); }
     };
 
+    const restoreDetails = target => ({
+      deadlines: target.locator('#manual-planner-restore-deadlines'),
+      moreDeadlines: target.locator('#manual-planner-restore-more-deadlines'),
+      blocks: target.locator('#manual-planner-restore-blocks'),
+      moreBlocks: target.locator('#manual-planner-restore-more-blocks'),
+      hours: target.locator('#manual-planner-restore-hours'),
+    });
+    const assertRestoreDetailsCleared = async target => {
+      for (const element of Object.values(restoreDetails(target))) assert.equal(await element.textContent(), '');
+    };
+
     await withRestoreTarget(async ({ targetContext, target, chooser, cancel, confirm, status, pick, form }) => {
       // Authorize and load the empty planner online; recovery itself must not
       // depend on a reachable Worker or unlock a cold offline page.
+      await target.setViewportSize({ width: 320, height: 780 });
       await target.getByText('Worker connected', { exact: true }).waitFor();
       await targetContext.setOffline(true);
       await target.getByText('Browser offline', { exact: true }).waitFor();
@@ -5165,6 +5179,12 @@ try {
       target.on('request', observe);
       await target.evaluate(() => {
         const native = IDBDatabase.prototype.transaction;
+        const open = IDBFactory.prototype.open;
+        window.manualRestoreOpens = 0;
+        IDBFactory.prototype.open = function (...args) {
+          window.manualRestoreOpens++;
+          return open.apply(this, args);
+        };
         window.manualRestoreTransactions = [];
         IDBDatabase.prototype.transaction = function (names, mode, options) {
           const real = native.call(this, names, mode, options);
@@ -5176,16 +5196,73 @@ try {
       await status.getByText('Review: 1 deadline(s), 0 study block(s), and saved preferred hours. Nothing is restored unless you confirm.',
         { exact: true }).waitFor();
       await assertFocused(cancel);
+      const details = restoreDetails(target);
+      const originalLine = `${label} · Due 2027-03-10 · General · Completed`;
+      assert.deepEqual(await details.deadlines.getByRole('listitem').allTextContents(), [originalLine]);
+      assert.equal(await details.hours.textContent(), 'Preferred study hours in the file: 14:00–16:00.');
+      const encodeRestoreFixture = copy => Buffer.from(JSON.stringify(copy, null, 2) + '\n', 'utf8');
+      const hostileLooking = '<b>Synthetic different backup</b>';
+      const alternative = { ...result, deadlines: [{ ...result.deadlines[0], title: hostileLooking }],
+        preferredStudyHours: { start: '13:30', end: '14:30' } };
+      await pick(encodeRestoreFixture(alternative));
+      await details.deadlines.getByText(hostileLooking + ' · Due 2027-03-10 · General · Completed', { exact: true }).waitFor();
+      assert.equal(await details.deadlines.getByText(originalLine, { exact: true }).count(), 0);
+      assert.equal(await details.deadlines.locator('b').count(), 0);
+      assert.equal(await details.hours.textContent(), 'Preferred study hours in the file: 13:30–14:30.');
+      const large = { ...result,
+        deadlines: Array.from({ length: 11 }, (_, i) => ({
+          ...result.deadlines[0], id: 'restore-private-id-' + i, title: 'Synthetic bounded deadline ' + i,
+          completed: false, snoozedUntil: i === 0 ? '2027-03-11' : null,
+        })),
+        studyBlocks: Array.from({ length: 11 }, (_, i) => ({
+          id: 'restore-private-block-id-' + i, day: '2027-03-10',
+          title: i === 0 ? 'W'.repeat(160) : 'Synthetic bounded time ' + i, start: '08:00', end: '09:00',
+        })),
+      };
+      await pick(encodeRestoreFixture(large));
+      await details.blocks.getByText('W'.repeat(160) + ' · 2027-03-10 · 08:00–09:00', { exact: true }).waitFor();
+      assert.equal(await details.deadlines.getByRole('listitem').count(), 10);
+      assert.equal(await details.blocks.getByRole('listitem').count(), 10);
+      assert.equal(await details.moreDeadlines.textContent(), '1 more deadline(s) not shown.');
+      assert.equal(await details.moreBlocks.textContent(), '1 more study block(s) not shown.');
+      assert.equal(await details.deadlines.getByText(/Snoozed until 2027-03-11$/).count(), 1);
+      assert.doesNotMatch(await details.deadlines.innerHTML(), /restore-private-id|Synthetic bounded deadline 10/);
+      assert.doesNotMatch(await details.blocks.innerHTML(), /restore-private-block-id|Synthetic bounded time 10/);
+      await assertNarrowOwnerReflow(target, [details.deadlines, details.blocks, details.blocks.getByRole('listitem').first()]);
       assert.deepEqual(await target.evaluate(() => window.manualRestoreTransactions), []);
       await cancel.press('Enter');
       await status.getByText('Restore canceled. Nothing was saved.', { exact: true }).waitFor();
       await assertFocused(chooser);
+      await assertRestoreDetailsCleared(target);
+      await pick();
+      await confirm.waitFor();
+      await target.evaluate(() => {
+        const read = File.prototype.arrayBuffer;
+        File.prototype.arrayBuffer = function () {
+          File.prototype.arrayBuffer = read;
+          const pending = read.call(this);
+          return new Promise((resolve, reject) => {
+            window.releaseRestorePreview = () => pending.then(resolve, reject);
+          });
+        };
+      });
+      await pick(encodeRestoreFixture(alternative));
+      await target.waitForFunction(() => typeof window.releaseRestorePreview === 'function');
+      await assertRestoreDetailsCleared(target);
+      await target.evaluate(async () => {
+        window.dispatchEvent(new PageTransitionEvent('pagehide'));
+        await window.releaseRestorePreview();
+        delete window.releaseRestorePreview;
+      });
+      await assertRestoreDetailsCleared(target);
+      assert.equal(await confirm.isVisible(), false);
       await pick();
       await confirm.waitFor();
       await pick(Buffer.from('{"kind":"not-the-reviewed-copy"}'));
       await status.getByText('Could not verify this copy. Choose an original, unedited export of 512 KiB or less.',
         { exact: true }).waitFor();
       assert.equal(await confirm.isVisible(), false);
+      await assertRestoreDetailsCleared(target);
       assert.deepEqual(await target.evaluate(() => window.manualRestoreTransactions), []);
       const titleInput = form.getByLabel('Title', { exact: true });
       await titleInput.fill('Synthetic unfinished draft');
@@ -5195,10 +5272,14 @@ try {
         { exact: true }).waitFor();
       assert.deepEqual(await target.evaluate(() => window.manualRestoreTransactions), []);
       assert.equal(await titleInput.inputValue(), 'Synthetic unfinished draft');
+      assert.deepEqual(await details.deadlines.getByRole('listitem').allTextContents(), [originalLine]);
+      assert.equal(await details.hours.textContent(), 'Preferred study hours in the file: 14:00–16:00.');
+      assert.equal(await target.evaluate(() => window.manualRestoreOpens), 0);
       await titleInput.fill('');
       assert.equal(await target.evaluate(() => navigator.onLine), false);
       await confirm.press('Enter');
       await status.getByText('Reviewed manual planner copy restored in this browser only.', { exact: true }).waitFor();
+      await assertRestoreDetailsCleared(target);
       await target.getByRole('button', { name: 'Reopen: ' + label, exact: true }).waitFor();
       const hours = target.getByRole('form', { name: 'Preferred study hours', exact: true });
       assert.equal(await hours.getByLabel('Start time', { exact: true }).inputValue(), '14:00');
@@ -5231,6 +5312,7 @@ try {
         await other.getByRole('button', { name: 'Mark done: Synthetic cross-tab occupant', exact: true }).waitFor();
         await confirm.press('Enter');
         await status.getByText('This browser planner already has saved data. Nothing was restored.', { exact: true }).waitFor();
+        await assertRestoreDetailsCleared(target);
         await other.reload();
         await other.getByRole('button', { name: 'Mark done: Synthetic cross-tab occupant', exact: true }).waitFor();
         assert.equal(await other.getByRole('button', { name: 'Reopen: ' + label, exact: true }).count(), 0);
@@ -5252,7 +5334,10 @@ try {
       });
       await confirm.press('Enter');
       await target.waitForFunction(() => typeof window.releaseManualRestoreResult === 'function');
+      await assertRestoreDetailsCleared(target);
       assert.equal(await form.getByRole('button', { name: 'Add draft', exact: true }).isDisabled(), true);
+      await target.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+      await assertOwnerPresentationCleared(target);
       await target.getByRole('button', { name: 'Sign out', exact: true }).click();
       await target.getByText('Signed out.', { exact: true }).waitFor();
       await target.evaluate(() => { window.releaseManualRestoreResult(); });
