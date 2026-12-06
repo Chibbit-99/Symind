@@ -593,24 +593,31 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   };
 }
 
-function wireNextStudyAction(panel: HTMLElement) {
+function wireNextStudyAction(panel: HTMLElement, findDeadline: (draft: DraftTask) => string) {
   const section = panel.querySelector<HTMLElement>('#next-study-action');
   const refresh = section?.querySelector<HTMLButtonElement>('#next-study-refresh');
   const status = section?.querySelector<HTMLElement>('#next-study-status');
   const checked = section?.querySelector<HTMLTimeElement>('#next-study-checked');
   const details = section?.querySelector<HTMLAnchorElement>('#next-study-details');
-  if (!refresh || !status || !checked || !details) return null;
+  const find = section?.querySelector<HTMLElement>('#next-study-find');
+  const findStatus = section?.querySelector<HTMLElement>('#next-study-find-status');
+  if (!refresh || !status || !checked || !details || !find || !findStatus) return null;
   const localClock = new Intl.DateTimeFormat(undefined, {
     year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
   });
+  const clearNavigation = () => {
+    find.replaceChildren();
+    findStatus.textContent = '';
+    details.removeAttribute('href');
+    details.textContent = '';
+    details.hidden = true;
+  };
   const clear = (message = '') => {
     refresh.disabled = true;
     status.textContent = message;
     checked.removeAttribute('datetime');
     checked.textContent = '';
-    details.removeAttribute('href');
-    details.textContent = '';
-    details.hidden = true;
+    clearNavigation();
   };
 
   return {
@@ -618,14 +625,13 @@ function wireNextStudyAction(panel: HTMLElement) {
     clear,
     draw(action: ReturnType<typeof nextStudyAction>, now: Date) {
       const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const day = localDay(now);
       refresh.disabled = false;
-      checked.dateTime = `${localDay(now)}T${time}`;
+      checked.dateTime = `${day}T${time}`;
       checked.textContent = `Checked ${localClock.format(now)} (local time)`;
+      clearNavigation();
       if (action.kind === 'empty') {
         status.textContent = 'No current block, due manual deadline or upcoming manual plan in the next seven days.';
-        details.removeAttribute('href');
-        details.textContent = '';
-        details.hidden = true;
         return;
       }
       if (action.kind === 'overlap') {
@@ -642,9 +648,20 @@ function wireNextStudyAction(panel: HTMLElement) {
           upcoming: 'This is your next manual deadline',
         };
         status.textContent = `${task.title} · ${reasons[timing]}: ${task.dueDate}.`;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = 'Find this deadline';
+        button.addEventListener('click', () => {
+          if (button.parentElement !== find || !button.isConnected || panel.hidden ||
+            document.visibilityState !== 'visible') return;
+          findStatus.textContent = localDay(new Date()) === day ? findDeadline(task) :
+            'Refresh the suggestion before finding this deadline.';
+        });
+        find.append(button);
+        return;
       }
-      details.href = action.kind === 'deadline' ? '#draft-groups' : '#study-blocks';
-      details.textContent = action.kind === 'deadline' ? 'Go to manual deadlines' : 'Go to study blocks';
+      details.href = '#study-blocks';
+      details.textContent = 'Go to study blocks';
       details.hidden = false;
     },
   };
@@ -1234,8 +1251,8 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       }
     }
   });
-  const agenda = wireWeeklyAgenda(panel, draft => findAgendaDeadline(draft));
-  const nextAction = wireNextStudyAction(panel);
+  const agenda = wireWeeklyAgenda(panel, draft => findDisplayedDeadline(draft));
+  const nextAction = wireNextStudyAction(panel, draft => findDisplayedDeadline(draft));
   const updateDeadlineCalendar = wireManualDeadlineCalendar(panel);
   const deadlineActivity = wireManualDeadlineActivity();
   let tasks: DraftTask[] = [];
@@ -1321,7 +1338,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     const scope = subjectScope();
     return scope === drawnSubjectScope && scope !== null ? scope : undefined;
   };
-  const findAgendaDeadline = (draft: DraftTask): string => {
+  const findDisplayedDeadline = (draft: DraftTask): string => {
     if (panel.hidden || document.visibilityState !== 'visible') return '';
     if (!store || !agendaTasksReady || !tasks.includes(draft)) return 'This manual deadline is no longer available in this tab.';
     if (busy || editing || snoozing || cleanupReview || renameReview || content.inert) {
