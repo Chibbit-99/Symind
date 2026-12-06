@@ -21,17 +21,24 @@ export function wirePracticeTarget() {
   const label = document.getElementById('practice-target-label');
   const meter = document.querySelector<HTMLProgressElement>('#practice-target-progress');
   const status = document.getElementById('practice-target-status');
+  const controls = document.getElementById('practice-target-controls');
   const add = document.querySelector<HTMLButtonElement>('#practice-target-add');
   const undo = document.querySelector<HTMLButtonElement>('#practice-target-undo');
   const clear = document.querySelector<HTMLButtonElement>('#practice-target-clear');
-  if (!panel || !form || !title || !count || !active || !label || !meter || !status || !add || !undo || !clear) {
+  if (!panel || !form || !title || !count || !active || !label || !meter || !status || !controls || !add || !undo || !clear) {
     return (_shown: boolean) => {};
   }
 
   let target: PracticeTarget | null = null;
+  let repeat: HTMLButtonElement | undefined;
   const allowed = () => !panel.hidden;
+  const clearRepeat = () => {
+    repeat?.remove();
+    repeat = undefined;
+  };
   const reset = () => {
     target = null;
+    clearRepeat();
     form.reset();
     form.hidden = false;
     active.hidden = true;
@@ -43,7 +50,8 @@ export function wirePracticeTarget() {
     undo.disabled = true;
   };
 
-  const reflect = (current: PracticeTarget) => {
+  const reflect = (current: PracticeTarget): void => {
+    clearRepeat();
     const complete = current.completed === current.target;
     label.textContent = current.title;
     meter.max = current.target;
@@ -51,6 +59,19 @@ export function wirePracticeTarget() {
     status.textContent = `${current.completed} of ${current.target} repetitions recorded.` + (complete ? ' Target reached.' : '');
     add.disabled = complete;
     undo.disabled = current.completed === 0;
+    if (!complete) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Repeat this target';
+    button.addEventListener('click', () => {
+      if (!allowed() || active.hidden || document.visibilityState !== 'visible' || target !== current ||
+          repeat !== button || button.parentElement !== controls || !button.isConnected) return;
+      target = { ...current, completed: 0 };
+      reflect(target);
+      add.focus();
+    });
+    repeat = button;
+    controls.append(button);
   };
 
   form.addEventListener('submit', event => {

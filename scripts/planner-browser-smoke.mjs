@@ -6411,6 +6411,8 @@ try {
     const start = form.getByRole('button', { name: 'Start practice target', exact: true });
     const add = practice.getByRole('button', { name: 'Completed one', exact: true });
     const undo = practice.getByRole('button', { name: 'Undo one', exact: true });
+    const repeat = practice.getByRole('button', { name: 'Repeat this target', exact: true });
+    const repeatInDom = practicePage.locator('#practice-target-controls button').filter({ hasText: /^Repeat this target$/ });
     const meter = practice.getByRole('progressbar', { name: 'Recorded repetitions', exact: true });
     const clear = practice.getByRole('button', { name: 'Clear target', exact: true });
     const label = practicePage.locator('#practice-target-label');
@@ -6446,6 +6448,7 @@ try {
       assert.equal(await label.textContent(), '');
       assert.equal(await status.textContent(), '');
       assert.equal(await practicePage.locator('#practice-target-active').isVisible(), false);
+      assert.equal(await repeatInDom.count(), 0);
       assert.equal(await practicePage.locator('#practice-target-progress').getAttribute('value'), '0');
     };
 
@@ -6471,14 +6474,51 @@ try {
       assert.equal(await label.locator('b').count(), 0);
       assert.equal(await meter.getAttribute('max'), '2');
       await assertNarrowOwnerReflow(practicePage, [practice, label]);
+      assert.equal(await repeatInDom.count(), 0);
       await add.press('Enter');
       await status.getByText('1 of 2 repetitions recorded.', { exact: true }).waitFor();
+      assert.equal(await repeatInDom.count(), 0);
       await add.press('Enter');
       await status.getByText('2 of 2 repetitions recorded. Target reached.', { exact: true }).waitFor();
       await assertFocused(undo);
       assert.equal(await add.isDisabled(), true);
       await add.dispatchEvent('click');
       assert.equal(await meter.getAttribute('value'), '2');
+      const undoneRepeat = await repeat.elementHandle();
+      assert.ok(undoneRepeat);
+      await undo.press('Enter');
+      await status.getByText('1 of 2 repetitions recorded.', { exact: true }).waitFor();
+      assert.equal(await repeatInDom.count(), 0);
+      await undoneRepeat.evaluate(button => button.click());
+      await assertFocused(undo);
+      assert.equal(await meter.getAttribute('value'), '1');
+      await undoneRepeat.dispose();
+      await add.press('Enter');
+      await status.getByText('2 of 2 repetitions recorded. Target reached.', { exact: true }).waitFor();
+      await assertFocused(undo);
+      await practicePage.keyboard.press('Tab');
+      await assertFocused(repeat);
+      await assertNarrowOwnerReflow(practicePage, [practice, label]);
+      const repeatBox = await repeat.boundingBox();
+      assert.ok(repeatBox && repeatBox.x >= 0 && repeatBox.x + repeatBox.width <= 320);
+      const usedRepeat = await repeat.elementHandle();
+      assert.ok(usedRepeat);
+      await practicePage.keyboard.press('Enter');
+      await status.getByText('0 of 2 repetitions recorded.', { exact: true }).waitFor();
+      await assertFocused(add);
+      assert.equal(await label.textContent(), titleText);
+      assert.equal(await meter.getAttribute('max'), '2');
+      assert.equal(await repeatInDom.count(), 0);
+      await add.press('Enter');
+      await status.getByText('1 of 2 repetitions recorded.', { exact: true }).waitFor();
+      await usedRepeat.evaluate(button => button.click());
+      await assertFocused(add);
+      assert.equal(await meter.getAttribute('value'), '1');
+      await add.press('Enter');
+      await status.getByText('2 of 2 repetitions recorded. Target reached.', { exact: true }).waitFor();
+      await usedRepeat.evaluate(button => button.click());
+      assert.equal(await meter.getAttribute('value'), '2');
+      await usedRepeat.dispose();
       await undo.press('Enter');
       await undo.press('Enter');
       await status.getByText('0 of 2 repetitions recorded.', { exact: true }).waitFor();
@@ -6499,8 +6539,13 @@ try {
 
       await startTarget();
       await add.press('Enter');
+      await add.press('Enter');
+      const lockedRepeat = await repeat.elementHandle();
+      assert.ok(lockedRepeat);
       await practicePage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
       await assertOwnerPresentationCleared(practicePage);
+      await lockedRepeat.evaluate(button => button.click());
+      await lockedRepeat.dispose();
       await assertPracticeEmpty();
       assert.equal(await countLocalWork(), existingLocalWork);
       await practiceContext.setOffline(false);
@@ -6528,7 +6573,7 @@ try {
     await assertOwnerPresentationCleared(practicePage);
     await assertPracticeEmpty();
     assert.deepEqual(outsidePractice, []);
-    console.log('Browser practice target: 320px, offline keyboard progress and undo, pagehide/reload/lock/sign-out clear, zero HTTP or IndexedDB.');
+    console.log('Browser practice target: 320px, offline keyboard progress, undo and explicit repeat, stale refusal, lifecycle clear, zero HTTP or IndexedDB.');
   } finally {
     await practiceContext.close();
   }
