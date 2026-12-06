@@ -195,6 +195,9 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
   const form = panel.querySelector<HTMLFormElement>('#manual-week-form');
   const fieldset = form?.querySelector('fieldset');
   const choices = form?.querySelector<HTMLElement>('#manual-week-choices');
+  const search = panel.querySelector<HTMLInputElement>('#manual-week-search');
+  const clearSearch = panel.querySelector<HTMLButtonElement>('#manual-week-search-clear');
+  const searchStatus = panel.querySelector<HTMLElement>('#manual-week-search-status');
   const duration = form?.querySelector<HTMLInputElement>('#manual-week-minutes');
   const skipDate = form?.querySelector<HTMLSelectElement>('#manual-week-skip-date');
   const effortGroup = form?.querySelector<HTMLElement>('#manual-week-effort');
@@ -211,7 +214,8 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
   const reviewRows = panel.querySelector<HTMLElement>('#manual-week-review-rows');
   const cancel = panel.querySelector<HTMLButtonElement>('#manual-week-review-cancel');
   const confirm = panel.querySelector<HTMLButtonElement>('#manual-week-review-confirm');
-  if (!form || !fieldset || !choices || !duration || !skipDate || !effortGroup || !effortList || !status || !results ||
+  if (!form || !fieldset || !choices || !search || !clearSearch || !searchStatus ||
+      !duration || !skipDate || !effortGroup || !effortList || !status || !results ||
       !explain || !explanation || !explanationHeading || !explanationRows || !openReview || !reviewPanel || !reviewScope || !reviewRows || !cancel || !confirm) return null;
 
   let tasks: DraftTask[] | undefined;
@@ -222,7 +226,40 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
   let reviewed: WeekSnapshot | null = null;
   let pending: object | null = null;
   let firstSkipDate = '';
-  const selection = () => [...choices.querySelectorAll<HTMLInputElement>('input:checked')].map(input => input.value);
+  let choiceRows: { row: HTMLLIElement; input: HTMLInputElement; task: DraftTask }[] = [];
+  const selection = () => choiceRows.filter(({ row, input }) =>
+    row.parentElement === choices && !row.hidden && !input.disabled && input.checked).map(({ task }) => task.id);
+  const foldSearch = (value: string) => value.normalize('NFC').toLowerCase().normalize('NFC');
+  const filterChoices = () => {
+    search.disabled = panel.hidden || fieldset.disabled;
+    clearSearch.disabled = search.disabled || search.value === '';
+    const raw = search.value;
+    const query = raw.length <= 160 && !/\p{Cc}/u.test(raw) ? foldSearch(raw.trim()) : null;
+    const selected = new Set(selection());
+    let matches = 0;
+    let pinned = 0;
+    for (const { row, input, task } of choiceRows) {
+      const match = query !== null && (foldSearch(task.title).includes(query) || foldSearch(task.subject).includes(query));
+      const checked = selected.has(task.id);
+      if (match) matches++;
+      else if (checked) pinned++;
+      row.hidden = !match && !checked;
+      input.disabled = row.hidden;
+      if (!checked) input.checked = false;
+    }
+    searchStatus.textContent = search.disabled || query === '' ? '' : query === null
+      ? 'Enter up to 160 search characters without control characters.'
+      : `${matches} matching ${matches === 1 ? 'deadline' : 'deadlines'}.` +
+        (pinned ? ` ${pinned} selected ${pinned === 1 ? 'deadline stays' : 'deadlines stay'} visible.` : '');
+  };
+  const canFilter = () => !panel.hidden && !fieldset.disabled && !search.disabled && document.visibilityState === 'visible';
+  search.addEventListener('input', () => { if (canFilter()) filterChoices(); });
+  clearSearch.addEventListener('click', () => {
+    if (!canFilter() || clearSearch.disabled) return;
+    search.value = '';
+    filterChoices();
+    search.focus();
+  });
   const effortInputs = () => [...effortList.querySelectorAll<HTMLInputElement>('input[data-effort-deadline]')];
   const readEffort = () => effortInputs().filter(input => input.value !== '' || input.validity.badInput)
     .map(input => ({ deadlineId: input.dataset.effortDeadline ?? '', minutes: input.valueAsNumber }));
@@ -304,21 +341,27 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
       skipDate.value = dates.includes(chosen) ? chosen : '';
     }
     const available = panel.hidden || failed ? [] : weeklyCandidates(tasks ?? [], now);
-    choices.replaceChildren(...available.map(task => {
+    choiceRows = available.map(task => {
       const row = document.createElement('li');
       const label = document.createElement('label');
       const input = document.createElement('input');
       input.type = 'checkbox';
       input.value = task.id;
       input.checked = previous.has(task.id);
+      input.addEventListener('click', event => {
+        if (row.parentElement !== choices || row.hidden || input.disabled || fieldset.disabled ||
+            panel.hidden || document.visibilityState !== 'visible') event.preventDefault();
+      });
       label.append(input, ` ${task.title} · Due ${task.dueDate}${task.subject ? ` · ${task.subject}` : ''}`);
       row.append(label);
-      return row;
-    }));
+      return { row, input, task };
+    });
+    choices.replaceChildren(...choiceRows.map(({ row }) => row));
     drawEffort();
     const overLimit = (tasks?.length ?? 0) > MAX_DRAFTS || (blocks?.length ?? 0) > MAX_STUDY_BLOCKS;
     fieldset.disabled = panel.hidden || failed || overLimit || tasks === undefined || blocks === undefined ||
       !hours || !available.length;
+    filterChoices();
     if (panel.hidden) clearResult();
     else if (failed) clearResult('Your saved manual deadlines, preferred hours or study blocks could not be read.');
     else if (overLimit) clearResult('The last-loaded manual planner is larger than this preview supports.');
@@ -328,8 +371,18 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     else clearResult();
   };
   form.addEventListener('input', event => {
-    if (panel.hidden || fieldset.disabled) return;
-    if (event.target instanceof HTMLInputElement && choices.contains(event.target)) drawEffort();
+    if (panel.hidden || fieldset.disabled || document.visibilityState !== 'visible') return;
+    if (event.target instanceof HTMLInputElement && choices.contains(event.target)) {
+      const choice = choiceRows.find(({ input }) => input === event.target);
+      if (!choice || choice.row.hidden || choice.input.disabled) {
+        event.target.checked = false;
+        return;
+      }
+      const focused = document.activeElement === choice.input;
+      filterChoices();
+      if (focused && choice.row.hidden) search.focus();
+      drawEffort();
+    }
     clearResult(selection().length > MAX_WEEK_DEADLINES ? 'Choose at most five manual deadlines.' : '');
   });
   form.addEventListener('submit', event => {
@@ -471,7 +524,9 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     else { pending = null; clearResult(); }
   });
   window.addEventListener('pagehide', () => {
-    for (const input of choices.querySelectorAll<HTMLInputElement>('input')) input.checked = false;
+    search.value = '';
+    for (const { input } of choiceRows) input.checked = false;
+    filterChoices();
     effortList.replaceChildren();
     effortGroup.hidden = true;
     skipDate.value = '';
@@ -488,6 +543,8 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
       hours = undefined;
       failed = false;
       pending = null;
+      search.value = '';
+      choiceRows = [];
       choices.replaceChildren();
       effortList.replaceChildren();
       effortGroup.hidden = true;
