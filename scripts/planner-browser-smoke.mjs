@@ -23,7 +23,7 @@ async function assertOwnerPresentationCleared(page) {
   }
   for (const item of ['draft-groups', 'subjects-summary', 'subjects-status', 'weekly-agenda-days', 'weekly-preferred-status', 'weekly-agenda-subject-status',
     'weekly-agenda-navigation-status',
-    'next-study-status', 'study-block-list', 'study-slot-status', 'draft-capacity', 'study-block-capacity',
+    'next-study-status', 'next-study-find', 'next-study-find-status', 'study-block-list', 'study-slot-status', 'draft-capacity', 'study-block-capacity',
     'subject-rename-scope', 'subject-rename-items', 'study-block-copy-source', 'study-block-copy-weekly-dates',
     'manual-week-status', 'manual-week-results', 'manual-week-choices', 'draft-search-status',
     'manual-week-review-scope', 'manual-week-review-rows', 'manual-week-effort-list', 'manual-week-explanation-rows',
@@ -803,12 +803,96 @@ try {
   await page.locator('#draft-groups').getByRole('heading', { name: 'Due today or overdue', exact: true }).waitFor();
   assert.equal(await agenda.getByText(title, { exact: false }).count(), 0);
   const nextStudy = page.getByRole('region', { name: 'Next study action' });
-  const nextStatus = nextStudy.getByRole('status');
+  const nextStatus = nextStudy.locator('#next-study-status');
   const nextChecked = nextStudy.locator('time');
   const refreshNextStudy = nextStudy.getByRole('button', { name: 'Refresh suggestion' });
   const overdueSuggestion = `${title} · This is your oldest overdue manual deadline: 2024-08-11.`;
   await nextStudy.getByText(overdueSuggestion, { exact: true }).waitFor();
-  assert.equal(await nextStudy.getByRole('link', { name: 'Go to manual deadlines' }).getAttribute('href'), '#draft-groups');
+  await addLocalDraft(title, 'Synthetic different subject');
+  await nextStudy.getByText(overdueSuggestion, { exact: true }).waitFor();
+  const findDeadline = nextStudy.getByRole('button', { name: 'Find this deadline', exact: true });
+  const findStatus = nextStudy.locator('#next-study-find-status');
+  const todayRows = page.locator('#draft-groups');
+  const targetText = `${title} · Due 2024-08-11 · Maths`;
+  const target = todayRows.getByText(targetText, { exact: true });
+  const matchingRow = todayRows.getByRole('listitem').filter({ hasText: targetText });
+  const duplicateSubject = 'Synthetic different subject';
+  const otherTodayRow = todayRows.getByRole('listitem').filter({ hasText: duplicateSubject });
+  await otherTodayRow.waitFor();
+  const findSubject = page.getByLabel('Filter by subject');
+  const findSearch = page.getByLabel('Search manual deadlines');
+  const draftInput = page.locator('#draft-form').getByLabel('Title');
+  const findViewport = page.viewportSize();
+  const findRequests = [];
+  const observeFind = request => findRequests.push(request.method());
+  const findStorage = await page.evaluateHandle(() => {
+    const open = IDBFactory.prototype.open;
+    const tx = IDBDatabase.prototype.transaction;
+    let count = 0;
+    IDBFactory.prototype.open = function (...args) { count++; return open.apply(this, args); };
+    IDBDatabase.prototype.transaction = function (...args) { count++; return tx.apply(this, args); };
+    return { count: () => count, restore: () => {
+      IDBFactory.prototype.open = open;
+      IDBDatabase.prototype.transaction = tx;
+    } };
+  });
+  page.on('request', observeFind);
+  try {
+    await page.setViewportSize({ width: 320, height: 780 });
+    await draftInput.fill('Synthetic unsaved Today draft');
+    await findDeadline.press('Enter');
+    await assertFocused(target);
+    await page.keyboard.press('Tab');
+    await assertFocused(matchingRow.getByRole('button', { name: 'Edit: ' + title, exact: true }));
+    await findSubject.selectOption(duplicateSubject);
+    await findDeadline.press('Enter');
+    await assertFocused(findDeadline);
+    const masked = 'This deadline is hidden by your manual planner filters or search.';
+    await findStatus.getByText(masked, { exact: true }).waitFor();
+    assert.equal(await findSubject.inputValue(), duplicateSubject);
+    assert.equal(await otherTodayRow.isVisible(), true);
+    await findSubject.selectOption({ label: 'All subjects' });
+    await findSearch.fill('Synthetic no matching deadline');
+    await findDeadline.press('Enter');
+    await assertFocused(findDeadline);
+    await findStatus.getByText(masked, { exact: true }).waitFor();
+    assert.equal(await findSearch.inputValue(), 'Synthetic no matching deadline');
+    assert.equal(await draftInput.inputValue(), 'Synthetic unsaved Today draft');
+    await assertNarrowOwnerReflow(page, [nextStudy, findStatus]);
+    await page.getByRole('button', { name: 'Clear deadline search', exact: true }).press('Enter');
+    await matchingRow.getByRole('button', { name: 'Edit: ' + title, exact: true }).press('Enter');
+    const editor = page.locator('#draft-edit-form');
+    const dirtyEdit = editor.getByLabel('Title', { exact: true });
+    await dirtyEdit.fill('Synthetic unsaved Today edit');
+    await findDeadline.press('Enter');
+    await assertFocused(findDeadline);
+    await findStatus.getByText('Finish what you are doing in the manual planner before finding a deadline.',
+      { exact: true }).waitFor();
+    assert.equal(await dirtyEdit.inputValue(), 'Synthetic unsaved Today edit');
+    await editor.getByRole('button', { name: 'Cancel edit', exact: true }).press('Enter');
+    const staleTodayFind = await findDeadline.elementHandle();
+    assert.ok(staleTodayFind);
+    await refreshNextStudy.press('Enter');
+    await staleTodayFind.evaluate(button => button.click());
+    await staleTodayFind.dispose();
+    await assertFocused(refreshNextStudy);
+    assert.equal(await findStatus.textContent(), '');
+    await findDeadline.press('Enter');
+    await assertFocused(target);
+    assert.equal(await draftInput.inputValue(), 'Synthetic unsaved Today draft');
+    await draftInput.fill('');
+    assert.equal(await findStorage.evaluate(probe => probe.count()), 0);
+    assert.deepEqual(findRequests, []);
+  } finally {
+    page.off('request', observeFind);
+    await findStorage.evaluate(probe => probe.restore());
+    await findStorage.dispose();
+    if (findViewport) await page.setViewportSize(findViewport);
+  }
+  page.once('dialog', dialog => dialog.accept());
+  await otherTodayRow.getByRole('button', { name: 'Remove: ' + title, exact: true }).press('Enter');
+  await otherTodayRow.waitFor({ state: 'detached' });
+  console.log('Browser Today deadline Find: 320px keyboard exact row, filter refusal, preserved drafts, stale guard, zero HTTP/IDB.');
 
   await page.reload();
   await page.getByText(title, { exact: false }).first().waitFor();
@@ -846,6 +930,7 @@ try {
     { exact: true }).waitFor();
   assert.equal(await nextChecked.getAttribute('datetime'), '2027-03-12T16:25');
   assert.equal(await nextStudy.getByRole('link', { name: 'Go to study blocks' }).getAttribute('href'), '#study-blocks');
+  assert.equal(await findDeadline.count(), 0);
   await page.clock.setFixedTime(new Date('2027-03-12T17:00:00Z'));
   await page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
   await nextStudy.getByText(`${adjacentBlock} · Your saved study block is in progress: 2027-03-12, 17:00–18:00.`,
@@ -7146,6 +7231,10 @@ try {
     await lockAgendaEntry.waitFor();
     const staleAgendaEntry = await lockAgendaEntry.elementHandle();
     assert.ok(staleAgendaEntry);
+    const lockTodayFind = locker.locator('#next-study-action').getByRole('button', { name: 'Find this deadline', exact: true });
+    await lockTodayFind.waitFor();
+    const staleTodayFind = await lockTodayFind.elementHandle();
+    assert.ok(staleTodayFind);
     await title.fill('Synthetic unsaved input must clear');
     const quick = locker.getByRole('region', { name: 'Quick review', exact: true });
     await quick.getByLabel('Review pairs', { exact: true }).fill('Synthetic private question | Synthetic hidden answer\n' +
@@ -7189,7 +7278,10 @@ try {
         await assertOwnerPresentationCleared(locker);
         await staleAgendaEntry.evaluate(button => button.click());
         await staleAgendaEntry.dispose();
+        await staleTodayFind.evaluate(button => button.click());
+        await staleTodayFind.dispose();
         await assertFocused(input);
+        assert.equal(await locker.locator('#next-study-find-status').textContent(), '');
         assert.equal(await locker.locator('#weekly-agenda-navigation-status').textContent(), '');
         await locker.locator('#quick-review-defer').dispatchEvent('click');
         const clearedQuick = locker.locator('#quick-review');
