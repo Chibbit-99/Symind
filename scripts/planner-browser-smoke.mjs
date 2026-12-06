@@ -149,6 +149,100 @@ try {
   await page.setViewportSize({ width: 1280, height: 720 });
   console.log('Browser Inbox: escaped source title, safe link, persisted read state, and mobile light/dark shell passed.');
 
+  // In both actual color schemes, enabled planner fields should be identifiable
+  // by their boundaries independently of hints, values, or keyboard focus.
+  const appearanceFields = [
+    '#draft-form input[name="title"]', '#draft-form input[name="due"]',
+    '#study-hours-form input[name="start"]', '#study-block-filter',
+  ];
+  await page.waitForFunction(selectors => selectors.every(selector =>
+    document.querySelector(selector)?.matches(':enabled')), appearanceFields);
+  const appearanceRequests = [];
+  const observeAppearance = request => appearanceRequests.push(request.method());
+  page.on('request', observeAppearance);
+  const appearanceTrace = await page.evaluateHandle(() => {
+    const open = IDBFactory.prototype.open;
+    const transaction = IDBDatabase.prototype.transaction;
+    const calls = [];
+    IDBFactory.prototype.open = function (...args) { calls.push('open'); return open.apply(this, args); };
+    IDBDatabase.prototype.transaction = function (...args) { calls.push('transaction'); return transaction.apply(this, args); };
+    return { calls: () => [...calls], restore: () => {
+      IDBFactory.prototype.open = open;
+      IDBDatabase.prototype.transaction = transaction;
+    } };
+  });
+  const luminance = rgb => {
+    assert.match(rgb, /^rgb\(\d+, \d+, \d+\)$/);
+    const channels = rgb.slice(4, -1).split(', ').map(value => {
+      const unit = Number(value) / 255;
+      return unit <= 0.04045 ? unit / 12.92 : ((unit + 0.055) / 1.055) ** 2.4;
+    });
+    return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+  };
+  const contrast = (first, second) => {
+    const a = luminance(first), b = luminance(second);
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  };
+  try {
+    await page.setViewportSize({ width: 320, height: 780 });
+    let geometry;
+    const plannerCard = page.locator('#planner');
+    const appearanceTitle = page.locator(appearanceFields[0]);
+    const appearanceSubject = page.locator('#draft-form input[name="subject"]');
+    for (const scheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await assertNarrowOwnerReflow(page, [plannerCard]);
+      const layout = [];
+      for (const selector of appearanceFields) {
+        const field = page.locator(selector);
+        assert.equal(await field.isVisible(), true);
+        assert.equal(await field.isEnabled(), true);
+        const sample = await field.evaluate(el => {
+          const style = getComputedStyle(el);
+          const bounds = el.getBoundingClientRect();
+          return {
+            border: style.borderTopColor, fill: style.backgroundColor,
+            card: getComputedStyle(el.closest('.owner')).backgroundColor,
+            borderWidth: style.borderTopWidth, borderStyle: style.borderTopStyle,
+            left: bounds.left, width: bounds.width, height: bounds.height,
+          };
+        });
+        assert.equal(sample.borderWidth, '1px');
+        assert.equal(sample.borderStyle, 'solid');
+        assert.ok(sample.left >= 0 && sample.left + sample.width <= 320,
+          `Field geometry must stay in the narrow viewport: ${selector} (${scheme}).`);
+        assert.ok(contrast(sample.border, sample.card) >= 3 && contrast(sample.border, sample.fill) >= 3,
+          `Enabled field boundary must contrast with its surroundings and fill: ${selector} (${scheme}).`);
+        layout.push([sample.left, sample.width, sample.height]);
+      }
+      if (geometry) assert.deepEqual(layout, geometry, 'Switching palette must not change field geometry.');
+      geometry = layout;
+
+      await appearanceSubject.focus();
+      await page.keyboard.press('Shift+Tab');
+      await assertFocused(appearanceTitle);
+      const focusStyle = await appearanceTitle.evaluate(el => {
+        const style = getComputedStyle(el);
+        return { visible: el.matches(':focus-visible'), outline: style.outlineColor, width: style.outlineWidth,
+          offset: style.outlineOffset, style: style.outlineStyle, card: getComputedStyle(el.closest('.owner')).backgroundColor };
+      });
+      assert.equal(focusStyle.visible, true);
+      assert.equal(focusStyle.style, 'solid');
+      assert.equal(focusStyle.width, '3px');
+      assert.equal(focusStyle.offset, '3px');
+      assert.ok(contrast(focusStyle.outline, focusStyle.card) >= 3);
+    }
+    assert.deepEqual(await appearanceTrace.evaluate(probe => probe.calls()), []);
+    assert.deepEqual(appearanceRequests, []);
+  } finally {
+    page.off('request', observeAppearance);
+    await appearanceTrace.evaluate(probe => probe.restore());
+    await appearanceTrace.dispose();
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.setViewportSize({ width: 1280, height: 720 });
+  }
+  console.log('Browser planner field boundaries: 320px light/dark contrast, stable geometry, real keyboard focus and zero I/O.');
+
   const desk = page.getByRole('navigation', { name: 'Study desk' });
   const navigationRequests = [];
   const observeNavigation = request => navigationRequests.push(request.method());
