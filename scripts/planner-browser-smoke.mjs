@@ -3342,6 +3342,10 @@ try {
     await single.getByRole('button', { name: 'Use these times', exact: true }).waitFor();
     const singleBefore = await single.getByRole('status').textContent();
     const blockTitle = blocks.getByLabel('Block title', { exact: true });
+    const blockDate = blocks.getByLabel('Block date', { exact: true });
+    const blockStart = blocks.getByLabel('Block start', { exact: true });
+    const blockEnd = blocks.getByLabel('Block end', { exact: true });
+    const blankDay = await blockDate.inputValue();
     await blockTitle.fill('Synthetic unsaved block remains');
     const requests = [];
     const observe = request => requests.push(request.method());
@@ -3362,6 +3366,9 @@ try {
       };
     });
     try {
+      await prepContext.setOffline(true);
+      await prepPage.getByText('Browser offline', { exact: true }).waitFor();
+      assert.equal(await prepPage.evaluate(() => navigator.onLine), false);
       assert.equal(await deadline.getByRole('option', { name: new RegExp(completed) }).count(), 0);
       await prepPage.setViewportSize({ width: 320, height: 780 });
       const deadlineLabel = prep.locator('label').filter({ has: prepPage.locator('select[name="deadline"]') });
@@ -3388,22 +3395,59 @@ try {
       await run.press('Enter');
       await status.getByText('Found 2 of 3 requested sessions before 2027-03-13. 1 did not fit in the date window. Nothing was added.',
         { exact: true }).waitFor();
-      assert.deepEqual(await results.allTextContents(), [
+      assert.deepEqual(await results.locator('span').allTextContents(), [
         '2027-03-10 · 09:30–10:00 local time', '2027-03-12 · 09:00–09:30 local time',
       ]);
+      const first = prep.getByRole('button', { name: 'Use these times: 2027-03-10 · 09:30–10:00 local time', exact: true });
+      const second = prep.getByRole('button', { name: 'Use these times: 2027-03-12 · 09:00–09:30 local time', exact: true });
+      await assertNarrowOwnerReflow(prepPage, [prep, results.first(), results.last()]);
+      const secondBox = await second.boundingBox();
+      assert.ok(secondBox && secondBox.x >= 0 && secondBox.x + secondBox.width <= 320);
+      await run.focus();
+      await prepPage.keyboard.press('Tab');
+      await assertFocused(first);
+      await prepPage.keyboard.press('Tab');
+      await assertFocused(second);
+      await prepPage.keyboard.press('Enter');
+      await status.getByText('The study block form has unsaved changes. Nothing was changed.', { exact: true }).waitFor();
+      await assertFocused(second);
       assert.equal(await blockTitle.inputValue(), 'Synthetic unsaved block remains');
+      assert.deepEqual(await Promise.all([blockDate.inputValue(), blockStart.inputValue(), blockEnd.inputValue()]), [blankDay, '', '']);
+      await blockTitle.fill('');
+      await second.press('Enter');
+      await status.getByText('Times copied to the manual study block form. Nothing was added.', { exact: true }).waitFor();
+      await assertFocused(blockTitle);
+      assert.deepEqual(await Promise.all([blockTitle.inputValue(), blockDate.inputValue(), blockStart.inputValue(), blockEnd.inputValue()]),
+        ['', '2027-03-12', '09:00', '09:30']);
       assert.equal(await prepPage.locator('#study-block-list li').count(), 1);
       assert.equal(await single.getByRole('status').textContent(), singleBefore);
+      await blockDate.fill(blankDay);
+      await blockStart.fill('');
+      await blockEnd.fill('');
+
+      await prepPage.clock.setFixedTime(new Date('2027-03-10T10:01:00Z'));
+      await first.press('Enter');
+      await status.getByText('This prep session is no longer current. Preview again. Nothing was added.', { exact: true }).waitFor();
+      await assertFocused(first);
+      assert.deepEqual(await Promise.all([blockDate.inputValue(), blockStart.inputValue(), blockEnd.inputValue()]), [blankDay, '', '']);
+      await prepPage.clock.setFixedTime(new Date('2027-03-10T09:30:00Z'));
+      const stale = await second.elementHandle();
+      assert.ok(stale);
       await minutes.fill('35');
       assert.equal(await results.count(), 0);
+      await stale.evaluate(button => button.click());
+      await stale.dispose();
+      await assertFocused(minutes);
+      assert.deepEqual(await Promise.all([blockDate.inputValue(), blockStart.inputValue(), blockEnd.inputValue()]), [blankDay, '', '']);
       await run.press('Enter');
       await results.first().waitFor();
       await prepPage.getByRole('button', { name: 'Refresh preferred time estimates', exact: true }).press('Enter');
       assert.equal(await results.count(), 0);
       assert.deepEqual(await prepPage.evaluate(() => window.prepTrace.calls), []);
-      assert.deepEqual(requests, [], 'Preview and refresh must not use IndexedDB or HTTP.');
+      assert.deepEqual(requests, [], 'Preview, refresh and handoff must not use IndexedDB or HTTP.');
     } finally {
       prepPage.off('request', observe);
+      await prepContext.setOffline(false);
       await prepPage.evaluate(() => { window.prepTrace.restore(); delete window.prepTrace; });
     }
 
@@ -3416,12 +3460,22 @@ try {
     await deadline.selectOption({ label: title + ' · Due 2027-03-13' });
     await run.press('Enter');
     await results.first().waitFor();
+    const beforeLock = await results.first().getByRole('button', { name: /^Use these times:/ }).elementHandle();
+    assert.ok(beforeLock);
+    const lock = prepPage.getByRole('button', { name: 'Lock this tab', exact: true });
+    await lock.press('Enter');
+    await assertOwnerPresentationCleared(prepPage);
+    await beforeLock.evaluate(button => button.click());
+    await beforeLock.dispose();
+    assert.equal(await prepPage.locator('#deadline-prep-results button').count(), 0);
+    assert.equal(await prepPage.locator('#study-block-form [name=start]').inputValue(), '');
+    assert.equal(await prepPage.locator('#study-block-form [name=end]').inputValue(), '');
     await prepPage.getByRole('button', { name: 'Sign out', exact: true }).click();
     await prepPage.getByText('Signed out.', { exact: true }).waitFor();
     await assertOwnerPresentationCleared(prepPage);
     assert.equal((await prepPage.locator('#deadline-prep-form select[name=deadline]').textContent()).includes(title), false);
     assert.deepEqual(outside, []);
-    console.log('Browser prep preview: one gap per day, due-day cutoff, exact shortfall, no IO, unchanged single slot and lock cleared.');
+    console.log('Browser prep preview: exact bounded slots and shortfall, offline 320px row handoff, dirty/stale/lock guards, no I/O, unchanged single slot.');
   } finally {
     await prepContext.close();
   }
