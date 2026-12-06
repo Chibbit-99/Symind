@@ -25,7 +25,7 @@ async function assertOwnerPresentationCleared(page) {
     'weekly-agenda-navigation-status',
     'next-study-status', 'next-study-find', 'next-study-find-status', 'study-block-list', 'study-slot-status', 'draft-capacity', 'study-block-capacity',
     'subject-rename-scope', 'subject-rename-items', 'study-block-copy-source', 'study-block-copy-weekly-dates',
-    'manual-week-status', 'manual-week-results', 'manual-week-choices', 'draft-search-status',
+    'manual-week-status', 'manual-week-results', 'manual-week-choices', 'manual-week-search-status', 'draft-search-status',
     'manual-week-review-scope', 'manual-week-review-rows', 'manual-week-effort-list', 'manual-week-explanation-rows',
     'deadline-prep-status', 'deadline-prep-results',
     'calendar-saved-items', 'calendar-saved-meta', 'saved-calendar-agenda-status', 'saved-calendar-agenda-imported',
@@ -3510,7 +3510,10 @@ try {
     const effort = week.getByRole('region', { name: 'Optional time per deadline', exact: true });
     const efforts = effort.getByRole('spinbutton');
     const skipDate = week.getByRole('combobox', { name: 'Skip a date', exact: true });
-    const status = week.getByRole('status');
+    const status = week.locator('#manual-week-status');
+    const search = week.getByRole('searchbox', { name: 'Find a deadline to plan', exact: true });
+    const searchStatus = week.locator('#manual-week-search-status');
+    const clearSearch = week.getByRole('button', { name: 'Clear deadline filter', exact: true });
     const rows = week.getByRole('list', { name: 'Manual weekly suggestions', exact: true }).getByRole('listitem');
     const explain = week.getByRole('button', { name: 'Explain sessions that didn’t fit', exact: true });
     const reasons = week.getByRole('region', { name: 'Why sessions didn’t fit', exact: true });
@@ -3557,6 +3560,106 @@ try {
     await solo.getByRole('button', { name: 'Find slot', exact: true }).press('Enter');
     await solo.getByRole('button', { name: 'Use these times', exact: true }).waitFor();
     const soloResult = await solo.getByRole('status').textContent();
+
+    const duplicate = 'Synthetic duplicate [practice]';
+    const accented = 'Café [1]';
+    const secondSubject = 'Algebra .';
+    const duplicateOption = subject => week.getByRole('checkbox', {
+      name: `${duplicate} · Due 2027-03-11 · ${subject}`, exact: true,
+    });
+    const duplicateRow = subject => weekPage.locator('#draft-groups').getByRole('listitem').filter({
+      hasText: `${duplicate} · Due 2027-03-11 · ${subject}`,
+    });
+    for (const subject of [accented, secondSubject]) {
+      await manual.getByLabel('Title', { exact: true }).fill(duplicate);
+      await manual.getByLabel('Subject (optional)', { exact: true }).fill(subject);
+      await manual.getByLabel('Due date', { exact: true }).fill('2027-03-11');
+      await manual.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
+      await duplicateOption(subject).waitFor();
+    }
+    const filterRequests = [];
+    const observeFilter = request => filterRequests.push(request.method());
+    const filterProbe = await weekPage.evaluateHandle(() => {
+      const open = IDBFactory.prototype.open;
+      const transaction = IDBDatabase.prototype.transaction;
+      let count = 0;
+      IDBFactory.prototype.open = function (...args) { count++; return open.apply(this, args); };
+      IDBDatabase.prototype.transaction = function (...args) { count++; return transaction.apply(this, args); };
+      return { count: () => count, restore() {
+        IDBFactory.prototype.open = open;
+        IDBDatabase.prototype.transaction = transaction;
+      } };
+    });
+    weekPage.on('request', observeFilter);
+    try {
+      await weekContext.setOffline(true);
+      await weekPage.getByText('Browser offline', { exact: true }).waitFor();
+      assert.equal(await weekPage.evaluate(() => navigator.onLine), false);
+      const labels = week.locator('#manual-week-choices li label');
+      const original = await labels.allTextContents();
+      const retained = await duplicateOption(secondSubject).elementHandle();
+      assert.ok(retained);
+
+      await search.fill('[PRACTICE]');
+      await searchStatus.getByText('2 matching deadlines.', { exact: true }).waitFor();
+      assert.equal(await options.count(), 2);
+      assert.equal(await duplicateOption(accented).isChecked(), false);
+      assert.equal(await duplicateOption(secondSubject).isChecked(), false);
+      await search.fill('CAFE\u0301 [1]');
+      await searchStatus.getByText('1 matching deadline.', { exact: true }).waitFor();
+      assert.equal(await options.count(), 1);
+      assert.equal(await duplicateOption(accented).isChecked(), false);
+      await retained.evaluate(input => {
+        input.click();
+        input.checked = true;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      assert.equal(await retained.evaluate(input => input.checked), false);
+      await duplicateOption(accented).press('Space');
+      await efforts.first().fill('20');
+      await search.fill('algebra .');
+      await searchStatus.getByText('1 matching deadline. 1 selected deadline stays visible.', { exact: true }).waitFor();
+      assert.equal(await duplicateOption(accented).isChecked(), true);
+      assert.equal(await duplicateOption(secondSubject).isChecked(), false);
+      assert.equal(await efforts.first().inputValue(), '20');
+      await duplicateOption(secondSubject).press('Space');
+      assert.deepEqual(await labels.allTextContents(), original);
+      await preview.press('Enter');
+      assert.equal(await rows.count(), 2);
+      await reviewOpen.press('Enter');
+      const reviewBefore = await review.getByRole('listitem').allTextContents();
+      await search.fill('no literal [.*] match');
+      await searchStatus.getByText('0 matching deadlines. 2 selected deadlines stay visible.', { exact: true }).waitFor();
+      assert.equal(await options.count(), 2);
+      assert.equal(await duplicateOption(accented).isChecked(), true);
+      assert.equal(await duplicateOption(secondSubject).isChecked(), true);
+      assert.deepEqual(await review.getByRole('listitem').allTextContents(), reviewBefore);
+      const currentEffort = await efforts.evaluateAll(inputs => inputs.map(input => input.value).sort());
+      assert.deepEqual(currentEffort, ['', '20']);
+      await assertNarrowOwnerReflow(weekPage, [week, searchStatus]);
+      await clearSearch.press('Enter');
+      await assertFocused(search);
+      assert.equal(await search.inputValue(), '');
+      assert.equal(await searchStatus.textContent(), '');
+      assert.equal(await options.count(), original.length);
+      assert.deepEqual(await review.getByRole('listitem').allTextContents(), reviewBefore);
+      await cancel.press('Enter');
+      await duplicateOption(accented).press('Space');
+      await duplicateOption(secondSubject).press('Space');
+      await retained.dispose();
+      assert.equal(await filterProbe.evaluate(probe => probe.count()), 0);
+      assert.deepEqual(filterRequests, [], 'The weekly chooser filter and preview must not use HTTP.');
+    } finally {
+      weekPage.off('request', observeFilter);
+      await filterProbe.evaluate(probe => probe.restore());
+      await filterProbe.dispose();
+      await weekContext.setOffline(false);
+    }
+    for (const subject of [accented, secondSubject]) {
+      weekPage.once('dialog', dialog => dialog.accept());
+      await duplicateRow(subject).getByRole('button', { name: 'Remove: ' + duplicate, exact: true }).press('Enter');
+      await duplicateRow(subject).waitFor({ state: 'detached' });
+    }
 
     const requests = [];
     const observe = request => requests.push(request.method());
@@ -3816,10 +3919,17 @@ try {
     await preview.press('Enter');
     await reviewOpen.press('Enter');
     {
+      await search.fill('synthetic private filter');
+      const beforeLock = await options.first().elementHandle();
+      assert.ok(beforeLock);
       requests.length = 0;
       weekPage.on('request', observe);
       try {
         await weekPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+        await beforeLock.evaluate(input => input.click());
+        await beforeLock.dispose();
+        assert.equal(await weekPage.locator('#manual-week-search').inputValue(), '');
+        assert.equal(await weekPage.locator('#manual-week-choices input:checked').count(), 0);
         await weekPage.locator('#manual-week-review-confirm').dispatchEvent('click');
         await weekPage.locator('#manual-week-explain').dispatchEvent('click');
         await assertOwnerPresentationCleared(weekPage);

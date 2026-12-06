@@ -522,6 +522,12 @@
             This tries the earliest due deadlines first and suggests at most one session for each, strictly before its due date.
             It uses your last-loaded preferred hours and manual study blocks only, not calendar availability.
             Reload after changes in another tab. Previewing never saves or reserves anything.</p>
+          <label for="manual-week-search">Find a deadline to plan</label>
+          <input id="manual-week-search" type="search" maxlength="160" autocomplete="off" disabled
+            aria-controls="manual-week-choices" aria-describedby="manual-week-search-help">
+          <button id="manual-week-search-clear" type="button" disabled>Clear deadline filter</button>
+          <p id="manual-week-search-help">Search the eligible manual titles and subjects. Selected deadlines stay visible.</p>
+          <p id="manual-week-search-status" role="status"></p>
           <form id="manual-week-form" aria-label="Manual study week preview" aria-describedby="manual-week-help">
             <fieldset disabled>
               <legend>Choose open manual deadlines</legend>
