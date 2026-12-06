@@ -876,16 +876,56 @@ function wireManualPlannerCopy(panel: HTMLElement) {
 
 type AppendCopyDeadlines = (rows: readonly DraftDetails[], mayWrite: () => boolean) => Promise<string>;
 
+type ManualPlannerInspection = ReturnType<typeof inspectManualPlannerCopy>;
+
+function renderPlannerCopyRows(items: string[]) {
+  return items.map(text => {
+    const row = document.createElement('li');
+    row.textContent = text;
+    return row;
+  });
+}
+
+function wirePlannerCopyDetails(panel: HTMLElement, prefix: 'manual-planner-inspect' | 'manual-planner-restore') {
+  const hours = panel.querySelector<HTMLElement>(`#${prefix}-hours`);
+  const deadlines = panel.querySelector<HTMLElement>(`#${prefix}-deadlines`);
+  const blocks = panel.querySelector<HTMLElement>(`#${prefix}-blocks`);
+  const moreDeadlines = panel.querySelector<HTMLElement>(`#${prefix}-more-deadlines`);
+  const moreBlocks = panel.querySelector<HTMLElement>(`#${prefix}-more-blocks`);
+  if (!hours || !deadlines || !blocks || !moreDeadlines || !moreBlocks) return null;
+
+  return {
+    clear() {
+      hours.textContent = '';
+      moreDeadlines.textContent = '';
+      moreBlocks.textContent = '';
+      deadlines.replaceChildren();
+      blocks.replaceChildren();
+    },
+    draw(copy: ManualPlannerInspection) {
+      const deadlineRows = copy.deadlines.map(({ title, subject, dueDate, completed, snoozedUntil }) =>
+        `${title} · Due ${dueDate} · ${subject || 'No subject'} · ` +
+        (completed ? 'Completed' : snoozedUntil ? `Snoozed until ${snoozedUntil}` : 'Open'));
+      const blockRows = copy.blocks.map(({ title, day, start, end }) => `${title} · ${day} · ${start}–${end}`);
+      deadlines.replaceChildren(...renderPlannerCopyRows(deadlineRows));
+      blocks.replaceChildren(...renderPlannerCopyRows(blockRows));
+      const moreDeadlineCount = copy.deadlineCount - deadlineRows.length;
+      const moreBlockCount = copy.blockCount - blockRows.length;
+      moreDeadlines.textContent = moreDeadlineCount ? `${moreDeadlineCount} more deadline(s) not shown.` : '';
+      moreBlocks.textContent = moreBlockCount ? `${moreBlockCount} more study block(s) not shown.` : '';
+      hours.textContent = copy.preferredStudyHours
+        ? `Preferred study hours in the file: ${copy.preferredStudyHours.start}–${copy.preferredStudyHours.end}.`
+        : 'No preferred study hours in the file.';
+    },
+  };
+}
+
 function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlines) {
   const chooser = panel.querySelector<HTMLInputElement>('#manual-planner-inspect-file');
   const dismiss = panel.querySelector<HTMLButtonElement>('#manual-planner-inspect-clear');
   const status = panel.querySelector<HTMLElement>('#manual-planner-inspect-status');
   const result = panel.querySelector<HTMLElement>('#manual-planner-inspect-result');
-  const hours = panel.querySelector<HTMLElement>('#manual-planner-inspect-hours');
-  const deadlines = panel.querySelector<HTMLElement>('#manual-planner-inspect-deadlines');
-  const blocks = panel.querySelector<HTMLElement>('#manual-planner-inspect-blocks');
-  const moreDeadlines = panel.querySelector<HTMLElement>('#manual-planner-inspect-more-deadlines');
-  const moreBlocks = panel.querySelector<HTMLElement>('#manual-planner-inspect-more-blocks');
+  const details = wirePlannerCopyDetails(panel, 'manual-planner-inspect');
   const selection = panel.querySelector<HTMLFieldSetElement>('#manual-planner-inspect-select');
   const options = panel.querySelector<HTMLElement>('#manual-planner-inspect-options');
   const preview = panel.querySelector<HTMLButtonElement>('#manual-planner-inspect-review-action');
@@ -893,7 +933,7 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
   const reviewedRows = panel.querySelector<HTMLElement>('#manual-planner-inspect-review-rows');
   const cancel = panel.querySelector<HTMLButtonElement>('#manual-planner-inspect-review-cancel');
   const confirm = panel.querySelector<HTMLButtonElement>('#manual-planner-inspect-review-confirm');
-  if (!chooser || !dismiss || !status || !result || !hours || !deadlines || !blocks || !moreDeadlines || !moreBlocks ||
+  if (!chooser || !dismiss || !status || !result || !details ||
     !selection || !options || !preview || !reviewPanel || !reviewedRows || !cancel || !confirm) {
     return () => {};
   }
@@ -935,17 +975,8 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
     clearReview();
     setSending(false);
     status.textContent = '';
-    hours.textContent = '';
-    moreDeadlines.textContent = '';
-    moreBlocks.textContent = '';
-    deadlines.replaceChildren();
-    blocks.replaceChildren();
+    details.clear();
   };
-  const renderRows = (items: string[]) => items.map(text => {
-    const row = document.createElement('li');
-    row.textContent = text;
-    return row;
-  });
 
   const describeDeadline = ({ title, subject, dueDate }: DraftDetails) =>
     `${title} · Due ${dueDate} · ${subject || 'No subject'}`;
@@ -962,12 +993,7 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (current !== generation || panel.hidden) return;
       const copy = inspectManualPlannerCopy(bytes);
-      const deadlineRows = copy.deadlines.map(({ title, subject, dueDate, completed, snoozedUntil }) =>
-        `${title} · Due ${dueDate} · ${subject || 'No subject'} · ` +
-        (completed ? 'Completed' : snoozedUntil ? `Snoozed until ${snoozedUntil}` : 'Open'));
-      const blockRows = copy.blocks.map(({ title, day, start, end }) => `${title} · ${day} · ${start}–${end}`);
-      deadlines.replaceChildren(...renderRows(deadlineRows));
-      blocks.replaceChildren(...renderRows(blockRows));
+      details.draw(copy);
       picks = copy.deadlines.map(({ title, subject, dueDate }, index) => {
         const details = { title, subject, dueDate };
         const label = document.createElement('label');
@@ -980,13 +1006,6 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
         return { checked, details };
       });
       selection.hidden = picks.length === 0;
-      const moreDeadlineCount = copy.deadlineCount - deadlineRows.length;
-      const moreBlockCount = copy.blockCount - blockRows.length;
-      moreDeadlines.textContent = moreDeadlineCount ? `${moreDeadlineCount} more deadline(s) not shown.` : '';
-      moreBlocks.textContent = moreBlockCount ? `${moreBlockCount} more study block(s) not shown.` : '';
-      hours.textContent = copy.preferredStudyHours
-        ? `Preferred study hours in the file: ${copy.preferredStudyHours.start}–${copy.preferredStudyHours.end}.`
-        : 'No preferred study hours in the file.';
       status.textContent = `File preview: ${copy.deadlineCount} deadline(s), ${copy.blockCount} study block(s). Nothing was saved.`;
       result.hidden = false;
     } catch {
@@ -1008,7 +1027,7 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
     const rows = selected();
     if (!available() || sending || preview.disabled || rows.length < 1 || rows.length > MAX_DEADLINES_FROM_COPY) return;
     reviewed = rows;
-    reviewedRows.replaceChildren(...renderRows(rows.map(describeDeadline)));
+    reviewedRows.replaceChildren(...renderPlannerCopyRows(rows.map(describeDeadline)));
     reviewPanel.hidden = false;
     confirm.disabled = false;
     cancel.disabled = false;
@@ -1068,18 +1087,20 @@ function wireManualPlannerRestore(panel: HTMLElement, restore: ConfirmLocalResto
   const cancel = panel.querySelector<HTMLButtonElement>('#manual-planner-restore-cancel');
   const confirm = panel.querySelector<HTMLButtonElement>('#manual-planner-restore-confirm');
   const status = panel.querySelector<HTMLElement>('#manual-planner-restore-status');
-  if (!chooser || !review || !cancel || !confirm || !status) return () => {};
+  const details = wirePlannerCopyDetails(panel, 'manual-planner-restore');
+  if (!chooser || !review || !cancel || !confirm || !status || !details) return () => {};
 
   let generation = 0;
-  let bytesToRestore: Uint8Array | undefined;
+  let reviewed: { bytes: Uint8Array; copy: ManualPlannerInspection } | undefined;
   let sending = false;
   const clear = () => {
     generation++;
-    bytesToRestore = undefined;
+    reviewed = undefined;
     sending = false;
     chooser.disabled = false;
     chooser.value = '';
     review.hidden = true;
+    details.clear();
     status.textContent = '';
   };
 
@@ -1099,7 +1120,8 @@ function wireManualPlannerRestore(panel: HTMLElement, restore: ConfirmLocalResto
         status.textContent = 'This copy contains no saved manual planner records to restore.';
         return;
       }
-      bytesToRestore = bytes;
+      reviewed = { bytes, copy };
+      details.draw(copy);
       review.hidden = false;
       status.textContent = `Review: ${copy.deadlineCount} deadline(s), ${copy.blockCount} study block(s), and ` +
         (copy.preferredStudyHours ? 'saved preferred hours. ' : 'no saved preferred hours. ') +
@@ -1119,18 +1141,20 @@ function wireManualPlannerRestore(panel: HTMLElement, restore: ConfirmLocalResto
     if (moveFocus) chooser.focus();
   });
   confirm.addEventListener('click', async () => {
-    if (!bytesToRestore || review.hidden || panel.hidden || sending) return;
-    const reviewed = bytesToRestore;
+    if (!reviewed || review.hidden || panel.hidden || sending) return;
+    const snapshot = reviewed;
     const attempt = generation;
     sending = true;
     chooser.disabled = true;
     review.hidden = true;
+    details.clear();
     status.textContent = 'Checking that this browser planner is empty…';
-    const outcome = await restore(reviewed);
+    const outcome = await restore(snapshot.bytes);
     if (panel.hidden || attempt !== generation) return;
     if (outcome === 'blocked') {
       sending = false;
       chooser.disabled = false;
+      details.draw(snapshot.copy);
       review.hidden = false;
       status.textContent = 'Finish or cancel open planner edits, or wait for pending work, then confirm again. Nothing was restored.';
       cancel.focus();

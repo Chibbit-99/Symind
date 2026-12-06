@@ -456,6 +456,15 @@
           <input id="manual-planner-restore-file" type="file" accept="application/json,.json" aria-describedby="manual-planner-restore-help">
           <p id="manual-planner-restore-status" role="status"></p>
           <div id="manual-planner-restore-review" hidden>
+            <h4>Contents of the selected copy</h4>
+            <p>Showing up to ten deadlines and ten study blocks. If you confirm, all records in this copy will be restored.</p>
+            <p id="manual-planner-restore-hours"></p>
+            <h5>Deadlines in the copy</h5>
+            <ul id="manual-planner-restore-deadlines"></ul>
+            <p id="manual-planner-restore-more-deadlines"></p>
+            <h5>Study blocks in the copy</h5>
+            <ul id="manual-planner-restore-blocks"></ul>
+            <p id="manual-planner-restore-more-blocks"></p>
             <div class="draft-controls">
               <button id="manual-planner-restore-cancel" type="button">Cancel restore</button>
               <button id="manual-planner-restore-confirm" type="button" aria-describedby="manual-planner-restore-help">Restore reviewed copy in this browser</button>
