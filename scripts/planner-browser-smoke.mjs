@@ -5312,9 +5312,27 @@ try {
     const toPaste = panel.getByRole('button', { name: 'Use pasted pairs instead', exact: true });
     const field = (name, n) => reviewPage.locator('#quick-review-structured-editor [data-review-row]').nth(n - 1)
       .locator('input[data-' + name + ']');
+    const structuredFields = reviewPage.locator('#quick-review-structured-editor input');
     const assertFieldsEmpty = async () => {
-      assert.deepEqual(await reviewPage.locator('#quick-review-structured-editor input').evaluateAll(fields =>
-        fields.map(input => input.value)), Array(9).fill(''));
+      assert.deepEqual(await structuredFields.evaluateAll(fields => fields.map(input => input.value)), Array(9).fill(''));
+    };
+    const assertStructuredErrorCleared = async () => {
+      assert.equal(await reviewPage.locator('#quick-review-structured-editor :is([aria-invalid], [aria-errormessage])').count(), 0);
+      assert.equal(await status.textContent(), '');
+    };
+    const assertStructuredError = async invalid => {
+      await assertFocused(invalid);
+      assert.equal(await invalid.evaluate(el => {
+        const error = el.ownerDocument.getElementById(el.getAttribute('aria-errormessage'));
+        return el.getAttribute('aria-invalid') === 'true' && error?.id === 'quick-review-status' &&
+          Boolean(error.textContent) && error.getClientRects().length > 0;
+      }), true);
+      assert.equal(await reviewPage.locator('#quick-review-structured-editor :is([aria-invalid], [aria-errormessage])').count(), 1);
+      assert.equal(await body.isVisible(), false);
+      assert.equal(await prompt.textContent(), '');
+      assert.equal(await hint.textContent(), '');
+      assert.equal(await answer.textContent(), '');
+      await assertScoringHidden();
     };
     const structuredViewport = reviewPage.viewportSize();
     await reviewPage.setViewportSize({ width: 320, height: 780 });
@@ -5345,9 +5363,12 @@ try {
       assert.equal(await input.isVisible(), false);
       await assertFieldsEmpty();
       await field('prompt', 1).fill('Synthetic discard this structured input');
+      await startReview.press('Enter');
+      await assertStructuredError(field('answer', 1));
       await toPaste.press('Enter');
       await assertFocused(input);
       await assertFieldsEmpty();
+      await assertStructuredErrorCleared();
       assert.equal(await input.inputValue(), '');
 
       await initialStructured.press('Enter');
@@ -5359,15 +5380,19 @@ try {
       await field('hint', 1).fill(firstHint);
       await field('prompt', 2).fill('Synthetic structured question B');
       await startReview.press('Enter');
-      await assertFocused(field('answer', 2));
       await status.getByText(/^Check the answer for question 2:/).waitFor();
-      assert.equal(await field('hint', 1).inputValue(), firstHint);
+      await assertStructuredError(field('answer', 2));
+      assert.deepEqual(await structuredFields.evaluateAll(fields => fields.map(input => input.value)),
+        [firstPrompt, firstAnswer, firstHint, 'Synthetic structured question B', '', '', '', '', '']);
       await field('answer', 2).fill('Synthetic structured solution B');
+      await assertStructuredErrorCleared();
       await field('hint', 3).fill('Synthetic incomplete third');
       await startReview.press('Enter');
-      await assertFocused(field('prompt', 3));
       await status.getByText(/^Check the prompt for question 3:/).waitFor();
+      await assertStructuredError(field('prompt', 3));
+      assert.equal(await field('hint', 3).inputValue(), 'Synthetic incomplete third');
       await field('hint', 3).fill('');
+      await assertStructuredErrorCleared();
       await startReview.press('Enter');
       await assertFocused(prompt);
       assert.equal(await prompt.textContent(), firstPrompt);
@@ -5406,9 +5431,12 @@ try {
       await assertFieldsEmpty();
       await initialStructured.press('Enter');
       await field('prompt', 3).fill('Synthetic unsaved before pagehide');
+      await startReview.press('Enter');
+      await assertStructuredError(field('prompt', 1));
       await reviewPage.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
       assert.equal(await input.isVisible(), true);
       await assertFieldsEmpty();
+      await assertStructuredErrorCleared();
       assert.equal(await reviewPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       assert.equal(await structuredStorage.evaluate(probe => probe.count()), 0);
       assert.deepEqual(requests, []);
@@ -5417,7 +5445,7 @@ try {
       await structuredStorage.dispose();
       await reviewPage.setViewportSize(structuredViewport);
     }
-    console.log('Browser structured Quick Review: two or three literal pairs, keyboard errors, hidden answers/hints, mode and pagehide clearing, zero IDB/HTTP.');
+    console.log('Browser structured Quick Review: two or three literal pairs, field-linked keyboard errors, hidden answers/hints, mode and pagehide clearing, zero IDB/HTTP.');
 
     const reviewViewport = reviewPage.viewportSize();
     const longPrompt = 'W'.repeat(240);
@@ -5775,9 +5803,12 @@ try {
     await initialStructured.press('Enter');
     await field('prompt', 1).fill('Synthetic unsaved structured prompt before lock');
     await field('answer', 1).fill('Synthetic unsaved structured answer before lock');
+    await startReview.press('Enter');
+    await assertStructuredError(field('prompt', 2));
     await reviewPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
     await panel.waitFor({ state: 'hidden' });
     await assertFieldsEmpty();
+    await assertStructuredErrorCleared();
     await reviewPage.getByLabel('Owner access token').fill(token);
     await reviewPage.getByRole('button', { name: 'Sign in', exact: true }).click();
     await panel.waitFor();

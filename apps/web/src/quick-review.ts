@@ -385,21 +385,25 @@ export function wireQuickReview() {
     structuredEditor.disabled = !fields;
     modeButton.textContent = fields ? 'Use pasted pairs instead' : 'Use separate fields instead';
   };
-  const clearPasteError = () => {
-    for (const field of [input, hints]) {
-      field.removeAttribute('aria-invalid');
-      field.removeAttribute('aria-errormessage');
-    }
+  let invalidField: HTMLInputElement | HTMLTextAreaElement | undefined;
+  const clearEditorError = () => {
+    invalidField?.removeAttribute('aria-invalid');
+    invalidField?.removeAttribute('aria-errormessage');
+    invalidField = undefined;
   };
-  const focusPasteError = (field: HTMLTextAreaElement, line?: number) => {
+  const focusEditorError = (field: HTMLInputElement | HTMLTextAreaElement) => {
+    invalidField = field;
     field.setAttribute('aria-invalid', 'true');
     field.setAttribute('aria-errormessage', status.id);
     field.focus();
+  };
+  const focusPasteError = (field: HTMLTextAreaElement, line?: number) => {
+    focusEditorError(field);
     const range = line === undefined ? null : quickReviewLineRange(field.value, line);
     if (range) field.setSelectionRange(range.start, range.end);
   };
   const clearEditor = () => {
-    clearPasteError();
+    clearEditorError();
     input.value = '';
     hints.value = '';
     for (const { prompt, answer, hint } of structuredInputs) {
@@ -479,7 +483,7 @@ export function wireQuickReview() {
   };
 
   const readAuthoredCards = (report: boolean): readonly Card[] | null => {
-    if (report) clearPasteError();
+    if (report) clearEditorError();
     if (useFields) {
       const result = parseStructuredQuickReview(structuredInputs.map(({ prompt, answer, hint }) =>
         ({ prompt: prompt.value, answer: answer.value, hint: hint.value })));
@@ -487,7 +491,8 @@ export function wireQuickReview() {
       if (report && result.code === 'bad-field') {
         status.textContent = 'Check the ' + result.field + ' for question ' + result.row +
           ': prompts and answers are required, and each field can contain up to 240 characters.';
-        structuredInputs[result.row - 1]?.[result.field].focus();
+        const field = structuredInputs[result.row - 1]?.[result.field];
+        if (field) focusEditorError(field);
       }
       return null;
     }
@@ -690,7 +695,7 @@ export function wireQuickReview() {
 
   const clearInputError = () => {
     if (panel.hidden || review !== null) return;
-    clearPasteError();
+    clearEditorError();
     status.textContent = '';
     if (editingCopy()) {
       clearFiles();
