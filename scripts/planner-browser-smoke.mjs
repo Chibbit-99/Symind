@@ -1786,7 +1786,9 @@ try {
     await timerPage.clock.install({ time: new Date('2027-03-10T12:00:00Z') });
     await timerPage.goto(origin);
     const focus = timerPage.getByRole('region', { name: 'Focus timer' });
+    const jumps = timerPage.getByRole('navigation', { name: 'Local study tools', exact: true });
     assert.equal(await timerPage.locator('#focus-timer').isVisible(), false);
+    assert.equal(await jumps.count(), 0);
     await timerPage.getByLabel('Owner access token').fill(token);
     await timerPage.getByRole('button', { name: 'Sign in' }).click();
     await focus.waitFor();
@@ -1871,6 +1873,37 @@ try {
 
       await start.press('Enter');
       await timerPage.clock.fastForward(5_000);
+
+      // These are genuine native fragment jumps used offline while the timer
+      // keeps running and both editors have unsent local input.
+      const originalURL = timerPage.url();
+      const reviewInput = timerPage.locator('#quick-review-input');
+      await reviewInput.fill('Synthetic unsent question | Synthetic unsent answer');
+      await assertNarrowOwnerReflow(timerPage, [jumps]);
+      const sections = [
+        ['Focus timer', '#focus-timer', '#focus-pause'],
+        ['Practice target', '#practice-target', '#practice-target-title'],
+        ['Quick review', '#quick-review', '#quick-review-editor-switch'],
+      ];
+      for (const [label, target, first] of sections) {
+        await jumps.getByRole('link', { name: label, exact: true }).press('Enter');
+        await timerPage.waitForURL(url => url.hash === target);
+        const section = timerPage.locator(target);
+        assert.equal(await section.getAttribute('tabindex'), '-1');
+        await assertFocused(section);
+        await timerPage.keyboard.press('Tab');
+        await assertFocused(section.locator(first));
+        assert.equal(await time.textContent(), '34:55');
+        assert.equal(await pause.isEnabled(), true);
+        assert.equal(await blockTitle.inputValue(), 'Synthetic still-unsaved block');
+        assert.equal(await reviewInput.inputValue(), 'Synthetic unsent question | Synthetic unsent answer');
+      }
+      // Restore the original test location before continuing the timer checks.
+      await timerPage.evaluate(url => history.replaceState(history.state, '', url), originalURL);
+      assert.deepEqual(await durationTrace.evaluate(trace => trace.calls()), []);
+      assert.deepEqual(timerRequests, []);
+      console.log('Browser local study tool jumps: offline at 320px, native focus and Tab, running timer and unsent inputs kept, zero I/O.');
+
       await useDuration.press('Enter');
       await assertFocused(useDuration);
       await timerPage.getByText('Focus timer is not ready. Finish or reset the existing session first.', { exact: true }).waitFor();
@@ -1962,6 +1995,8 @@ try {
     await startBreak.press('Enter');
     await timerPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
     await assertOwnerPresentationCleared(timerPage);
+    assert.equal(await jumps.count(), 0);
+    assert.equal(await timerPage.locator('#study-tool-jumps').isVisible(), false);
     assert.equal(await durationBeforeLock.evaluate(el => el.isConnected), false);
     await durationBeforeLock.evaluate(el => el.click());
     await durationBeforeLock.dispose();

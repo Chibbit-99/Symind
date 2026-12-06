@@ -59,6 +59,11 @@
       </section>
       <section id="planner" tabindex="-1" class="owner" aria-labelledby="planner-heading" hidden>
         <h2 id="planner-heading">Today and upcoming</h2>
+        <nav id="study-tool-jumps" class="draft-controls" aria-label="Local study tools">
+          <a href="#focus-timer">Focus timer</a>
+          <a href="#practice-target">Practice target</a>
+          <a href="#quick-review">Quick review</a>
+        </nav>
         <section id="next-study-action" aria-labelledby="next-study-heading">
           <div class="section-heading">
             <h3 id="next-study-heading">Next study action</h3>
@@ -101,7 +106,7 @@
             <a href="#calendar-preview">Open calendar files</a>
           </div>
         </section>
-        <section id="focus-timer" aria-labelledby="focus-heading" hidden>
+        <section id="focus-timer" tabindex="-1" aria-labelledby="focus-heading" hidden>
           <h3 id="focus-heading">Focus timer</h3>
           <p id="focus-help">A countdown in this tab only. Closing or reloading the page resets it.
             It does not save sessions or send notifications. Breaks start only when you choose to start one.</p>
@@ -122,7 +127,7 @@
           <p id="focus-time" role="timer" aria-label="Time remaining" aria-live="off">25:00</p>
           <p id="focus-status" role="status"></p>
         </section>
-        <section id="practice-target" aria-labelledby="practice-target-heading" hidden>
+        <section id="practice-target" tabindex="-1" aria-labelledby="practice-target-heading" hidden>
           <h3 id="practice-target-heading">Practice target for this tab</h3>
           <p id="practice-target-help">Choose something to practise and count your own repetitions.
             Nothing is saved, scheduled, or sent. Clearing, locking, signing out, leaving or reloading resets it.</p>
@@ -144,7 +149,7 @@
           <p id="practice-target-status" role="status"></p>
           <button id="practice-target-clear" type="button">Clear target</button>
         </section>
-        <section id="quick-review" aria-labelledby="quick-review-heading" hidden>
+        <section id="quick-review" tabindex="-1" aria-labelledby="quick-review-heading" hidden>
           <h3 id="quick-review-heading">Quick review</h3>
           <p id="quick-review-help">Review manual questions in this tab. Symind does not save a review history or library.
             Prompt, answer and hint fields can contain up to 240 characters each. Starting clears the editor.</p>
