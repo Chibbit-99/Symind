@@ -8,6 +8,7 @@
   --text: #202631;
   --muted: #4b5565;
   --line: #dce1e8;
+  --field-edge: #687386;
   --accent: #2457af;
   --accent-soft: #e6eefc;
   --accent-ink: #204d97;
@@ -22,6 +23,7 @@
     --text: #eef1f6;
     --muted: #bac3d1;
     --line: #384352;
+    --field-edge: #8994a5;
     --accent: #a6c5ff;
     --accent-soft: #283a56;
     --accent-ink: #bdd4ff;
@@ -52,6 +54,8 @@ p { max-width: 65ch; line-height: 1.55; color: var(--muted); }
 .owner { margin: .9rem 0; padding: clamp(1rem, 3vw, 1.5rem); scroll-margin-top: 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: .5rem; overflow-wrap: anywhere; }
 .owner label { display: block; margin-bottom: .5rem; font-weight: 650; }
 .owner input, .owner button, .owner select { color: var(--text); background: var(--surface-soft); font: inherit; max-width: 100%; padding: .55rem .7rem; border: 1px solid var(--line); border-radius: .375rem; }
+#planner input:not(:disabled, [type=checkbox], [type=radio], [type=file], [type=hidden]),
+#planner select:enabled { border-color: var(--field-edge); }
 .owner button { cursor: pointer; margin-block: .25rem; }
 .owner button:disabled { cursor: default; opacity: .62; }
 #draft-form { margin-block: 1rem; }
