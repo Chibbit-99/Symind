@@ -161,6 +161,13 @@ test('skips missing, unequal-elapsed and ambiguous repeated wall times in named 
       assert.deepEqual(explainManualWeekShortfalls(gapPlan, gapHours, [], 20, springDate),
         [{ deadlineId: 'a', reason: 'no-valid-time' }]);
 
+      const normallyOpen = { start: '01:30', end: '04:30' };
+      const shorter = [{ day: spring, start: '02:00', end: '03:30' }];
+      const shifted = previewManualStudyWeek([onlyTomorrow], ['a'], normallyOpen, [block], 20, springDate, '', [], shorter);
+      assert.deepEqual(shifted.map(entry => entry.slot), [null]); // The late 03:25 gap cannot fit.
+      assert.deepEqual(explainManualWeekShortfalls(shifted, normallyOpen, [block], 20, springDate, '', [], shorter),
+        [{ deadlineId: 'a', reason: 'saved-blocks' }]);
+
       const repeatStart = ${JSON.stringify(repeatStart)}, repeatEnd = ${JSON.stringify(repeatEnd)};
       const after = repeatEnd.startsWith('02') ? '02:25' : '03:25';
       assert.deepEqual(on(autumn, repeatStart, repeatEnd, 25), { kind: 'no-fit' });
@@ -338,4 +345,57 @@ test('manual week can skip one exact local date without allocating on the due da
   assert.deepEqual(findStudySlot(hours, [], 30, '', now), {
     kind: 'slot', day: '2027-03-10', start: '09:00', end: '09:30',
   });
+});
+
+test('weekly shorter hours preserve other dates and respect saved blocks and the reviewed outcome', () => {
+  const now = at('2027-03-12', '08:00:00');
+  const tasks = [deadline('a', '2027-03-13'), deadline('b', '2027-03-14')];
+  const occupied = [block('10:00', '10:15', '2027-03-12')];
+  const shorter = [{ day: '2027-03-12', start: '10:00', end: '10:45' }];
+  const plan = previewManualStudyWeek(tasks, ['a', 'b'], hours, occupied, 30, now, '', [], shorter);
+  assert.ok(plan);
+  assert.deepEqual(plan.map(row => row.slot), [
+    { kind: 'slot', day: '2027-03-12', start: '10:15', end: '10:45' },
+    { kind: 'slot', day: '2027-03-13', start: '09:00', end: '09:30' },
+  ]);
+  assert.equal(manualWeekIsCurrent(plan, hours, occupied, 30, now, '', [], shorter), true);
+  assert.equal(manualWeekIsCurrent(plan, hours, occupied, 30, now, '', [], []), false);
+  assert.deepEqual(previewManualStudyWeek(tasks, ['a', 'b'], hours, occupied, 30, now, '', [], []),
+    previewManualStudyWeek(tasks, ['a', 'b'], hours, occupied, 30, now));
+
+  const tooShort = [{ day: shorter[0].day, start: '10:15', end: '10:30' }];
+  const missed = previewManualStudyWeek(tasks, ['a'], hours, occupied, 30, now, '', [], tooShort);
+  assert.ok(missed);
+  assert.equal(missed[0]?.slot, null);
+  assert.deepEqual(explainManualWeekShortfalls(missed, hours, occupied, 30, now, '', [], tooShort),
+    [{ deadlineId: 'a', reason: 'shorter-hours' }]);
+});
+
+test('rejects same/wider hours, invalid or repeated dates, overflow and date rollover', () => {
+  const now = at('2027-03-12', '08:00:00');
+  const tasks = [deadline('a', '2027-03-15')];
+  const valid = { day: '2027-03-12', start: '09:45', end: '10:30' };
+  for (const entries of [[valid, valid], [{ ...valid, day: '2027-03-11' }], [{ ...valid, day: '2027-03-19' }],
+    [{ ...valid, day: '2027-02-30' }], [{ ...valid, start: '10:30' }], [{ ...valid, start: '9:45' }],
+    [{ ...valid, start: '08:45' }], [{ ...valid, end: '11:01' }], [{ ...valid, ...hours }],
+    [valid, ...['13', '14', '15'].map(date => ({ ...valid, day: `2027-03-${date}` }))]]) {
+    assert.equal(previewManualStudyWeek(tasks, ['a'], hours, [], 30, now, '', [], entries), null);
+  }
+  assert.equal(previewManualStudyWeek(tasks, ['a'], hours, [], 30, now, valid.day, [], [valid]), null);
+  const plan = previewManualStudyWeek(tasks, ['a'], hours, [], 30, now, '', [], [valid]);
+  assert.ok(plan);
+  assert.equal(manualWeekIsCurrent(plan, hours, [], 30, at('2027-03-13'), '', [], [valid]), false);
+});
+
+test('can narrow exactly three independent dates in one weekly review', () => {
+  const now = at('2027-03-12', '08:00:00');
+  const tasks = [deadline('a', '2027-03-13'), deadline('b', '2027-03-14'), deadline('c', '2027-03-15')];
+  const windows = [
+    { day: '2027-03-12', start: '10:00', end: '10:30' },
+    { day: '2027-03-13', start: '10:15', end: '10:45' },
+    { day: '2027-03-14', start: '09:45', end: '10:15' },
+  ];
+  const plan = previewManualStudyWeek(tasks, ['a', 'b', 'c'], hours, [], 30, now, '', [], windows);
+  assert.ok(plan);
+  assert.deepEqual(plan.map(item => item.slot), windows.map(window => ({ kind: 'slot', ...window })));
 });

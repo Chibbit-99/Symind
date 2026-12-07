@@ -669,6 +669,35 @@
                   These choices are not saved.</p>
                 <ul id="manual-week-effort-list"></ul>
               </section>
+              <details id="manual-week-availability">
+                <summary>Use shorter hours on specific dates (optional)</summary>
+                <p id="manual-week-availability-help">Choose up to three different dates and a shorter window within your saved hours.
+                  Leave unused rows blank. These hours apply only to this preview and are not saved.</p>
+                <div data-week-availability>
+                  <label for="manual-week-date-1">Date 1</label>
+                  <select id="manual-week-date-1" name="availability-date" aria-describedby="manual-week-availability-help"><option value="">None</option></select>
+                  <label for="manual-week-start-1">Start time 1</label>
+                  <input id="manual-week-start-1" name="availability-start" type="time">
+                  <label for="manual-week-end-1">End time 1</label>
+                  <input id="manual-week-end-1" name="availability-end" type="time">
+                </div>
+                <div data-week-availability>
+                  <label for="manual-week-date-2">Date 2</label>
+                  <select id="manual-week-date-2" name="availability-date" aria-describedby="manual-week-availability-help"><option value="">None</option></select>
+                  <label for="manual-week-start-2">Start time 2</label>
+                  <input id="manual-week-start-2" name="availability-start" type="time">
+                  <label for="manual-week-end-2">End time 2</label>
+                  <input id="manual-week-end-2" name="availability-end" type="time">
+                </div>
+                <div data-week-availability>
+                  <label for="manual-week-date-3">Date 3</label>
+                  <select id="manual-week-date-3" name="availability-date" aria-describedby="manual-week-availability-help"><option value="">None</option></select>
+                  <label for="manual-week-start-3">Start time 3</label>
+                  <input id="manual-week-start-3" name="availability-start" type="time">
+                  <label for="manual-week-end-3">End time 3</label>
+                  <input id="manual-week-end-3" name="availability-end" type="time">
+                </div>
+              </details>
               <button type="submit">Preview manual week</button>
             </fieldset>
           </form>
