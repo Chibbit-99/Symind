@@ -1314,6 +1314,24 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
 
   const queueSummary = panel.querySelector<HTMLElement>('#study-queue-summary');
   const queuePlaceholder = queueSummary?.textContent ?? '';
+  const railProgress = document.getElementById('desk-study-progress');
+  const railMeter = document.querySelector<HTMLProgressElement>('#desk-study-meter');
+  const railCompletion = document.getElementById('desk-study-completion');
+  const drawRailProgress = (counts: { total: number; completed: number } | null) => {
+    if (!railProgress || !railMeter || !railCompletion) return;
+    const total = counts?.total ?? 0;
+    if (counts && total > 0) {
+      railMeter.max = total;
+      railMeter.value = counts.completed;
+    } else {
+      railMeter.removeAttribute('value');
+      railMeter.removeAttribute('max');
+    }
+    railMeter.hidden = total === 0;
+    railCompletion.textContent = !counts ? '' : total === 0 ? 'No saved manual deadlines.' :
+      `${counts.completed} of ${total} completed`;
+    railProgress.hidden = counts === null;
+  };
   const showManualCopy = wireManualPlannerCopy(panel);
   // The selected option, not its opaque DOM value, distinguishes the
   // unassigned scope (null) from All ('') and real stored subject strings.
@@ -1634,10 +1652,11 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     drawnDay = today;
     drawAgenda(now);
     if (agendaTasksReady) {
-      if (queueSummary && !panel.hidden) {
+      if (!panel.hidden) {
         const open = tasks.reduce((count, task) => count + Number(task.completed === false), 0);
-        setCapacity(queueSummary, open === 0 ? 'No unfinished manual deadlines loaded in this tab.' :
+        if (queueSummary) setCapacity(queueSummary, open === 0 ? 'No unfinished manual deadlines loaded in this tab.' :
           `${open} unfinished manual deadline${open === 1 ? '' : 's'} loaded in this tab.`);
+        drawRailProgress({ completed: tasks.length - open, total: tasks.length });
       }
       updateDeadlineCalendar(tasks);
       prep?.setTasks(tasks);
@@ -2111,6 +2130,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       retry.hidden = store !== null;
       setCapacity(draftCapacity, 'Manual deadline count unavailable.');
       if (queueSummary) setCapacity(queueSummary, queuePlaceholder);
+      drawRailProgress(null);
       if (!store) {
         setCapacity(blockCapacity, 'Manual study block count unavailable.');
         slot?.unavailable();
@@ -2222,6 +2242,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     const attempt = ++session;
     panel.hidden = !visible;
     if (queueSummary) setCapacity(queueSummary, queuePlaceholder);
+    drawRailProgress(null);
     showManualCopy(null);
     updateDeadlineCalendar(null);
     deadlineActivity.clear();
