@@ -886,6 +886,22 @@
           <h3 id="manual-deadline-activity-heading">Manual planner activity in this tab</h3>
           <p>Up to ten confirmed saves from individual manual deadline actions, newest first. This does not include titles,
             bulk actions, study blocks, or connected sources. The list clears when you leave or reload this page, lock this tab, or sign out.</p>
+          <div class="desk-feed-controls">
+            <div>
+              <label for="manual-deadline-activity-filter">Filter deadline saves</label>
+              <select id="manual-deadline-activity-filter" aria-controls="manual-deadline-activity-items" disabled>
+                <option value="all">All saves</option>
+                <option value="add">Add</option>
+                <option value="edit">Edit</option>
+                <option value="complete">Mark done</option>
+                <option value="reopen">Reopen</option>
+                <option value="snooze">Snooze</option>
+                <option value="unsnooze">Unsnooze</option>
+                <option value="remove">Remove</option>
+              </select>
+            </div>
+          </div>
+          <p id="manual-deadline-activity-results" role="status"></p>
           <p id="manual-deadline-activity-empty">No individual deadline saves recorded in this tab.</p>
           <ol id="manual-deadline-activity-items"></ol>
         </section>

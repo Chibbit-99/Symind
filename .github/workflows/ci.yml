@@ -68,6 +68,7 @@ jobs:
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/calendar-saved-search-browser-smoke.mjs
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/goal-first-weekday-slot-browser-smoke.mjs
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/inbox-loaded-unread-browser-smoke.mjs
+          SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/manual-deadline-activity-filter-browser-smoke.mjs
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/quick-review-selected-questions-browser-smoke.mjs
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/quick-review-recall-previous-browser-smoke.mjs
       - name: Verify real local Cron and Workflow dispatch

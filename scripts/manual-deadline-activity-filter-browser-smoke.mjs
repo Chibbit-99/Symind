@@ -1,0 +1,255 @@
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+
+const origin = new URL(process.env.SYMIND_SMOKE_ORIGIN || 'http://127.0.0.1:8787');
+assert.equal(origin.origin, 'http://127.0.0.1:' + origin.port);
+assert.equal(origin.pathname, '/');
+assert.equal(origin.username + origin.password + origin.search + origin.hash, '');
+const token = process.env.SYMIND_SMOKE_TOKEN;
+if (!token) throw new Error('A synthetic local test token is required.');
+const executablePath = process.env.SYMIND_SMOKE_CHROMIUM;
+const browser = await chromium.launch(executablePath ? { executablePath, chromiumSandbox: true } : { channel: 'chrome' });
+const expectedReads = ['/api/owner/connections/canvas', '/api/owner/goals/school-day', '/api/owner/inbox',
+  '/api/owner/activity', '/api/owner/today/canvas'];
+const compare = (section, selector, text) => section.locator(selector).getByText(text, { exact: true }).waitFor();
+const options = ['all', 'add', 'edit', 'complete', 'reopen', 'snooze', 'unsnooze', 'remove'];
+const label = 'Filter deadline saves';
+const count = (shown, total) => `Showing ${shown} of ${total} recent saves in this tab.`;
+const resultsId = '#manual-deadline-activity-results';
+const focusOn = control => control.evaluate(e => e === document.activeElement);
+
+try {
+  for (const [colorScheme, font] of [['light', ''], ['dark', 'DejaVu Sans']]) {
+    const context = await browser.newContext({ viewport: { width: 320, height: 800 }, serviceWorkers: 'block',
+      timezoneId: 'UTC', colorScheme });
+    const denied = [];
+    await context.route('**/*', route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin === origin.origin &&
+          (request.method() === 'GET' || (request.method() === 'POST' && url.pathname === '/api/owner/login'))) {
+        return route.continue();
+      }
+      denied.push(request.method());
+      return route.abort();
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8_000);
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.name));
+    await page.clock.setFixedTime(new Date('2027-03-10T12:00:00Z'));
+    await page.goto(origin.href);
+    await page.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    const nativeSelect = page.locator('#manual-deadline-activity-filter');
+    assert.equal(await nativeSelect.isVisible(), false);
+    const ready = expectedReads.map(async path => {
+      const response = await page.waitForResponse(r => r.url() === origin.origin + path && r.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await page.getByLabel('Owner access token').evaluate((e, value) => { e.value = value; }, token);
+    await Promise.all([...ready, page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter')]);
+    await page.getByText('Signed in as the owner.', { exact: true }).waitFor();
+    const activity = page.getByRole('region', { name: 'Activity', exact: true });
+    const card = activity.getByRole('region', { name: 'Manual planner activity in this tab', exact: true });
+    const filter = card.getByLabel(label, { exact: true });
+    const rows = page.locator('#manual-deadline-activity-items > li');
+    const visible = () => card.getByRole('listitem').allTextContents();
+    const empty = card.getByText('No individual deadline saves recorded in this tab.', { exact: true });
+    const nav = page.getByRole('navigation', { name: 'Study desk', exact: true });
+    const openActivity = async () => {
+      await nav.getByRole('link', { name: 'Activity', exact: true }).press('Enter');
+      await page.waitForURL(url => url.hash === '#activity');
+      assert.equal(await focusOn(activity), true);
+    };
+    const planner = page.getByRole('form', { name: 'Add a manual deadline', exact: true });
+    const input = planner.getByLabel('Title', { exact: true });
+    const add = async (title, wait = true) => {
+      await input.fill(title);
+      await planner.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
+      if (wait) await page.getByRole('button', { name: 'Edit: ' + title, exact: true }).waitFor();
+    };
+    const op = (action, title) => page.getByRole('button', { name: action + ': ' + title, exact: true });
+    const canvas = activity.getByLabel('Filter scheduled checks', { exact: true });
+    await page.waitForFunction(() => {
+      const ready = id => document.querySelector(id)?.disabled === false;
+      return ready('#activity-filter') && ready('#draft-form fieldset') && ready('#study-hours-form fieldset') &&
+        ready('#study-block-form fieldset');
+    });
+    await context.setOffline(true);
+    await page.getByText('Browser offline', { exact: true }).waitFor();
+    const requests = [];
+    page.on('request', request => requests.push([request.method(), new URL(request.url()).pathname]));
+    await page.evaluate(() => {
+      globalThis.activityFilterIO = [];
+      globalThis.abortNextSyntheticSave = false;
+      for (const [proto, methods] of [[IDBFactory.prototype, ['open', 'deleteDatabase']],
+        [IDBDatabase.prototype, ['transaction']], [Storage.prototype, ['getItem', 'setItem', 'removeItem', 'clear']]]) {
+        for (const method of methods) {
+          const native = proto[method];
+          proto[method] = function (...args) {
+            const result = native.apply(this, args);
+            const key = method === 'transaction' ? args[1] ?? 'readonly' : method;
+            globalThis.activityFilterIO.push(key);
+            if (method === 'transaction' && this.name === 'symind-browser-drafts' && key === 'readwrite' &&
+                globalThis.abortNextSyntheticSave) {
+              globalThis.abortNextSyntheticSave = false;
+              queueMicrotask(() => result.abort());
+            }
+            return result;
+          };
+        }
+      }
+    });
+    const io = () => page.evaluate(() => globalThis.activityFilterIO);
+    const snapshotCanvas = () => page.evaluate(() => [
+      document.querySelector('#activity-filter').value,
+      ...['#activity-status', '#activity-filter-status', '#activity-items',
+        '#desk-recent-checks-status', '#desk-recent-checks-items'].map(id => document.querySelector(id).textContent),
+    ]);
+
+    await openActivity();
+    await empty.waitFor();
+    assert.equal(await filter.isDisabled(), true);
+    assert.equal(await filter.inputValue(), 'all');
+    assert.equal(await filter.getAttribute('aria-controls'), 'manual-deadline-activity-items');
+    assert.deepEqual(await filter.locator('option').evaluateAll(nodes => nodes.map(node => node.value)), options);
+    assert.equal(await card.locator(resultsId).textContent(), '');
+    await canvas.press('End');
+    assert.equal(await canvas.inputValue(), 'problems');
+    const unchangedCanvas = await snapshotCanvas();
+    if (process.env.SYMIND_SMOKE_EXPECT_ACTIVITY_ROWS === '1') {
+      assert.equal(await page.locator('#activity-items li').count(), 1);
+      assert.equal(await page.locator('#desk-recent-checks-items li').count(), 2);
+      assert.match(unchangedCanvas[3], /Canvas refresh failed/);
+    }
+    assert.deepEqual(await io(), []);
+
+    const source = 'Synthetic private source title';
+    const revised = 'Synthetic revised private title';
+    await add(source);
+    await op('Edit', source).press('Enter');
+    const editor = page.getByRole('form', { name: 'Edit a manual deadline', exact: true });
+    await editor.getByLabel('Title', { exact: true }).fill(revised);
+    await editor.getByRole('button', { name: 'Save changes', exact: true }).press('Enter');
+    await op('Mark done', revised).press('Enter');
+    await op('Reopen', revised).press('Enter');
+    await op('Snooze until tomorrow', revised).press('Enter');
+    await op('Unsnooze', revised).press('Enter');
+    await op('Snooze until tomorrow', revised).waitFor();
+    await openActivity();
+    await compare(card, resultsId, count(6, 6));
+    await filter.press('End');
+    await compare(card, resultsId, 'No matching saves. Recent saves in this tab: 6.');
+    assert.equal(await focusOn(filter), true);
+    assert.equal(await empty.isVisible(), false);
+    assert.deepEqual(await visible(), []);
+    assert.equal(await rows.count(), 6);
+    assert.deepEqual(await io(), Array(6).fill('readwrite'));
+
+    // One real, explicit synthetic removal populates the selected filter without changing it.
+    const dialog = page.waitForEvent('dialog').then(async confirmation => {
+      await confirmation.accept();
+      assert.equal(confirmation.type(), 'confirm');
+      assert.match(confirmation.message(), /Remove this draft from this browser/);
+    });
+    await Promise.all([dialog, op('Remove', revised).press('Enter')]);
+    await compare(card, resultsId, count(1, 7));
+    assert.equal(await filter.inputValue(), 'remove');
+    assert.deepEqual(await visible(), ['Remove deadline']);
+    for (let i = 0; i < 4; i++) await add('Synthetic newer save ' + i);
+    await compare(card, resultsId, count(1, 10));
+    assert.equal(await filter.inputValue(), 'remove');
+    const expected = ['Add deadline', 'Add deadline', 'Add deadline', 'Add deadline', 'Remove deadline',
+      'Unsnooze deadline', 'Snooze deadline', 'Reopen deadline', 'Mark deadline done', 'Edit deadline'];
+    assert.deepEqual(await rows.allTextContents(), expected);
+
+    await page.evaluate(() => { globalThis.abortNextSyntheticSave = true; });
+    const dirty = 'Synthetic aborted private draft';
+    await add(dirty, false);
+    await compare(page, '#draft-status', 'Could not finish using browser storage. Try refreshing.');
+    await openActivity();
+    assert.equal(await input.inputValue(), dirty);
+    assert.deepEqual(await rows.allTextContents(), expected);
+    const measured = Array(12).fill('readwrite');
+    assert.deepEqual(await io(), measured);
+
+    const checkGeometry = async ({ enlarged = false } = {}) => {
+      await filter.evaluate(e => e.scrollIntoView({ block: 'center', inline: 'nearest' }));
+      const geometry = await filter.evaluate(e => {
+        const { left, right, top, height, width } = e.getBoundingClientRect();
+        const card = e.closest('#manual-deadline-activity');
+        const bounds = card.getBoundingClientRect();
+        const hit = document.elementFromPoint(left + width / 2, top + height / 2) === e;
+        const viewport = innerWidth;
+        const scrollWidth = document.documentElement.scrollWidth;
+        // Compare the old card's layout at the same text size and with the same receipts.
+        const added = [e.closest('.desk-feed-controls'), document.querySelector('#manual-deadline-activity-results')];
+        const displays = added.map(node => node.style.display);
+        for (const node of added) node.style.display = 'none';
+        const withoutFilter = document.documentElement.scrollWidth;
+        for (const [index, node] of added.entries()) node.style.display = displays[index];
+        return {
+          viewport, scrollWidth, withoutFilter, hit,
+          fits: width > 0 && left >= Math.max(0, bounds.left) && right <= Math.min(viewport, bounds.right),
+        };
+      });
+      assert.equal(geometry.hit && geometry.fits, true, 'The native filter must fit the card and viewport and be hit-testable');
+      assert.equal(geometry.scrollWidth, geometry.withoutFilter, 'The receipt filter must not add horizontal overflow');
+      if (!enlarged) assert.equal(geometry.scrollWidth, geometry.viewport);
+    };
+    await checkGeometry();
+    await filter.press('Home');
+    await compare(card, resultsId, count(10, 10));
+    assert.deepEqual(await visible(), expected);
+    assert.equal(await focusOn(filter), true);
+    assert.doesNotMatch(await card.textContent(), /Synthetic (?:private|revised|aborted)|2027-/);
+    assert.equal(await rows.locator('time').count(), 0);
+
+    // Dispatch against the actual detached control, not a clone missing the handler.
+    const detached = await filter.evaluate(control => {
+      const parent = control.parentElement;
+      const prior = control.value;
+      control.remove();
+      const active = document.activeElement;
+      control.value = 'remove';
+      control.dispatchEvent(new Event('change', { bubbles: true }));
+      parent.append(control);
+      control.value = prior;
+      return document.activeElement === active;
+    });
+    assert.equal(detached, true);
+    assert.deepEqual(await visible(), expected);
+    await compare(card, resultsId, count(10, 10));
+    await page.evaluate(family => {
+      document.documentElement.style.fontSize = '200%';
+      if (family) document.documentElement.style.fontFamily = family;
+    }, font);
+    await checkGeometry({ enlarged: true });
+    await filter.press('ArrowDown');
+    assert.equal(await filter.inputValue(), 'add');
+    await compare(card, resultsId, count(4, 10));
+    assert.deepEqual(await visible(), expected.slice(0, 4));
+    assert.equal(await focusOn(filter), true);
+    assert.equal(await input.inputValue(), dirty);
+    assert.deepEqual(await snapshotCanvas(), unchangedCanvas);
+    assert.deepEqual(await io(), measured);
+    assert.deepEqual(requests, []);
+
+    await page.locator('a[href="#owner-heading"]').filter({ visible: true }).first().press('Enter');
+    await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await page.getByText(/This tab is locked locally/).waitFor();
+    assert.equal(await activity.isVisible(), false);
+    assert.equal(await nativeSelect.isDisabled(), true);
+    assert.equal(await nativeSelect.inputValue(), 'all');
+    await nativeSelect.dispatchEvent('change');
+    assert.equal(await page.locator(resultsId).textContent(), '');
+    assert.equal(await rows.count(), 0);
+    assert.deepEqual(await io(), measured);
+    assert.deepEqual(requests, []);
+    assert.deepEqual(denied, []);
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+  console.log('Offline manual Activity filter: native keyboard at 320px/200% both themes, actual saves and failed save, cap/order and empty distinction, untouched Canvas/drafts, Lock, zero filter I/O.');
+} finally { await browser.close(); }
