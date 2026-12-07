@@ -1242,7 +1242,14 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   resetFilters.textContent = 'Reset deadline filters';
   resetFilters.setAttribute('aria-controls', content.id);
   resetFilters.disabled = true;
-  clearSearch.after(resetFilters);
+  const dueTodayFilter = document.createElement('button');
+  dueTodayFilter.type = 'button';
+  dueTodayFilter.id = 'draft-due-today-only';
+  dueTodayFilter.textContent = 'Due today only';
+  dueTodayFilter.setAttribute('aria-controls', content.id);
+  dueTodayFilter.setAttribute('aria-pressed', 'false');
+  dueTodayFilter.disabled = true;
+  clearSearch.after(resetFilters, dueTodayFilter);
 
   const queueSummary = panel.querySelector<HTMLElement>('#study-queue-summary');
   const queuePlaceholder = queueSummary?.textContent ?? '';
@@ -1370,8 +1377,12 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   let cleanupReview: { subject: string; tasks: DraftTask[] } | null = null;
   let renameReview: ReviewedSubjectRename | null = null;
   let appliedQuery: string | null = '';
+  let dueTodayOnly = false;
   // `null` is invalid, rather than a blank query that would show all rows.
-  const bulkBlockedBySearch = () => appliedQuery !== '' || search.value.trim() !== '';
+  const searchActive = () => appliedQuery !== '' || search.value.trim() !== '';
+  const bulkBlockedByView = () => dueTodayOnly || searchActive();
+  const matchesToday = (task: DraftTask, today: string) => task.dueDate === today &&
+    !task.completed && !(task.snoozedUntil && task.snoozedUntil > today);
   let drawnSubjectScope: string | null | undefined = '';
   const inSubjectScope = (task: DraftTask, scope: string | null | undefined) =>
     scope !== undefined && (scope === '' || task.subject === (scope ?? ''));
@@ -1380,7 +1391,8 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     if (scope !== drawnSubjectScope) return false;
     const task = tasks.find(task => task.id === id);
     if (!task || !inSubjectScope(task, scope)) return false;
-    if (!bulkBlockedBySearch()) return true;
+    if (dueTodayOnly && !matchesToday(task, localDay(new Date()))) return false;
+    if (!searchActive()) return true;
     const query = appliedQuery;
     return Boolean(query && query === deadlineSearchQuery(search.value) && matchesDeadline(task, query));
   };
@@ -1409,15 +1421,17 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     const subject = bulkSubject();
     const reviewing = cleanupReview !== null || renameReview !== null;
     const unavailable = panel.hidden || !store || !agendaTasksReady || busy || editing !== null || snoozing !== null;
-    const searching = bulkBlockedBySearch();
-    cleanupTrigger.disabled = unavailable || reviewing || searching || subject === undefined ||
+    const narrowed = bulkBlockedByView();
+    cleanupTrigger.disabled = unavailable || reviewing || narrowed || subject === undefined ||
       !tasks.some(task => task.completed && inSubjectScope(task, subject));
     cleanup.hidden = cleanupReview === null;
     renameForm.hidden = panel.hidden || renameReview !== null || !subject || !tasks.some(task => task.subject === subject);
-    renameFields.disabled = unavailable || reviewing || searching;
+    renameFields.disabled = unavailable || reviewing || narrowed;
     search.disabled = unavailable || reviewing;
     clearSearch.disabled = search.disabled || search.value === '';
-    resetFilters.disabled = search.disabled || filter.disabled || (subject === '' && search.value === '');
+    dueTodayFilter.disabled = search.disabled;
+    dueTodayFilter.setAttribute('aria-pressed', String(dueTodayOnly));
+    resetFilters.disabled = search.disabled || filter.disabled || (!dueTodayOnly && subject === '' && search.value === '');
     renameReviewPanel.hidden = renameReview === null;
     content.inert = reviewing;
   };
@@ -1544,8 +1558,10 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
 
   const drawManualRows = (today: string) => {
     drawnSubjectScope = subjectScope();
-    const groups = tasksForView(tasks.filter(task => inSubjectScope(task, drawnSubjectScope)), today);
-    const headings = { due: 'Due today or overdue', later: 'Upcoming', snoozed: 'Snoozed', completed: 'Completed' };
+    const groups = tasksForView(tasks.filter(task => inSubjectScope(task, drawnSubjectScope) &&
+      (!dueTodayOnly || matchesToday(task, today))), today);
+    const headings = { due: dueTodayOnly ? 'Due today' : 'Due today or overdue', later: 'Upcoming',
+      snoozed: 'Snoozed', completed: 'Completed' };
     const nodes = document.createDocumentFragment();
     const query = appliedQuery;
     let total = 0;
@@ -1627,6 +1643,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     if (!nodes.childNodes.length) {
       const empty = document.createElement('p');
       empty.textContent = query !== '' ? 'No manual deadlines match this search.' :
+        dueTodayOnly ? 'No manual deadlines are due today in this view.' :
         drawnSubjectScope === null ? 'No unassigned deadlines. Choose All subjects to see other drafts.' :
         drawnSubjectScope ? 'No drafts match this subject. Choose All subjects to see other drafts.' :
         'No drafts yet. Add a deadline to get started.';
@@ -1634,6 +1651,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     }
     content.replaceChildren(nodes);
     const summary = query === null ? 'Use up to 160 characters without control characters.' :
+      dueTodayOnly ? `Showing ${shown} of ${total} manual deadlines due today in this subject view.` :
       query ? `Showing ${shown} of ${total} manual deadlines in this subject view.` : '';
     if (searchStatus.textContent !== summary) searchStatus.textContent = summary;
     updateCleanupControls();
@@ -1652,6 +1670,12 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     search.focus();
   });
 
+  dueTodayFilter.addEventListener('click', () => {
+    if (dueTodayFilter.disabled || panel.hidden || document.visibilityState !== 'visible' ||
+      !panel.contains(dueTodayFilter)) return;
+    dueTodayOnly = !dueTodayOnly;
+    drawManualRows(localDay(new Date()));
+  });
   resetFilters.addEventListener('click', () => {
     if (resetFilters.disabled || search.disabled || filter.disabled || panel.hidden ||
       document.visibilityState !== 'visible' || !panel.contains(resetFilters)) return;
@@ -1659,6 +1683,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     filter.value = '';
     search.value = '';
     appliedQuery = '';
+    dueTodayOnly = false;
     drawManualRows(localDay(new Date()));
     searchStatus.textContent = 'Deadline filters reset.';
     search.focus();
@@ -1668,7 +1693,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     event.preventDefault();
     if (document.visibilityState !== 'visible' || panel.hidden || renameForm.hidden || renameFields.disabled ||
       !store || busy || !agendaTasksReady || editing || snoozing !== null || cleanupReview || renameReview ||
-      bulkBlockedBySearch()) return;
+      bulkBlockedByView()) return;
     const from = bulkSubject();
     if (!from) return;
     let to: string;
@@ -1707,7 +1732,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   renameConfirm.addEventListener('click', async () => {
     const review = renameReview;
     if (!review || document.visibilityState !== 'visible' || panel.hidden || renameReviewPanel.hidden ||
-      !store || busy || !agendaTasksReady || editing || snoozing !== null || cleanupReview || bulkBlockedBySearch()) return;
+      !store || busy || !agendaTasksReady || editing || snoozing !== null || cleanupReview || bulkBlockedByView()) return;
     if (review.from !== bulkSubject() || review.to !== renameName.value.trim()) {
       clearSubjectRename(false);
       status.textContent = 'The selected subject or new name changed. Nothing was renamed; review again.';
@@ -1721,7 +1746,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     status.textContent = 'Renaming the reviewed deadlines in this browser…';
     try {
       const result = await store.renameSubject(review, () => attempt === session && !panel.hidden &&
-        document.visibilityState === 'visible' && !bulkBlockedBySearch() &&
+        document.visibilityState === 'visible' && !bulkBlockedByView() &&
         bulkSubject() === review.from && renameName.value.trim() === review.to);
       if (attempt !== session) return;
       tasks = result;
@@ -1741,7 +1766,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
 
   cleanupTrigger.addEventListener('click', () => {
     if (cleanupTrigger.disabled || panel.hidden || !store || busy || editing || snoozing !== null ||
-      cleanupReview || renameReview || bulkBlockedBySearch()) return;
+      cleanupReview || renameReview || bulkBlockedByView()) return;
     const subject = bulkSubject();
     if (subject === undefined) return;
     const completed = tasksForView(tasks, localDay(new Date()), subject).completed;
@@ -1768,7 +1793,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   cleanupConfirm.addEventListener('click', async () => {
     const review = cleanupReview;
     if (!review || panel.hidden || !store || busy || editing || snoozing !== null || review.subject !== bulkSubject() ||
-      bulkBlockedBySearch()) return;
+      bulkBlockedByView()) return;
     const attempt = session;
     busy = true;
     clearCleanup();
@@ -2079,6 +2104,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       store = null;
       tasks = [];
       appliedQuery = '';
+      dueTodayOnly = false;
       search.value = '';
       searchStatus.textContent = '';
       clearSubjectRename(true);
