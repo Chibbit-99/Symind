@@ -205,9 +205,15 @@ try {
         const sample = await field.evaluate(el => {
           const style = getComputedStyle(el);
           const bounds = el.getBoundingClientRect();
+          let backdrop = el.parentElement;
+          while (backdrop && getComputedStyle(backdrop).backgroundColor === 'rgba(0, 0, 0, 0)') {
+            backdrop = backdrop.parentElement;
+          }
+          if (!backdrop) throw new Error('No opaque backdrop for the planner field.');
+          const surroundings = getComputedStyle(backdrop).backgroundColor;
           return {
             border: style.borderTopColor, fill: style.backgroundColor,
-            card: getComputedStyle(el.closest('.owner')).backgroundColor,
+            card: surroundings,
             borderWidth: style.borderTopWidth, borderStyle: style.borderTopStyle,
             left: bounds.left, width: bounds.width, height: bounds.height,
           };
@@ -228,8 +234,14 @@ try {
       await assertFocused(appearanceTitle);
       const focusStyle = await appearanceTitle.evaluate(el => {
         const style = getComputedStyle(el);
+        let backdrop = el.parentElement;
+        while (backdrop && getComputedStyle(backdrop).backgroundColor === 'rgba(0, 0, 0, 0)') {
+          backdrop = backdrop.parentElement;
+        }
+        if (!backdrop) throw new Error('No opaque backdrop for the planner field.');
+        const surroundings = getComputedStyle(backdrop).backgroundColor;
         return { visible: el.matches(':focus-visible'), outline: style.outlineColor, width: style.outlineWidth,
-          offset: style.outlineOffset, style: style.outlineStyle, card: getComputedStyle(el.closest('.owner')).backgroundColor };
+          offset: style.outlineOffset, style: style.outlineStyle, card: surroundings };
       });
       assert.equal(focusStyle.visible, true);
       assert.equal(focusStyle.style, 'solid');
