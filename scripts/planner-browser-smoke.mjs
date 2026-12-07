@@ -1043,7 +1043,23 @@ try {
     await cleanupButton.press('Enter');
     await assertFocused(page.locator('#draft-cleanup-cancel'));
     const staleCleanup = page.locator('#draft-cleanup-confirm');
-    await withoutSubject.getByRole('button', { name: 'Show unassigned deadlines', exact: true }).press('Enter');
+    const unassignedAction = withoutSubject.getByRole('button', { name: 'Show unassigned deadlines', exact: true });
+    const reviewedCleanup = await page.locator('#draft-cleanup').textContent();
+    const beforeBlockedTransactions = await readScopedTransactions.evaluate(probe => probe.count());
+    const beforeBlockedRequests = subjectsRequests.length;
+    await unassignedAction.press('Enter');
+    await assertFocused(unassignedAction);
+    await subjects.getByText('Finish or cancel the open planner draft or review before opening a subject.',
+      { exact: true }).waitFor();
+    assert.equal(await subjectFilter.locator('option:checked').textContent(), 'All subjects');
+    assert.equal(await keepDraft.inputValue(), 'Synthetic unsaved Subjects input');
+    assert.equal(await staleCleanup.isVisible(), true);
+    assert.equal(await page.locator('#draft-cleanup').textContent(), reviewedCleanup);
+    assert.equal(await readScopedTransactions.evaluate(probe => probe.count()), beforeBlockedTransactions);
+    assert.equal(subjectsRequests.length, beforeBlockedRequests);
+    await page.locator('#draft-cleanup-cancel').press('Enter');
+    await assertFocused(cleanupButton);
+    await unassignedAction.press('Enter');
     await assertFocused(subjectFilter);
     assert.equal(await subjectFilter.locator('option:checked').textContent(), 'Unassigned deadlines only');
     await subjectListRows.getByText(unassignedTitle, { exact: false }).waitFor();
