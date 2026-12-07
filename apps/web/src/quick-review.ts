@@ -292,6 +292,9 @@ export function wireQuickReview() {
   const download = files?.querySelector<HTMLAnchorElement>('#quick-review-file-download');
   const fileInput = files?.querySelector<HTMLInputElement>('#quick-review-file-input');
   const startFile = files?.querySelector<HTMLButtonElement>('#quick-review-file-start');
+  const range = files?.querySelector<HTMLFieldSetElement>('#quick-review-file-range');
+  const rangeControls = range?.querySelector<HTMLElement>('#quick-review-file-range-controls');
+  const rangeStatus = range?.querySelector<HTMLElement>('#quick-review-file-range-status');
   const cancelFile = files?.querySelector<HTMLButtonElement>('#quick-review-file-cancel');
   const fileStatus = files?.querySelector<HTMLElement>('#quick-review-file-status');
   const editFile = files?.querySelector<HTMLButtonElement>('#quick-review-file-edit');
@@ -304,7 +307,7 @@ export function wireQuickReview() {
       structuredInputs.length !== 3 || !keepMissed || !recallFirst || !swap || !status || !card || !prompt ||
       !recallNext || !feedback || !hint || !revealHint || !answer || !reveal || !defer || !scoring || !got ||
       !needsPractice || !clear || !retry || !missedFile || !prepareMissed || !downloadMissed || !missedStatus ||
-      !files || !prepareFile || !download || !fileInput || !startFile ||
+      !files || !prepareFile || !download || !fileInput || !startFile || !range || !rangeControls || !rangeStatus ||
       !cancelFile || !fileStatus || !editFile || !copyEditor || !copyFields || !prepareCopy || !discardCopy ||
       !copyDownload) return (_visible: boolean) => {};
 
@@ -312,7 +315,8 @@ export function wireQuickReview() {
   let useFields = false;
   let fileEpoch = 0;
   let loading = false;
-  let imported: readonly Card[] | null = null;
+  let imported: { file: File; cards: readonly Card[] } | null = null;
+  let rangeInputs: { first: HTMLSelectElement; last: HTMLSelectElement } | null = null;
   let downloadUrl: string | null = null;
   let preparedJson: string | null = null;
   let missedUrl: string | null = null;
@@ -331,6 +335,42 @@ export function wireQuickReview() {
     structuredInputs.every(row => !row.prompt.value && !row.answer.value && !row.hint.value);
   const fileToolsAvailable = () => !panel.hidden && files.open && !files.hidden && review === null &&
     document.visibilityState === 'visible';
+  const selectedFileCards = () => {
+    if (!imported || fileInput.files?.[0] !== imported.file) return null;
+    const { cards } = imported;
+    if (cards.length === 1) return cards;
+    const selection = rangeInputs;
+    if (!selection || !rangeControls.contains(selection.first) || !rangeControls.contains(selection.last)) return null;
+    const first = selection.first.selectedIndex;
+    const last = selection.last.selectedIndex;
+    if (first < 0 || last < first || last >= cards.length ||
+        selection.first.value !== String(first + 1) || selection.last.value !== String(last + 1)) return null;
+    return cards.slice(first, last + 1);
+  };
+  const clearFileRange = () => {
+    rangeInputs = null;
+    rangeControls.replaceChildren();
+    rangeStatus.textContent = '';
+  };
+  const showFileRange = (count: number) => {
+    clearFileRange();
+    if (count < 2) return;
+    const makeSelect = (edge: 'first' | 'last', name: string, index: number) => {
+      const field = document.createElement('div');
+      const label = document.createElement('label');
+      const select = document.createElement('select');
+      select.id = `quick-review-file-range-${edge}`;
+      label.htmlFor = select.id;
+      label.textContent = name;
+      select.setAttribute('aria-describedby', 'quick-review-file-range-help');
+      for (let number = 1; number <= count; number++) select.add(new Option(String(number), String(number)));
+      select.selectedIndex = index;
+      field.append(label, select);
+      rangeControls.append(field);
+      return select;
+    };
+    rangeInputs = { first: makeSelect('first', 'First card', 0), last: makeSelect('last', 'Last card', count - 1) };
+  };
   const drawFiles = () => {
     const active = review !== null;
     const editing = editingCopy();
@@ -339,9 +379,16 @@ export function wireQuickReview() {
     fileInput.disabled = active || editing || !editorClean();
     prepareFile.disabled = active || editing || loading || imported !== null;
     startFile.hidden = imported === null || editing;
-    startFile.disabled = startFile.hidden || active;
+    const selected = selectedFileCards();
+    startFile.disabled = startFile.hidden || active || !selected;
+    const count = imported?.cards.length ?? 0;
+    range.hidden = startFile.hidden || active || count < 2;
+    range.disabled = range.hidden;
+    const rangeMessage = range.hidden ? '' : selected
+      ? `${selected.length} of ${count} cards selected.` : 'First card must be on or before last card.';
+    if (rangeStatus.textContent !== rangeMessage) rangeStatus.textContent = rangeMessage;
     editFile.hidden = startFile.hidden;
-    editFile.disabled = startFile.disabled;
+    editFile.disabled = editFile.hidden || active;
     cancelFile.hidden = editing || (!loading && imported === null);
     copyEditor.hidden = !editing || active;
     download.hidden = downloadUrl === null || active || editing;
@@ -361,6 +408,7 @@ export function wireQuickReview() {
     imported = null;
     loading = false;
     fileInput.value = '';
+    clearFileRange();
     drawFiles();
   };
   const clearFiles = () => {
@@ -598,6 +646,7 @@ export function wireQuickReview() {
     const attempt = ++fileEpoch;
     imported = null;
     loading = false;
+    clearFileRange();
     if (!fileToolsAvailable() || !editorClean()) {
       clearImported();
       if (fileToolsAvailable()) fileStatus.textContent = 'Clear authored fields before opening a file. Nothing was changed.';
@@ -625,20 +674,29 @@ export function wireQuickReview() {
       }
       const cards = textFile ? parseQuickReviewTextFile(bytes) : parseQuickReviewFile(bytes);
       if (!cards) { rejectFile(); return; }
-      imported = cards;
+      imported = { file, cards };
       loading = false;
+      showFileRange(cards.length);
       drawFiles();
       fileStatus.textContent = `${cards.length} card(s) ready. Start when you want to review them.`;
     } catch {
       if (attempt === fileEpoch && fileToolsAvailable()) rejectFile();
     }
   });
+  rangeControls.addEventListener('change', event => {
+    if (!fileToolsAvailable() || range.disabled || !rangeInputs ||
+        (event.target !== rangeInputs.first && event.target !== rangeInputs.last)) return;
+    drawFiles();
+  });
   startFile.addEventListener('click', () => {
-    if (fileToolsAvailable() && editorClean() && !editingCopy() && !loading && imported) start(imported);
+    if (!fileToolsAvailable() || !editorClean() || editingCopy() || loading || startFile.disabled) return;
+    const selected = selectedFileCards();
+    if (selected) start(selected);
+    else drawFiles();
   });
   editFile.addEventListener('click', () => {
     if (!fileToolsAvailable() || !editorClean() || editingCopy() || loading || !imported) return;
-    const cards = imported;
+    const cards = imported.cards;
     clearFiles();
     for (const [index, item] of cards.entries()) {
       const group = document.createElement('fieldset');
