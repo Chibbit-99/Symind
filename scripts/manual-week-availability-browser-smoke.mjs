@@ -1,0 +1,214 @@
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+
+const origin = new URL(process.env.SYMIND_SMOKE_ORIGIN || 'http://127.0.0.1:8787');
+assert.equal(origin.origin, `http://127.0.0.1:${origin.port}`);
+assert.equal(origin.pathname, '/');
+assert.equal(origin.username + origin.password + origin.search + origin.hash, '');
+const token = process.env.SYMIND_SMOKE_TOKEN;
+if (!token) throw new Error('A synthetic local test token is required.');
+const executablePath = process.env.SYMIND_SMOKE_CHROMIUM;
+const browser = await chromium.launch(executablePath ? { executablePath, chromiumSandbox: true } : { channel: 'chrome' });
+const checks = ['/api/owner/connections/canvas', '/api/owner/goals/school-day', '/api/owner/inbox',
+  '/api/owner/activity', '/api/owner/today/canvas'];
+const invalid = 'Choose distinct dates in the next seven local dates and shorter hours within your saved hours. ' +
+  'Do not use a skipped date. Leave unused rows blank.';
+const stale = 'The reviewed plan is no longer current. Nothing was added. Preview it again.';
+
+try {
+  for (const colorScheme of ['light', 'dark']) {
+    const context = await browser.newContext({ colorScheme, timezoneId: 'America/Los_Angeles', locale: 'en-US',
+      viewport: { width: 320, height: 850 }, serviceWorkers: 'block' });
+    const blocked = [];
+    await context.route('**/*', route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin === origin.origin && (request.method() === 'GET' ||
+          request.method() === 'POST' && url.pathname === '/api/owner/login')) return route.continue();
+      blocked.push(request.method());
+      return route.abort();
+    });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.name));
+    page.setDefaultTimeout(8_000);
+    await page.clock.setFixedTime(new Date('2027-03-12T16:00:00Z'));
+    await page.goto(origin.href);
+    await page.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    const ready = Promise.all(checks.map(path => page.waitForResponse(origin.origin + path)));
+    await page.getByLabel('Owner access token').evaluate((input, secret) => { input.value = secret; }, token);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+    await ready;
+    await page.getByText('Signed in as the owner.', { exact: true }).waitFor();
+
+    const hours = page.getByRole('form', { name: 'Preferred study hours', exact: true });
+    const usualStart = hours.getByLabel('Start time', { exact: true });
+    const usualEnd = hours.getByLabel('End time', { exact: true });
+    await usualStart.fill('09:00');
+    await usualEnd.fill('11:00');
+    await hours.getByRole('button', { name: 'Save study hours', exact: true }).press('Enter');
+    await page.getByText('Preferred study hours saved in this browser.', { exact: true }).waitFor();
+    const block = page.getByRole('form', { name: 'Add a study block', exact: true });
+    await block.getByLabel('Block title').fill('Synthetic appointment');
+    await block.getByLabel('Block date').fill('2027-03-12');
+    await block.getByLabel('Block start').fill('10:00');
+    await block.getByLabel('Block end').fill('10:15');
+    await block.getByRole('button', { name: 'Add study block', exact: true }).press('Enter');
+    const blocks = page.locator('#study-block-list');
+    await blocks.getByText('Synthetic appointment · 2027-03-12 · 10:00–10:15', { exact: true }).waitFor();
+
+    const draft = page.getByRole('form', { name: 'Add a manual deadline', exact: true });
+    const title = draft.getByLabel('Title', { exact: true });
+    const week = page.getByRole('region', { name: 'Preview a manual study week', exact: true });
+    for (const [name, due] of [['Synthetic Friday prep', '2027-03-13'], ['Synthetic next prep', '2027-03-14']]) {
+      await title.fill(name);
+      await draft.getByLabel('Due date', { exact: true }).fill(due);
+      await draft.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
+      await week.getByRole('checkbox', { name: new RegExp(name) }).press('Space');
+    }
+    await week.getByLabel('Minutes per deadline (5–120)', { exact: true }).fill('30');
+    const disclosures = week.getByText('Use shorter hours on specific dates (optional)', { exact: true });
+    const availability = week.locator('#manual-week-availability');
+    const firstDate = week.getByLabel('Date 1', { exact: true });
+    const firstStart = week.getByLabel('Start time 1', { exact: true });
+    const firstEnd = week.getByLabel('End time 1', { exact: true });
+    const secondDate = week.getByLabel('Date 2', { exact: true });
+    const secondStart = week.getByLabel('Start time 2', { exact: true });
+    const secondEnd = week.getByLabel('End time 2', { exact: true });
+    const preview = week.getByRole('button', { name: 'Preview manual week', exact: true });
+    const review = week.getByRole('button', { name: 'Review adding these sessions', exact: true });
+    const confirm = week.getByRole('button', { name: 'Add reviewed sessions', exact: true });
+    const status = week.locator('#manual-week-status');
+    const slots = week.getByRole('list', { name: 'Manual weekly suggestions', exact: true });
+    const shown = (title, times) => slots.getByRole('listitem').filter({ hasText: title }).getByText(times, { exact: false });
+    const io = () => page.evaluate(() => globalThis.availabilityIO);
+    const requests = [];
+    await context.setOffline(true);
+    await page.getByText('Browser offline', { exact: true }).waitFor();
+    page.on('request', request => requests.push(request.method()));
+    await page.evaluate(() => {
+      globalThis.availabilityIO = [];
+      for (const [prototype, methods] of [[IDBFactory.prototype, ['open', 'deleteDatabase']],
+        [IDBDatabase.prototype, ['transaction']], [IDBObjectStore.prototype, ['put', 'add', 'delete', 'clear']],
+        [Storage.prototype, ['getItem', 'setItem', 'removeItem', 'clear']]]) {
+        for (const method of methods) {
+          const original = prototype[method];
+          prototype[method] = function (...args) {
+            globalThis.availabilityIO.push(method === 'transaction' ? `${method}:${args[1]}` : method);
+            return original.apply(this, args);
+          };
+        }
+      }
+    });
+
+    await preview.press('Enter');
+    await shown('Synthetic Friday prep', '2027-03-12 · 09:00–09:30').waitFor();
+    await shown('Synthetic next prep', '2027-03-12 · 09:30–10:00').waitFor();
+    await disclosures.press('Enter');
+    assert.equal(await availability.evaluate(el => el.open), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await firstDate.evaluate(el => el === document.activeElement), true);
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await firstDate.inputValue(), '2027-03-12');
+    await page.keyboard.press('Tab');
+    assert.equal(await firstStart.evaluate(el => el === document.activeElement), true);
+    await firstStart.fill('10:00');
+    await firstEnd.fill('10:45');
+
+    for (const zoom of [100, 200]) {
+      await page.evaluate(size => {
+        document.documentElement.style.fontSize = `${size}%`;
+        document.documentElement.style.fontFamily = size === 200 ? 'DejaVu Sans' : '';
+      }, zoom);
+      await preview.press('Enter');
+      await shown('Synthetic Friday prep', '2027-03-12 · 10:15–10:45').waitFor();
+      await shown('Synthetic next prep', '2027-03-13 · 09:00–09:30').waitFor();
+      assert.equal(await availability.evaluate(section => {
+        const viewWidth = document.documentElement.scrollWidth;
+        return viewWidth === innerWidth && [...section.querySelectorAll('input, select')].every(control => {
+          const box = control.getBoundingClientRect();
+          return box.width > 0 && box.left >= 0 && box.right <= innerWidth;
+        });
+      }), true, 'All native date/time controls fit 320px.');
+    }
+
+    await secondDate.selectOption('2027-03-12');
+    await secondStart.fill('09:00');
+    await secondEnd.fill('09:30');
+    await preview.press('Enter');
+    await status.getByText(invalid, { exact: true }).waitFor();
+    await secondDate.selectOption('');
+    await secondStart.fill('');
+    await secondEnd.fill('');
+    await firstEnd.fill('09:59');
+    await preview.press('Enter');
+    await status.getByText(invalid, { exact: true }).waitFor();
+    await firstStart.fill('10:15');
+    await firstEnd.fill('10:35');
+    await preview.press('Enter');
+    await shown('Synthetic Friday prep', 'No session fit before the due date.').waitFor();
+    await week.getByRole('button', { name: 'Explain sessions that didn’t fit', exact: true }).press('Enter');
+    await week.getByText('A session would fit without the shorter hours for this preview.', { exact: false }).waitFor();
+
+    await firstStart.fill('10:00');
+    await firstEnd.fill('10:45');
+    await preview.press('Enter');
+    await review.press('Enter');
+    await week.locator('#manual-week-review-scope').getByText('2027-03-12 · 10:00–10:45', { exact: false }).waitFor();
+    // Change the exact raw reviewed window without firing input; the same
+    // fitted slot would still fit, but the old Confirm must reject it.
+    await firstStart.evaluate(input => { input.value = '09:59'; });
+    await confirm.press('Enter');
+    await status.getByText(stale, { exact: true }).waitFor();
+    await firstStart.fill('10:00');
+    await preview.press('Enter');
+    await title.fill('Synthetic unsent draft retained');
+    await review.press('Enter');
+    await confirm.press('Enter');
+    await status.getByText('Finish or cancel other planner edits, then review again. Nothing was added.', { exact: true }).waitFor();
+    assert.equal(await title.inputValue(), 'Synthetic unsent draft retained');
+    assert.deepEqual(await io(), []);
+    assert.deepEqual(requests, []);
+
+    await title.fill('');
+    // Setup left the last saved deadline date in the Add form; restore the
+    // existing clean default without saving the draft.
+    await draft.getByLabel('Due date', { exact: true }).fill('2027-03-12');
+    await preview.press('Enter');
+    await slots.getByRole('checkbox', { name: /Synthetic next prep/ }).press('Space');
+    await review.press('Enter');
+    assert.equal(await week.locator('#manual-week-review-rows > li').count(), 1);
+    await week.getByRole('button', { name: 'Cancel adding sessions', exact: true }).press('Enter');
+    assert.deepEqual(await io(), []);
+    await review.press('Enter');
+    await confirm.press('Enter');
+    await status.getByText('Added 1 manual study block(s) in this browser. No calendar was changed.', { exact: true }).waitFor();
+    await blocks.getByText('Synthetic Friday prep · 2027-03-12 · 10:15–10:45', { exact: true }).waitFor();
+    assert.equal(await blocks.getByText('Synthetic next prep', { exact: false }).count(), 0);
+    assert.deepEqual(await io(), ['transaction:readwrite', 'put']);
+    assert.deepEqual(requests, []);
+    assert.equal(await usualStart.inputValue(), '09:00');
+    assert.equal(await usualEnd.inputValue(), '11:00');
+
+    await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    assert.equal(await week.isVisible(), false);
+    assert.equal(await page.locator('#manual-week-availability').evaluate(el => el.open), false);
+    assert.deepEqual(await page.locator('#manual-week-availability input, #manual-week-availability select')
+      .evaluateAll(inputs => inputs.map(input => input.value)), Array(9).fill(''));
+    assert.deepEqual(await io(), ['transaction:readwrite', 'put']);
+    assert.deepEqual(requests, []);
+    await context.setOffline(false);
+    await page.reload();
+    await blocks.getByText('Synthetic Friday prep · 2027-03-12 · 10:15–10:45', { exact: true }).waitFor();
+    assert.equal(await usualStart.inputValue(), '09:00');
+    assert.equal(await usualEnd.inputValue(), '11:00');
+    assert.deepEqual(await page.locator('#manual-week-availability input, #manual-week-availability select')
+      .evaluateAll(inputs => inputs.map(input => input.value)), Array(9).fill(''));
+    assert.deepEqual(blocked, []);
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+  console.log('Offline weekly availability: native 320px/200%, bounded shorter hours, exact exclusions/review and one explicit write; preferences and draft protected.');
+} finally {
+  await browser.close();
+}
