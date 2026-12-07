@@ -48,9 +48,47 @@ h2 { font-size: 1.35rem; }
 h3 { font-size: 1.05rem; }
 p { max-width: 65ch; line-height: 1.55; color: var(--muted); }
 #desk-nav:not([hidden]) { display: flex; flex-wrap: wrap; gap: .3rem; margin: 1.2rem 0; }
+.desk-nav-label { display: none; }
+.desk-content, .desk-intro { min-inline-size: 0; }
 .owner a { color: var(--accent-ink); }
-#desk-nav a { padding: .5rem .75rem; border-radius: .375rem; color: var(--accent-ink); background: var(--accent-soft); font-weight: 650; text-decoration: none; }
-#desk-nav a:hover { text-decoration: underline; }
+#desk-nav a {
+  display: flex; align-items: center; min-block-size: 2.75rem; padding: .5rem .75rem;
+  border-radius: .375rem; color: var(--muted); font-weight: 620; text-decoration: none;
+}
+#desk-nav a:hover { color: var(--text); background: var(--surface-soft); text-decoration: underline; }
+/* Highlight the actual fragment, including a study tool nested under Today. */
+.desk-layout:not(:has(.desk-content :target)) #desk-nav a[href="#planner"],
+.desk-layout:has(#planner:target, #planner :target):not(:has(#subjects:target, #subjects :target))
+  #desk-nav a[href="#planner"],
+.desk-layout:has(#subjects:target, #subjects :target) #desk-nav a[href="#subjects"],
+.desk-layout:has(#inbox:target, #inbox :target) #desk-nav a[href="#inbox"],
+.desk-layout:has(#activity:target, #activity :target) #desk-nav a[href="#activity"],
+.desk-layout:has(#school-goal:target, #school-goal :target) #desk-nav a[href="#school-goal"],
+.desk-layout:has(#canvas-connection:target, #canvas-connection :target) #desk-nav a[href="#canvas-connection"],
+.desk-layout:has(#calendar-preview:target, #calendar-preview :target) #desk-nav a[href="#calendar-preview"] {
+  color: var(--accent-ink); background: var(--accent-soft); font-weight: 750;
+}
+@media (min-width: 851px) {
+  main:has(#desk-nav:not([hidden])) { max-width: 79rem; }
+  .desk-layout:has(> #desk-nav:not([hidden])) {
+    display: grid; grid-template-columns: 12rem minmax(0, 1fr); grid-template-rows: auto 1fr;
+    column-gap: clamp(1rem, 3vw, 2rem); align-items: start;
+  }
+  .desk-layout:has(> #desk-nav:not([hidden])) > .desk-intro { grid-area: 1 / 2; }
+  .desk-layout:has(> #desk-nav:not([hidden])) > .desk-content { grid-area: 2 / 2; }
+  #desk-nav:not([hidden]) {
+    grid-area: 1 / 1 / 3 / 2; position: sticky; inset-block-start: 1rem;
+    flex-direction: column; flex-wrap: nowrap; max-block-size: calc(100dvh - 2rem);
+    overflow: auto; margin: 1rem 0 0; padding: .45rem .45rem .65rem;
+  }
+  .desk-nav-label {
+    display: block; padding: .25rem .75rem .35rem; color: var(--muted);
+    text-transform: uppercase; letter-spacing: .08em; font-size: .75rem; font-weight: 750;
+  }
+}
+@media (min-width: 1081px) {
+  .desk-layout:has(> #desk-nav:not([hidden])) { grid-template-columns: 14.625rem minmax(0, 1fr); }
+}
 .owner { margin: .9rem 0; padding: clamp(1rem, 3vw, 1.5rem); scroll-margin-top: 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: .5rem; overflow-wrap: anywhere; }
 .owner label { display: block; margin-bottom: .5rem; font-weight: 650; }
 .owner input, .owner button, .owner select { color: var(--text); background: var(--surface-soft); font: inherit; max-width: 100%; padding: .55rem .7rem; border: 1px solid var(--line); border-radius: .375rem; }
