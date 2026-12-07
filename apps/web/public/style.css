@@ -153,7 +153,7 @@ body:has(#desk-nav:not([hidden])) .desk-owner-jump { display: inline; }
 .desk-action-row h3, .desk-workspace-card h3 { font-size: 1.08rem; }
 .desk-action-row p, .desk-workspace-card p { margin: 3px 0 0; font-size: .85rem; }
 .desk-action-row p:empty { margin: 0; }
-#study-tool-jumps { justify-content: flex-start; }
+#study-tool-jumps { min-inline-size: 0; justify-content: flex-end; gap: 6px; margin: 0; }
 .desk-icon-block {
   display: grid; place-items: center; inline-size: 41px; block-size: 41px; border-radius: var(--desk-radius-md);
   color: var(--accent-ink); background: var(--accent-soft);
@@ -163,12 +163,15 @@ body:has(#desk-nav:not([hidden])) .desk-owner-jump { display: inline; }
 .desk-workspace-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .desk-workspace-card { display: grid; gap: 12px; align-content: start; padding: 17px; }
 .desk-workspace-card:hover { border-color: var(--accent); }
-.desk-mini-link {
+.desk-mini-link, #study-tool-jumps > a {
   min-block-size: 39px; display: inline-flex; align-items: center; padding: 6px 10px;
   border: 1px solid var(--line); border-radius: var(--desk-radius-md); background: var(--surface); font-size: .85rem;
   font-weight: 700; text-decoration: none;
 }
-.desk-mini-link:hover { border-color: var(--accent); }
+.desk-mini-link:hover, #study-tool-jumps > a:hover { border-color: var(--accent); }
+#study-tool-jumps > a {
+  min-inline-size: 0; max-inline-size: 100%; justify-content: center; color: var(--text); text-align: center;
+}
 .desk-quiet-link { color: var(--accent-ink); font-size: .87rem; font-weight: 750; text-decoration: none; }
 .desk-quiet-link:hover { text-decoration: underline; }
 .desk-workspace-card .desk-quiet-link { justify-self: start; }
@@ -354,7 +357,8 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
   .desk-workspace-card { gap: 7px; padding: 11px; }
   .desk-action-row { padding: 11px; gap: 8px; }
   .desk-action-row .desk-icon-block { inline-size: 33px; block-size: 33px; }
-  .desk-action-row > #study-tool-jumps { grid-column: 2 / -1; }
+  .desk-action-row > #study-tool-jumps { grid-column: 2 / -1; justify-content: flex-start; }
+  #study-tool-jumps > a { padding-inline: 7px; }
   #next-study-action { grid-template-columns: minmax(0, 1fr); gap: 5px; }
   .desk-next-actions { grid-area: auto; }
 }
