@@ -56,7 +56,9 @@ jobs:
             p.on('pageerror', e => errors.push(e.name));
             await p.goto(url, {waitUntil:'domcontentloaded'});
             await p.getByRole('heading',{name:'Today and upcoming',exact:true}).waitFor({timeout:20000});
-            await p.getByText('Practice fractions with worked examples',{exact:true}).filter({visible:true}).first().waitFor({timeout:15000});
+            const sample = p.locator('[data-deadline-row="screenshot-01"]');
+          await sample.waitFor({ state:'visible', timeout:15000 });
+          assert.match(await sample.textContent(), /^Practice fractions with worked examples · Due \d{4}-\d{2}-\d{2} · Mathematics$/);
             await p.evaluate(() => document.fonts.ready);
             assert.equal(p.url(),url);
             assert.deepEqual(errors,[]);
