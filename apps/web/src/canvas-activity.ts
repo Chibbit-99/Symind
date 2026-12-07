@@ -12,6 +12,10 @@ export function wireCanvasActivity() {
   const items = document.getElementById('activity-items');
   const filter = document.querySelector<HTMLSelectElement>('#activity-filter');
   const results = document.getElementById('activity-filter-status');
+  const summary = document.getElementById('activity-check-summary');
+  const sample = document.getElementById('activity-check-sample');
+  const outcomes = document.getElementById('activity-check-outcomes');
+  const lastProblem = document.getElementById('activity-check-problem');
   const deskStatus = document.getElementById('desk-recent-checks-status');
   const deskItems = document.getElementById('desk-recent-checks-items');
   if (!section || !refresh || !status || !items || !filter || !results) return (_signedIn: boolean) => {};
@@ -40,6 +44,46 @@ export function wireCanvasActivity() {
     deskItems?.replaceChildren(...entries.slice(0, 2).map(checkRow));
   };
 
+  const drawSummary = (state: 'loading' | 'loaded' | 'failed' | 'cleared') => {
+    if (!summary || !sample || !outcomes || !lastProblem) return;
+    summary.hidden = state === 'cleared';
+    sample.replaceChildren();
+    outcomes.textContent = '';
+    outcomes.hidden = true;
+    lastProblem.textContent = '';
+    lastProblem.hidden = true;
+    if (state === 'cleared') return;
+    if (loaded === null) {
+      sample.textContent = state === 'failed' ? 'Check history is unavailable.' : 'Loading recorded checks…';
+      return;
+    }
+    const first = loaded.at(-1);
+    const latest = loaded[0];
+    const freshness = state === 'failed' ? ' Could not refresh; this is the last loaded sample.' :
+      state === 'loading' ? ' Refreshing; this is the last loaded sample.' : '';
+    if (!first || !latest) {
+      sample.textContent = `Last loaded sample: no scheduled Canvas checks.${freshness}`;
+      return;
+    }
+    const count = loaded.length;
+    sample.append(`Last loaded sample: ${count} scheduled ${count === 1 ? 'check' : 'checks'}. `,
+      renderTime(first.scheduledAt, count === 1 ? 'Scheduled: ' : 'Oldest scheduled: '));
+    if (count > 1) sample.append('. ', renderTime(latest.scheduledAt, 'Newest scheduled: '));
+    sample.append(`.${freshness}`);
+
+    // Count bounded records, not attempts, service calls, or quota. The
+    // existing Activity filter only controls the rows, not this sample.
+    const counts = new Map<CanvasActivityEntry['outcome'], number>();
+    for (const { outcome } of loaded) counts.set(outcome, (counts.get(outcome) ?? 0) + 1);
+    outcomes.textContent = [...counts].map(([outcome, total]) => `${canvasRunLabels[outcome]}: ${total}`).join(' · ');
+    outcomes.hidden = false;
+    const problem = loaded.find(entry => problemOutcomes.has(entry.outcome));
+    if (problem) {
+      lastProblem.textContent = `Most recent recorded problem: ${canvasRunLabels[problem.outcome]}.`;
+      lastProblem.hidden = false;
+    }
+  };
+
   const draw = () => {
     if (!signedIn || section.hidden || loaded === null) return;
     const entries = filter.value === 'updated' ? loaded.filter(entry => entry.outcome === 'updated') :
@@ -61,6 +105,7 @@ export function wireCanvasActivity() {
     results.textContent = '';
     items.replaceChildren();
     drawDesk('');
+    drawSummary('cleared');
   };
 
   const load = async () => {
@@ -70,6 +115,7 @@ export function wireCanvasActivity() {
     pending = task;
     refresh.disabled = true;
     status.textContent = 'Loading calendar checks…';
+    drawSummary('loading');
     if (loaded === null) drawDesk('Loading recent Canvas checks…');
     try {
       const response = await fetch('/api/owner/activity', { cache: 'no-store', signal: task.signal });
@@ -91,9 +137,11 @@ export function wireCanvasActivity() {
       status.textContent = '';
       filter.disabled = false;
       draw();
+      drawSummary('loaded');
       drawDesk(loaded.length ? '' : 'No scheduled Canvas checks yet.', loaded);
     } catch {
       if (!task.signal.aborted) {
+        drawSummary('failed');
         status.textContent = loaded === null ?
           'Could not load calendar checks. Try refreshing.' :
           'Could not refresh calendar checks. The last loaded results are still shown.';

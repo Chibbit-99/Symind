@@ -140,7 +140,7 @@ try {
 
   await page.getByRole('link', { name: 'Activity', exact: true }).click();
   await activity.getByText('No deadline changes', { exact: true }).waitFor();
-  assert.equal(await activity.locator('time').count(), 2);
+  assert.equal(await activity.locator('#activity-items time').count(), 2);
   await activity.getByRole('button', { name: 'Refresh activity' }).click();
   await activity.getByText('No deadline changes', { exact: true }).waitFor();
   const inbox = page.locator('#inbox');
