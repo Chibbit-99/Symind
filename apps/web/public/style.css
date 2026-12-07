@@ -357,6 +357,11 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
   }
   #desk-nav .desk-nav-group:first-child a:nth-of-type(-n + 4) { grid-column: span 3; }
 }
+@media (max-width: 360px) {
+  /* Give the longer Calendar files label room without preventing zoomed text from wrapping. */
+  #desk-nav a[href="#school-goal"] { grid-column: span 3; }
+  #desk-nav a[href="#calendar-preview"] { grid-column: span 5; }
+}
 .owner { margin: .9rem 0; padding: clamp(1rem, 3vw, 1.5rem); scroll-margin-top: 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: .5rem; overflow-wrap: anywhere; }
 .owner label { display: block; margin-bottom: .5rem; font-weight: 650; }
 .owner input, .owner button, .owner select { color: var(--text); background: var(--surface-soft); font: inherit; max-width: 100%; padding: .55rem .7rem; border: 1px solid var(--line); border-radius: .375rem; }
