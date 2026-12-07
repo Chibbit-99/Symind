@@ -355,17 +355,21 @@ export function wireQuickReview() {
   const showFileRange = (count: number) => {
     clearFileRange();
     if (count < 2) return;
-    const makeSelect = (name: string, index: number) => {
+    const makeSelect = (edge: 'first' | 'last', name: string, index: number) => {
+      const field = document.createElement('div');
       const label = document.createElement('label');
       const select = document.createElement('select');
+      select.id = `quick-review-file-range-${edge}`;
+      label.htmlFor = select.id;
+      label.textContent = name;
       select.setAttribute('aria-describedby', 'quick-review-file-range-help');
       for (let number = 1; number <= count; number++) select.add(new Option(String(number), String(number)));
       select.selectedIndex = index;
-      label.append(name + ' ', select);
-      rangeControls.append(label);
+      field.append(label, select);
+      rangeControls.append(field);
       return select;
     };
-    rangeInputs = { first: makeSelect('First card', 0), last: makeSelect('Last card', count - 1) };
+    rangeInputs = { first: makeSelect('first', 'First card', 0), last: makeSelect('last', 'Last card', count - 1) };
   };
   const drawFiles = () => {
     const active = review !== null;
