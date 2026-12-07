@@ -248,6 +248,16 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
   .desk-view-tabs a:hover { background: var(--surface-soft); }
   .desk-layout:has(#desk-nav:not([hidden])) .desk-main { padding: 33px clamp(22px, 4vw, 54px) 48px; }
   .desk-layout :target { scroll-margin-block-start: calc(var(--desk-header) + 1rem); }
+  /* Present exact, visible top-level destinations in the Study Desk frame.
+     Keep sibling panes mounted and let native fragment scrolling move them out of view. */
+  .desk-layout:has(#desk-nav:not([hidden])):has(:is(#inbox, #school-goal, #canvas-connection, #activity):target:not([hidden])) .desk-view-tabs {
+    position: sticky; inset-block-start: var(--desk-header); z-index: 2; background: var(--surface);
+  }
+  .desk-layout:has(#desk-nav:not([hidden])) :is(#inbox, #school-goal, #canvas-connection, #activity):target:not([hidden]) {
+    scroll-margin-block-start: calc(var(--desk-header) + 50px);
+    padding-block-start: 33px;
+    min-block-size: calc(100dvh - var(--desk-header) - 50px);
+  }
 }
 @media (min-width: 1081px) { body { --desk-rail-width: 234px; } }
 @media (max-width: 850px) {

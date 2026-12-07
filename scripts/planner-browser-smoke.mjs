@@ -16,7 +16,26 @@ async function assertFocused(locator) {
     `Expected keyboard focus on ${locator}`);
 }
 
+async function assertWorkspaceRoute(page, region) {
+  const targetId = await region.getAttribute('id');
+  await page.waitForFunction(id => {
+    const region = document.getElementById(id);
+    return Math.abs(region.getBoundingClientRect().top - 117) <= 1;
+  }, targetId);
+  const sample = await region.evaluate(element => {
+    const tabs = document.querySelector('.desk-view-tabs').getBoundingClientRect();
+    const heading = element.querySelector('.desk-feed-heading h2').getBoundingClientRect();
+    const { top, left, width } = element.getBoundingClientRect();
+    const gap = document.elementFromPoint(left + width / 2, 128);
+    return { tabTop: tabs.top, tabBottom: tabs.bottom, headingTop: heading.top,
+      targetTop: top, gapBelongsToRoute: element.contains(gap) };
+  });
+  assert.deepEqual([sample.tabTop, sample.tabBottom], [67, 117], JSON.stringify(sample));
+  assert.ok(Math.abs(sample.headingTop - 150) <= 1 && sample.gapBelongsToRoute, JSON.stringify(sample));
+}
+
 async function assertOwnerPresentationCleared(page) {
+  assert.equal(await page.locator('.desk-view-tabs').isVisible(), false);
   assert.equal(await page.locator('.desk-layout').evaluate(layout => getComputedStyle(layout).display), 'block',
     'An owner lock must remove the desktop rail and its content column.');
   for (const panel of ['desk-nav', 'planner', 'subjects', 'focus-timer', 'practice-target', 'quick-review', 'byok-setup-preview',
@@ -416,6 +435,7 @@ try {
     await page.waitForURL(url => url.hash === '#inbox');
     const inboxRegion = page.getByRole('region', { name: 'Inbox', exact: true });
     assert.equal(await inboxRegion.evaluate(element => document.activeElement === element), true);
+    await assertWorkspaceRoute(page, inboxRegion);
     await page.keyboard.press('Tab');
     assert.equal(await inboxRegion.getByRole('button', { name: 'Refresh inbox' }).evaluate(element =>
       document.activeElement === element), true);
@@ -425,20 +445,41 @@ try {
     const actions = page.getByRole('region', { name: 'Study actions', exact: true });
     await actions.getByRole('link', { name: 'Add deadline', exact: true }).press('Enter');
     await page.waitForURL(url => url.hash === '#draft-form');
-    await assertFocused(page.getByRole('form', { name: 'Add a manual deadline', exact: true }));
+    const draft = page.getByRole('form', { name: 'Add a manual deadline', exact: true });
+    await assertFocused(draft);
     await selected('Today');
+    const draftTitle = draft.getByLabel('Title', { exact: true });
+    await draftTitle.fill('Synthetic unsaved workspace navigation draft');
+    for (const [name, hash, region] of [
+      ['Goals', '#school-goal', page.getByRole('region', { name: 'School-day deadline check', exact: true })],
+      ['Connections', '#canvas-connection', page.getByRole('region', { name: 'Canvas calendar', exact: true })],
+    ]) {
+      await desk.getByRole('link', { name, exact: true }).press('Enter');
+      await page.waitForURL(url => url.hash === hash);
+      await assertFocused(region);
+      await assertWorkspaceRoute(page, region);
+      await selected(name);
+      assert.equal(await draftTitle.inputValue(), 'Synthetic unsaved workspace navigation draft');
+    }
+    await desk.getByRole('link', { name: 'Today', exact: true }).press('Enter');
+    await page.waitForURL(url => url.hash === '#planner');
+    assert.equal(await draftTitle.inputValue(), 'Synthetic unsaved workspace navigation draft');
+    await draftTitle.fill('');
     await tabs.getByRole('link', { name: 'Inbox', exact: true }).press('Enter');
     await page.waitForURL(url => url.hash === '#inbox');
     await assertFocused(inboxRegion);
     await desk.getByRole('link', { name: 'Activity', exact: true }).press('Enter');
     await page.waitForURL(url => url.hash === '#activity');
-    await assertFocused(page.getByRole('region', { name: 'Activity', exact: true }));
+    const activityRoute = page.getByRole('region', { name: 'Activity', exact: true });
+    await assertFocused(activityRoute);
+    await assertWorkspaceRoute(page, activityRoute);
     await selected('Activity');
     const lower = await layout();
     assert.deepEqual([lower.top, lower.bottom, lower.headerTop], [67, lower.viewportHeight, 0],
       'Keep the full-height rail and topbar fixed beside a distant section.');
     await page.goBack();
     await page.waitForURL(url => url.hash === '#inbox');
+    await assertWorkspaceRoute(page, inboxRegion);
     await selected('Inbox');
 
     for (const width of [850, 390, 320]) {
@@ -1813,6 +1854,11 @@ try {
       }
     };
     await sampleSettings(1360, 'light', 'rgb(255, 255, 255)');
+    await followCanvasLink(canvasHistoryLink, '#activity', activity);
+    await assertWorkspaceRoute(page, activity);
+    await followCanvasLink(canvasScheduleLink, '#school-goal', goalsPanel);
+    await assertWorkspaceRoute(page, goalsPanel);
+    assert.equal(await goalReview.isVisible(), true);
     await sampleSettings(320, 'dark', 'rgb(27, 32, 41)');
     await followCanvasLink(settingsNav.getByRole('link', { name: 'Connections', exact: true }), '#canvas-connection', connection);
     await page.keyboard.press('Tab');
