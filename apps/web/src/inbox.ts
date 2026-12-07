@@ -17,23 +17,66 @@ export function wireInbox() {
 function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLElement,
   status: HTMLElement, refresh: HTMLButtonElement, more: HTMLButtonElement) {
 
+  const unreadFilter = document.createElement('button');
+  unreadFilter.type = 'button';
+  unreadFilter.id = 'inbox-unread-only';
+  unreadFilter.textContent = 'Unread only';
+  unreadFilter.setAttribute('aria-controls', list.id);
+  const filterStatus = document.createElement('p');
+  filterStatus.id = 'inbox-unread-status';
+  filterStatus.setAttribute('role', 'status');
+  unreadFilter.setAttribute('aria-describedby', filterStatus.id);
+  status.before(unreadFilter, filterStatus);
+
   let session: AbortController | null = null;
   let next: string | null = null;
   let locked = false;
+  let loaded = false;
+  let rows: HTMLLIElement[] = [];
+  let unreadOnly = false;
+
+  function matches(row: HTMLLIElement) { return !unreadOnly || row.dataset.unread === 'true'; }
+
+  function reflectFilter() {
+    unreadFilter.setAttribute('aria-pressed', String(unreadOnly));
+    filterStatus.hidden = !unreadOnly;
+    filterStatus.textContent = !unreadOnly ? '' :
+      `Showing ${list.childElementCount} unread of ${rows.length} loaded updates.` +
+      (next ? ' Older updates are not included until loaded.' : '');
+  }
+
+  function clearLoaded() {
+    rows = [];
+    loaded = false;
+    unreadOnly = false;
+    next = null;
+    more.hidden = true;
+    list.replaceChildren();
+    reflectFilter();
+  }
+
+  unreadFilter.addEventListener('click', () => {
+    if (!session || panel.hidden || unreadFilter.disabled || locked || !loaded) return;
+    unreadOnly = !unreadOnly;
+    list.replaceChildren(...rows.filter(matches));
+    reflectFilter();
+  });
 
   function controls(busy: boolean) {
     locked = busy;
     refresh.disabled = busy;
     more.disabled = busy;
-    for (const button of list.querySelectorAll('button')) button.disabled = busy;
+    unreadFilter.disabled = busy || !loaded;
+    for (const row of rows) {
+      const button = row.querySelector('button');
+      if (button) button.disabled = busy;
+    }
   }
 
   function isCurrent(task: AbortController) { return session === task && !task.signal.aborted; }
 
   function forbidden() {
-    list.replaceChildren();
-    next = null;
-    more.hidden = true;
+    clearLoaded();
     status.textContent = 'Your session has ended. Reload and sign in to see updates.';
   }
 
@@ -66,6 +109,7 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
     button.type = 'button';
     const paint = () => {
       const unread = entry.readAt === null;
+      item.dataset.unread = String(unread);
       tag.textContent = unread ? 'Unread' : 'Read';
       tag.className = unread ? 'inbox-unread' : '';
       button.textContent = unread ? 'Mark read' : 'Mark unread';
@@ -73,7 +117,7 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
     paint();
     button.addEventListener('click', async () => {
       const task = session;
-      if (!task || locked) return;
+      if (!task || locked || panel.hidden || !list.contains(item)) return;
       const shouldRestoreFocus = document.activeElement === button;
       controls(true);
       try {
@@ -89,13 +133,17 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
         if (!isCurrent(task)) return;
         entry.readAt = value.readAt;
         paint();
+        if (!matches(item)) item.remove();
+        reflectFilter();
         status.textContent = value.readAt === null ? 'Update marked unread.' : 'Update marked read.';
       } catch {
         if (isCurrent(task)) status.textContent = 'Could not change the update. Refresh and try again.';
       } finally {
         if (isCurrent(task)) {
           controls(false);
-          if (shouldRestoreFocus && item.isConnected && document.activeElement === document.body) button.focus();
+          if (shouldRestoreFocus && rows.includes(item) && document.activeElement === document.body) {
+            (list.contains(item) ? button : unreadFilter).focus();
+          }
         }
       }
     });
@@ -107,6 +155,8 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
   async function load(older = false) {
     const task = session;
     if (!task || locked || (older && !next)) return;
+    const heldMore = older && document.activeElement === more;
+    let focusUnreadFilter = false;
     controls(true);
     status.textContent = 'Loading updates…';
     try {
@@ -118,22 +168,35 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
       const page: InboxPage = await response.json();
       if (!isCurrent(task)) return;
       const cards = page.entries.map(card);
-      if (!older) list.replaceChildren();
-      list.append(...cards);
+      const visible = cards.filter(matches);
+      loaded = true;
+      if (older) {
+        rows.push(...cards);
+        list.append(...visible);
+      } else {
+        rows = cards;
+        list.replaceChildren(...visible);
+      }
       next = page.nextBefore;
       more.hidden = !next;
-      status.textContent = list.childElementCount ? '' : 'No updates yet.';
-      if (older && cards[0]) {
-        const heading = cards[0].querySelector('h3');
+      reflectFilter();
+      status.textContent = rows.length ? '' : 'No updates yet.';
+      if (older && visible[0]) {
+        const heading = visible[0].querySelector('h3');
         if (heading) { heading.tabIndex = -1; heading.focus(); }
-      }
+      } else if (heldMore && unreadOnly && !next) focusUnreadFilter = true;
     } catch {
       if (isCurrent(task)) status.textContent = 'Could not load updates. Try Refresh inbox.';
     } finally {
-      if (isCurrent(task)) controls(false);
+      if (isCurrent(task)) {
+        controls(false);
+        if (focusUnreadFilter && document.activeElement === document.body) unreadFilter.focus();
+      }
     }
   }
 
+  reflectFilter();
+  controls(false);
   refresh.addEventListener('click', () => void load());
   more.addEventListener('click', () => void load(true));
   return (signedIn: boolean) => {
@@ -141,10 +204,8 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
     session = signedIn ? new AbortController() : null;
     panel.hidden = !signedIn;
     if (nav) nav.hidden = !signedIn;
-    list.replaceChildren();
+    clearLoaded();
     status.textContent = '';
-    next = null;
-    more.hidden = true;
     controls(false);
     if (signedIn) void load();
   };
