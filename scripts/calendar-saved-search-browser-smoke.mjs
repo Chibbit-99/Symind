@@ -58,6 +58,8 @@ const choose = async (page, file) => {
   await page.getByLabel('Choose a calendar export', { exact: true }).press('Space');
   await (await chooser).setFiles(file);
   await page.getByRole('button', { name: 'Clear preview', exact: true }).waitFor();
+  // Clear is already available while file.arrayBuffer() is pending; Save is not.
+  await page.locator('#calendar-save:enabled').waitFor();
 };
 const assertFits = async (control, width) => {
   await control.evaluate(e => e.scrollIntoView({ block: 'center', inline: 'nearest' }));
