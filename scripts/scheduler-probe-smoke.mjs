@@ -127,18 +127,43 @@ try {
   await trigger(thursday);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM inbox_items').get().n, 2);
   console.log('Local Canvas deadline crossing: one date-passed notice after a failed check; replay stayed quiet.');
+  // May 3 is just beyond Thursday's +45 days and inside Friday's unchanged projection.
+  const thursdayCache = db.prepare('SELECT records_json, seen_deadlines_json FROM canvas_working_cache').get();
+  const storedRows = JSON.parse(thursdayCache.records_json);
+  const knownIds = JSON.parse(thursdayCache.seen_deadlines_json);
+  for (const uid of ['event-assignment-44', 'event-assignment-46']) {
+    assert.equal(storedRows.some(row => row.uid === uid), false);
+    assert.equal(knownIds.includes(uid), true);
+  }
   const nextMonday = Date.parse('2027-03-22T11:45:00Z');
   await trigger(fridayAfter);
   await waitForCompleted(fridayAfter, nextMonday);
   const added = db.prepare("SELECT title, source_url FROM inbox_items WHERE change_id LIKE 'added:%'").all();
   assert.deepEqual(added.map(row => ({ ...row })), [{ title: 'New Canvas deadline: New synthetic project',
     source_url: 'https://symind-fixture.instructure.com/calendar#assignment_45' }]);
+  const readInbox = () => db.prepare('SELECT change_id, title, source_url FROM inbox_items ORDER BY change_id')
+    .all().map(row => ({ ...row }));
+  const fridayNotices = readInbox();
+  assert.deepEqual(fridayNotices, [
+    { change_id: 'added:event-assignment-45', ...added[0] },
+    { change_id: 'event-assignment-41', ...notices[0] },
+    { change_id: 'event-assignment-44', title: 'Deadline moved: Known beyond the window',
+      source_url: 'https://symind-fixture.instructure.com/calendar#assignment_44' },
+    { change_id: 'passed:event-assignment-41', ...passed },
+  ]);
   await trigger(fridayAfter);
-  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM inbox_items').get().n, 3);
-  console.log('Local Canvas new deadline: a known far-out assignment stayed quiet when it entered Today.');
+  assert.deepEqual(readInbox(), fridayNotices);
   await signInAt(fridayAfter + 100);
   const activeToday = await today(fridayAfter + 100);
-  assert.equal(activeToday.deadlines.some(r => r.title === 'Known beyond the window'), true);
+  assert.deepEqual(activeToday.deadlines.find(row => row.title === 'Known beyond the window'), {
+    title: 'Known beyond the window', due: { kind: 'date', value: '2027-03-23' },
+    sourceUrl: 'https://symind-fixture.instructure.com/calendar#assignment_44',
+  });
+  assert.deepEqual(activeToday.deadlines.find(row => row.title === 'Unchanged enters the window'), {
+    title: 'Unchanged enters the window', due: { kind: 'date', value: '2027-05-03' },
+    sourceUrl: 'https://symind-fixture.instructure.com/calendar#assignment_46',
+  });
+  console.log('Local Canvas window: one linked move, unchanged entrant stayed quiet; new notice and replay verified.');
   const afterOutage = Date.parse('2027-03-24T12:00:00Z');
   const nextAfterRecovery = Date.parse('2027-03-25T11:45:00Z');
   const beforeRecovery = countRuns();

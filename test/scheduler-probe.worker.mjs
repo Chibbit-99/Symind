@@ -29,9 +29,10 @@ export class SchedulerProbe extends WorkflowEntrypoint {
         'BEGIN:VEVENT', `UID:event-assignment-${id}`, `DTSTART;VALUE=DATE:${due}`,
         `SUMMARY:${title}`, `URL:${origin}/calendar#assignment_${id}`, 'END:VEVENT',
       ].join('\r\n');
-      const stable = assignment(44, planned >= addAt ? '20270323' : '20270620', 'Known beyond the window');
+      const farMoved = assignment(44, planned >= addAt ? '20270323' : '20270620', 'Known beyond the window');
+      const farUnchanged = assignment(46, '20270503', 'Unchanged enters the window');
       const news = planned >= addAt ? [assignment(45, '20270322', 'New synthetic project')] : [];
-      sample = sample.replace('END:VCALENDAR', [stable, ...news, 'END:VCALENDAR'].join('\r\n'));
+      sample = sample.replace('END:VCALENDAR', [farMoved, farUnchanged, ...news, 'END:VCALENDAR'].join('\r\n'));
       if (planned === oversizedAt) {
         const extras = Array.from({ length: 49 }, (_, i) =>
           `BEGIN:VEVENT\r\nUID:extra-${i}\r\nDTSTART;VALUE=DATE:20270317\r\nEND:VEVENT`);
