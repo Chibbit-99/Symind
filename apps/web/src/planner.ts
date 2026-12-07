@@ -1244,6 +1244,8 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   resetFilters.disabled = true;
   clearSearch.after(resetFilters);
 
+  const queueSummary = panel.querySelector<HTMLElement>('#study-queue-summary');
+  const queuePlaceholder = queueSummary?.textContent ?? '';
   const showManualCopy = wireManualPlannerCopy(panel);
   // The selected option, not its opaque DOM value, distinguishes the
   // unassigned scope (null) from All ('') and real stored subject strings.
@@ -1514,6 +1516,11 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     drawnDay = today;
     drawAgenda(now);
     if (agendaTasksReady) {
+      if (queueSummary && !panel.hidden) {
+        const open = tasks.reduce((count, task) => count + Number(task.completed === false), 0);
+        setCapacity(queueSummary, open === 0 ? 'No unfinished manual deadlines loaded in this tab.' :
+          `${open} unfinished manual deadline${open === 1 ? '' : 's'} loaded in this tab.`);
+      }
       updateDeadlineCalendar(tasks);
       prep?.setTasks(tasks);
       manualWeek?.setTasks(tasks);
@@ -1930,6 +1937,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       status.textContent = 'Browser storage is unavailable. Drafts cannot be saved.';
       retry.hidden = store !== null;
       setCapacity(draftCapacity, 'Manual deadline count unavailable.');
+      if (queueSummary) setCapacity(queueSummary, queuePlaceholder);
       if (!store) {
         setCapacity(blockCapacity, 'Manual study block count unavailable.');
         slot?.unavailable();
@@ -2040,6 +2048,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     if (visible === !panel.hidden) return;
     const attempt = ++session;
     panel.hidden = !visible;
+    if (queueSummary) setCapacity(queueSummary, queuePlaceholder);
     showManualCopy(null);
     updateDeadlineCalendar(null);
     deadlineActivity.clear();
