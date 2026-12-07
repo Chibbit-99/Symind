@@ -9,10 +9,10 @@ const token = process.env.SYMIND_SMOKE_TOKEN;
 if (!token) throw new Error('A synthetic local test token is required.');
 
 const executablePath = process.env.SYMIND_SMOKE_CHROMIUM;
-const browser = await chromium.launch({ ...(executablePath ? { executablePath } : { channel: 'chrome' }),
+const browser = await chromium.launch({ ...(executablePath ? { executablePath, chromiumSandbox: true } : { channel: 'chrome' }),
   headless: true, timeout: 20_000 });
-try {
-  const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC',
+async function witness(colorScheme) {
+  const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC', colorScheme,
     viewport: { width: 320, height: 780 } });
   const blocked = [];
   const requests = [];
@@ -85,8 +85,14 @@ try {
   assert.deepEqual(requests.filter(([, url]) => url.startsWith('/api/')).toSorted(),
     [['GET', '/api/health'], ['GET', '/api/owner/session'], ['POST', '/api/owner/login'],
       ...bootstrap.map(path => ['GET', path])].toSorted());
+  await context.setOffline(true);
+  await page.getByText('Browser offline', { exact: true }).waitFor();
   const prior = requests.length;
+  const attempts = [];
+  page.on('request', request => attempts.push(request.method()));
   await page.evaluate(() => {
+    globalThis.subjectNavigationChanges = 0;
+    document.getElementById('draft-subject-filter').addEventListener('change', () => globalThis.subjectNavigationChanges++);
     const calls = [];
     globalThis.subjectFindStorageCalls = calls;
     for (const [prototype, names] of [[IDBFactory.prototype, ['open', 'deleteDatabase']],
@@ -114,6 +120,12 @@ try {
   assert.equal(await status.textContent(), 'Showing 1 of 4 subject groups that match your search.');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await stale.dispatchEvent('click');
+  await stale.evaluate(old => {
+    const list = document.getElementById('subjects-summary');
+    list.append(old);
+    old.click();
+    old.remove();
+  });
   assert.equal(await find.evaluate(el => el === document.activeElement), true);
   assert.equal(await plannerFilter.inputValue(), '');
   await find.fill('CAFE\u0301');
@@ -146,6 +158,114 @@ try {
   assert.equal(await title.inputValue(), 'Unsaved synthetic draft');
   assert.equal(await subject.inputValue(), 'Still editing');
 
+  const navigation = page.locator('#subjects-navigation-status');
+  const matches = page.locator('#draft-search');
+  const due = page.getByRole('button', { name: 'Due today only', exact: true });
+  const rename = page.getByRole('form', { name: 'Rename a manual subject', exact: true });
+  const renameText = rename.getByLabel('New subject name', { exact: true });
+  const changes = () => page.evaluate(() => globalThis.subjectNavigationChanges);
+  const workingView = async () => ({
+    subject: await plannerFilter.inputValue(), query: await matches.inputValue(), due: await due.getAttribute('aria-pressed'),
+    subjectSearch: await find.inputValue(), activeOnly: await active.isChecked(), subjectStatus: await status.textContent(),
+    title: await title.inputValue(), draftSubject: await subject.inputValue(), changes: await changes(),
+  });
+  const blockedHop = async action => {
+    const snapshot = await workingView();
+    await action.press('Enter');
+    assert.equal(await navigation.textContent(), 'Finish or cancel the open planner draft or review before opening a subject.');
+    assert.equal(await action.evaluate(el => el === document.activeElement), true);
+    assert.deepEqual(await workingView(), snapshot);
+  };
+
+  await named.press('Enter');
+  await renameText.fill('  ');
+  await blockedHop(named);
+  await blockedHop(unassigned);
+  assert.equal(await renameText.inputValue(), '  ', 'Even an unsubmitted raw whitespace draft must remain in its own subject');
+  await renameText.fill('Unsubmitted new name');
+  await rename.getByRole('button', { name: 'Review subject rename', exact: true }).press('Enter');
+  const renameReview = page.getByRole('region', { name: 'Review subject rename', exact: true });
+  const frozenRename = await renameReview.locator('#subject-rename-items').textContent();
+  await blockedHop(named);
+  await blockedHop(unassigned);
+  assert.equal(await renameReview.isVisible(), true);
+  assert.equal(await renameReview.locator('#subject-rename-items').textContent(), frozenRename);
+  await renameReview.getByRole('button', { name: 'Cancel rename', exact: true }).press('Enter');
+  assert.equal(await renameText.inputValue(), 'Unsubmitted new name');
+  await blockedHop(unassigned);
+  await renameText.fill('');
+  const beforeReopen = await changes();
+  await named.press('Enter');
+  assert.equal(await plannerFilter.evaluate(e => e === document.activeElement), true);
+  assert.equal(await changes(), beforeReopen, 'Reopening the selected subject focuses the list without a change event');
+  assert.equal(await navigation.textContent(), '');
+  await unassigned.press('Enter');
+  assert.equal(await plannerFilter.evaluate(e => e.selectedOptions[0].hasAttribute('data-unassigned')), true);
+  assert.equal(await changes(), beforeReopen + 1);
+  await named.press('Enter');
+
+  await page.getByRole('button', { name: 'Edit: Named notes', exact: true }).press('Enter');
+  const edit = page.getByRole('form', { name: 'Edit a manual deadline', exact: true });
+  const editTitle = edit.getByLabel('Title', { exact: true });
+  await editTitle.fill('Unsubmitted edit');
+  await blockedHop(unassigned);
+  assert.equal(await editTitle.inputValue(), 'Unsubmitted edit');
+  await edit.getByRole('button', { name: 'Cancel edit', exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Snooze to date: Named notes', exact: true }).press('Enter');
+  const snooze = page.getByRole('form', { name: 'Snooze a manual deadline', exact: true });
+  const snoozeDate = snooze.getByLabel('Show again on', { exact: true });
+  await snoozeDate.fill('2027-03-12');
+  await blockedHop(unassigned);
+  assert.equal(await snoozeDate.inputValue(), '2027-03-12');
+  await snooze.getByRole('button', { name: 'Cancel snooze', exact: true }).press('Enter');
+
+  await find.fill('Archive');
+  const archive = list.getByRole('button', { name: 'Show deadlines for subject: CAFÉ archive', exact: true });
+  await archive.press('Enter');
+  await page.getByRole('button', { name: 'Review completed deadlines for removal', exact: true }).press('Enter');
+  const cleanup = page.getByRole('region', { name: 'Review removal of completed deadlines', exact: true });
+  const frozenCleanup = await cleanup.locator('#draft-cleanup-items').textContent();
+  await blockedHop(archive);
+  assert.equal(await cleanup.isVisible(), true);
+  assert.equal(await cleanup.locator('#draft-cleanup-items').textContent(), frozenCleanup);
+  await cleanup.getByRole('button', { name: 'Cancel removal', exact: true }).press('Enter');
+
+  await find.fill('NO SUBJECT ASSIGNED');
+  await matches.fill('notes');
+  await due.press('Enter');
+  const beforeMaskedHop = await workingView();
+  // Programmatic mismatch of the select and rendered rows cannot be treated as a clean same-subject re-open.
+  await plannerFilter.evaluate(e => { e.value = 'No subject assigned'; });
+  await named.press('Enter');
+  assert.equal(await navigation.textContent(), 'The manual deadline list is not ready in this tab.');
+  assert.equal(await named.evaluate(e => e === document.activeElement), true);
+  assert.equal(await changes(), beforeMaskedHop.changes);
+  await plannerFilter.evaluate((e, subjectValue) => { e.value = subjectValue; }, beforeMaskedHop.subject);
+  assert.deepEqual(await workingView(), beforeMaskedHop);
+
+  await page.evaluate(scheme => {
+    document.documentElement.style.fontSize = '200%';
+    if (scheme === 'dark') document.documentElement.style.fontFamily = 'DejaVu Sans';
+  }, colorScheme);
+  await named.evaluate(e => e.scrollIntoView({ block: 'center' }));
+  assert.equal(await named.evaluate(e => {
+    const b = e.getBoundingClientRect();
+    const label = document.createRange();
+    label.selectNodeContents(e);
+    return b.left >= 0 && b.right <= innerWidth &&
+      e.contains(document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2)) &&
+      [...label.getClientRects()].every(rect => rect.left >= 0 && rect.right <= innerWidth);
+  }), true);
+  await named.press('Enter');
+  assert.equal(await plannerFilter.inputValue(), 'No subject assigned');
+  assert.equal(await plannerFilter.evaluate(e => e === document.activeElement), true);
+  assert.equal(await matches.inputValue(), beforeMaskedHop.query);
+  assert.equal(await due.getAttribute('aria-pressed'), beforeMaskedHop.due);
+  assert.equal(await find.inputValue(), beforeMaskedHop.subjectSearch);
+  assert.equal(await active.isChecked(), beforeMaskedHop.activeOnly);
+  assert.equal(await title.inputValue(), beforeMaskedHop.title);
+  assert.equal(await subject.inputValue(), beforeMaskedHop.draftSubject);
+
   await active.press('Space');
   const detached = await unassigned.elementHandle();
   assert.deepEqual(requests.slice(prior), []);
@@ -157,11 +277,20 @@ try {
   assert.equal(await page.locator('#subjects-active-only').isChecked(), false);
   assert.equal(await page.locator('#subjects-summary').textContent(), '');
   await detached.dispatchEvent('click');
+  await detached.dispose();
+  await stale.dispose();
+  assert.equal(await navigation.textContent(), '');
   assert.deepEqual(requests.slice(prior), []);
+  assert.deepEqual(attempts, []);
   assert.deepEqual(await page.evaluate(() => globalThis.subjectFindStorageCalls), []);
   assert.deepEqual(blocked, []);
   assert.equal(errors, 0);
-  console.log('Real Chromium Subjects search: literal Unicode, active intersection, same-name groups, 320px keyboard, preserved draft and zero search/lock I/O.');
+  await context.close();
+}
+try {
+  await witness('light');
+  await witness('dark');
+  console.log('Real offline Chromium Subjects: 320px/200% both themes, literal/active search, exact named/unassigned focus, pending planner state preserved, no stale action or added HTTP/storage.');
 } finally {
   await browser.close();
 }

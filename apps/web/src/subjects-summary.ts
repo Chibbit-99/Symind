@@ -37,7 +37,7 @@ export function summarizeManualSubjects(tasks: DraftTask[], today: string): Subj
   });
 }
 
-export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject: string | null) => void,
+export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject: string | null) => string,
   focusNewDeadline: () => void) {
   const section = panel.querySelector<HTMLElement>('#subjects');
   const status = section?.querySelector<HTMLElement>('#subjects-status');
@@ -67,17 +67,27 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
   clearSearch.textContent = 'Clear subject search';
   clearSearch.disabled = true;
   status.setAttribute('role', 'status');
+  const navigationStatus = document.createElement('div');
+  navigationStatus.id = 'subjects-navigation-status';
+  navigationStatus.setAttribute('role', 'status');
+  status.after(navigationStatus);
+  const announceNavigation = (message = '') => {
+    if (navigationStatus.textContent !== message) navigationStatus.textContent = message;
+  };
   filter.append(label, searchLabel, search, ' ', clearSearch);
   filter.hidden = true;
   content.before(filter);
 
   let rows: SubjectSummary[] = [];
+  let generation = 0;
   const visible = () => !panel.hidden && !section.hidden;
   newDeadline.addEventListener('click', () => {
     if (visible() && !newDeadline.hidden) focusNewDeadline();
   });
 
   const render = () => {
+    const current = ++generation;
+    announceNavigation();
     const selected = activeOnly.checked;
     const value = search.value;
     const query = value.length <= MAX_SUBJECT_SEARCH && !/\p{Cc}/u.test(value) ? comparable(value.trim()) : null;
@@ -116,7 +126,9 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
       action.textContent = row.subject === null ? 'Show unassigned deadlines' : 'Show subject deadlines';
       if (row.subject !== null) action.setAttribute('aria-label', 'Show deadlines for subject: ' + row.subject);
       action.addEventListener('click', () => {
-        if (visible() && content.contains(action)) openLocalList(row.subject);
+        if (!visible() || current !== generation || !action.isConnected || !content.contains(action) ||
+            action.closest('[hidden], [inert]') || document.visibilityState !== 'visible') return;
+        announceNavigation(openLocalList(row.subject));
       });
       item.append(heading, counts, earliest, action);
       nodes.append(item);
@@ -144,6 +156,8 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
   };
   return {
     clear(message = '') {
+      generation++;
+      announceNavigation();
       rows = [];
       resetFilters();
       filter.hidden = true;

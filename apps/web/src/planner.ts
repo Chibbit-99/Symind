@@ -1322,13 +1322,24 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     return selected?.hasAttribute('data-unassigned') ? null : selected?.value;
   };
   const subjectsSummary = wireSubjectsSummary(panel, subject => {
-    if (panel.hidden || filter.disabled) return;
+    if (panel.hidden || document.visibilityState !== 'visible') return '';
+    if (!store || opening || busy || !agendaTasksReady || filter.disabled || subjectScope() !== drawnSubjectScope) {
+      return 'The manual deadline list is not ready in this tab.';
+    }
+    if (editing || snoozing !== null || cleanupReview || renameReview || content.inert || renameName.value !== '') {
+      return 'Finish or cancel the open planner draft or review before opening a subject.';
+    }
     const option = [...filter.options].find(option => subject === null ? option.hasAttribute('data-unassigned') :
       !option.hasAttribute('data-unassigned') && option.value === subject);
-    if (!option) return;
-    option.selected = true;
-    filter.dispatchEvent(new Event('change'));
+    if (!option || !tasks.some(task => task.subject === (subject ?? ''))) {
+      return 'This subject is no longer available in the loaded deadline list.';
+    }
+    if (!option.selected) {
+      option.selected = true;
+      filter.dispatchEvent(new Event('change'));
+    }
     filter.focus();
+    return '';
   }, () => {
     if (panel.hidden || !agendaTasksReady || !store || opening || busy || fieldset.disabled || tasks.length !== 0) return;
     titleInput.focus();
