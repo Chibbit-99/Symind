@@ -226,7 +226,7 @@ async function runAt(at, expected) {
 
 async function witnessScheduledInbox(expected) {
   const executablePath = process.env.SYMIND_SMOKE_CHROMIUM;
-  const browser = await chromium.launch({ ...(executablePath ? { executablePath } : { channel: 'chrome' }),
+  const browser = await chromium.launch({ ...(executablePath ? { executablePath, chromiumSandbox: true } : { channel: 'chrome' }),
     headless: true, timeout: 20_000 });
   try {
     const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC',
@@ -258,9 +258,17 @@ async function witnessScheduledInbox(expected) {
     await page.goto(origin);
     const panel = page.getByRole('region', { name: 'Inbox', exact: true });
     const items = page.locator('#inbox-items');
+    const activity = page.getByRole('region', { name: 'Activity', exact: true });
+    const canvasFilter = activity.getByLabel('Filter scheduled checks', { exact: true });
+    const viewInbox = activity.getByRole('link', { name: 'View deadline updates in Inbox', exact: true });
+    const nav = page.getByRole('navigation', { name: 'Study desk', exact: true });
+    const goals = page.getByRole('region', { name: 'School-day deadline check', exact: true });
+    const hashIs = hash => page.waitForURL(url => url.hash === hash);
+    const focused = locator => locator.evaluate(e => e === document.activeElement);
     await page.getByText('Worker connected', { exact: true }).waitFor();
     await page.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
     assert.equal(await panel.isVisible(), false);
+    assert.equal(await viewInbox.isVisible(), false);
     assert.equal(await items.textContent(), '');
     assert.equal(requests.some(([, path]) => path === inboxPath), false);
 
@@ -268,14 +276,20 @@ async function witnessScheduledInbox(expected) {
     await page.getByLabel('Owner access token').evaluate((input, testToken) => { input.value = testToken; }, token);
     const loaded = page.waitForResponse(response => response.url() === origin + inboxPath &&
       response.request().method() === 'GET');
+    const startup = ['/api/owner/connections/canvas', goalPath, activityPath, todayPath].map(async path => {
+      const result = await page.waitForResponse(reply => reply.url() === origin + path &&
+        reply.request().method() === 'GET');
+      assert.equal(result.status(), 200);
+      assert.equal(await result.finished(), null);
+    });
     await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
     const response = await loaded;
     assert.equal(response.status(), 200);
     assert.equal(response.headers()['x-symind-mode'], 'synthetic-rehearsal');
     assert.deepEqual(await response.json(), expected);
     await page.getByText('Signed in as the owner.', { exact: true }).waitFor();
-    await page.getByRole('navigation', { name: 'Study desk', exact: true })
-      .getByRole('link', { name: 'Inbox', exact: true }).press('Enter');
+    await Promise.all(startup);
+    await nav.getByRole('link', { name: 'Inbox', exact: true }).press('Enter');
     assert.equal(new URL(page.url()).hash, '#inbox');
     assert.equal(await panel.evaluate(el => el === document.activeElement), true);
     const row = items.getByRole('listitem');
@@ -288,8 +302,91 @@ async function witnessScheduledInbox(expected) {
     assert.equal(await link.getAttribute('target'), '_blank');
     assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
 
+    await page.waitForFunction(() => {
+      const enabled = selector => document.querySelector(selector)?.disabled === false;
+      return enabled('#activity-filter') && enabled('#school-goal-form fieldset') &&
+        enabled('#study-block-form fieldset') && enabled('#study-hours-form fieldset') &&
+        enabled('#draft-form fieldset');
+    });
+    const history = page.locator('#activity-items');
+    await history.getByText('Deadline update added to Inbox', { exact: true }).waitFor();
+    const beforeRoutes = requests.slice();
+    await context.setOffline(true);
+    await page.getByText('Browser offline', { exact: true }).waitFor();
+    const routeAttempts = [];
+    page.on('request', request => routeAttempts.push(request.method()));
+    await page.evaluate(() => {
+      globalThis.activityRouteIO = [];
+      for (const [proto, methods] of [[IDBFactory.prototype, ['open', 'deleteDatabase']],
+        [IDBDatabase.prototype, ['transaction']], [Storage.prototype, ['getItem', 'setItem', 'removeItem', 'clear']]]) {
+        for (const method of methods) {
+          const original = proto[method];
+          proto[method] = function (...args) {
+            globalThis.activityRouteIO.push(method);
+            return original.apply(this, args);
+          };
+        }
+      }
+    });
+    await nav.getByRole('link', { name: 'Goals', exact: true }).press('Enter');
+    await hashIs('#school-goal');
+    assert.equal(await focused(goals), true);
+    const draftTime = goals.getByLabel('Check time', { exact: true });
+    await draftTime.fill('13:15');
+    await goals.getByRole('button', { name: 'Review weekday schedule', exact: true }).press('Enter');
+    const review = goals.getByRole('region', { name: 'Review weekday schedule', exact: true });
+    const schedule = review.locator('#goal-review-schedule');
+    assert.match(await schedule.textContent(), /13:15/);
+    const reviewed = await schedule.textContent();
+    await goals.getByRole('link', { name: 'View Canvas check history', exact: true }).press('Enter');
+    await hashIs('#activity');
+    assert.equal(await focused(activity), true);
+    assert.equal(await history.getByRole('listitem').count(), 3);
+    await canvasFilter.press('Home');
+    await canvasFilter.press('ArrowDown');
+    assert.equal(await canvasFilter.inputValue(), 'updated');
+    assert.equal(await history.getByRole('listitem').count(), 1);
+    const filtered = await history.textContent();
+    const recent = await page.locator('#desk-recent-checks-items').textContent();
+    assert.equal(await viewInbox.getAttribute('href'), '#inbox');
+
+    for (const zoom of [100, 200]) {
+      await page.evaluate(percent => { document.documentElement.style.fontSize = percent + '%'; }, zoom);
+      await viewInbox.evaluate(link => link.scrollIntoView({ block: 'center', inline: 'start' }));
+      assert.equal(await viewInbox.evaluate(el => {
+        const text = document.createRange();
+        text.selectNodeContents(el);
+        const boxes = [...text.getClientRects()];
+        return boxes.length > 0 && boxes.every(box => box.width > 0 && box.left >= 0 && box.right <= innerWidth &&
+          el.contains(document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2)));
+      }), true, 'Each wrapped line of the real Activity link fits and is clickable');
+      await viewInbox.press('Enter');
+      await hashIs('#inbox');
+      assert.equal(await focused(panel), true);
+      assert.equal(await row.getByRole('heading', { name: entry.title, exact: true }).isVisible(), true);
+      assert.equal(await row.getByText('Unread', { exact: true }).isVisible(), true);
+      assert.equal(await link.getAttribute('href'), entry.sourceUrl);
+      await page.goBack();
+      await hashIs('#activity');
+      assert.equal(await canvasFilter.inputValue(), 'updated');
+      assert.equal(await history.textContent(), filtered);
+    }
+    await activity.getByRole('link', { name: 'Back to Canvas schedule', exact: true }).press('Enter');
+    await hashIs('#school-goal');
+    assert.equal(await focused(goals), true);
+    assert.equal(await draftTime.inputValue(), '13:15');
+    assert.equal(await review.isVisible(), true);
+    assert.equal(await schedule.textContent(), reviewed);
+    assert.equal(await page.locator('#desk-recent-checks-items').textContent(), recent);
+
     await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
     assert.equal(await panel.isVisible(), false);
+    assert.equal(await viewInbox.isVisible(), false);
+    assert.equal(await review.isVisible(), false);
+    assert.equal(await history.textContent(), '');
+    assert.deepEqual(await page.evaluate(() => globalThis.activityRouteIO), []);
+    assert.deepEqual(routeAttempts, []);
+    assert.deepEqual(requests, beforeRoutes);
     assert.equal(await items.textContent(), '');
     assert.deepEqual(requests.filter(([, path]) => path === inboxPath), [['GET', inboxPath, '']]);
     assert.deepEqual(requests.filter(([method]) => method !== 'GET'), [['POST', '/api/owner/login', '']]);
