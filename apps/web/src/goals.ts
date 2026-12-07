@@ -27,9 +27,12 @@ export function wireGoals() {
     !reviewPanel || !reviewedSchedule || !reviewedDispatch || !cancel || !confirm) return (_show: boolean) => {};
   const firstSlot = document.createElement('p');
   firstSlot.id = 'goal-review-first-slot';
-  reviewedSchedule.after(firstSlot);
-  confirm.setAttribute('aria-describedby',
-    [confirm.getAttribute('aria-describedby'), firstSlot.id].filter(Boolean).join(' '));
+  const deviceSlot = document.createElement('p');
+  deviceSlot.id = 'goal-review-device-slot';
+  deviceSlot.hidden = true;
+  reviewedSchedule.after(firstSlot, deviceSlot);
+  const reviewDescription = [confirm.getAttribute('aria-describedby'), firstSlot.id].filter(Boolean).join(' ');
+  confirm.setAttribute('aria-describedby', reviewDescription);
   let version = 0;
   let pending = false;
   let last: State | null = null;
@@ -46,6 +49,9 @@ export function wireGoals() {
     reviewPanel.hidden = true;
     reviewedSchedule.textContent = '';
     firstSlot.replaceChildren();
+    deviceSlot.hidden = true;
+    deviceSlot.replaceChildren();
+    confirm.setAttribute('aria-describedby', reviewDescription);
     reviewedDispatch.textContent = '';
     confirm.textContent = 'Confirm schedule';
     if (moveFocus && hadFocus && !panel.hidden) panel.focus();
@@ -120,6 +126,16 @@ export function wireGoals() {
       }).format(next);
       firstSlot.replaceChildren('First future weekday slot at review time: ', time,
         ` (${interpreted.timeZone}). This preview does not schedule a check.`);
+      const deviceFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' });
+      const deviceZone = deviceFormat.resolvedOptions().timeZone;
+      if (deviceZone !== interpreted.timeZone) {
+        const equivalent = document.createElement('time');
+        equivalent.dateTime = time.dateTime;
+        equivalent.textContent = deviceFormat.format(next);
+        deviceSlot.replaceChildren('On this device at review time: ', equivalent, ` (${deviceZone}).`);
+        deviceSlot.hidden = false;
+        confirm.setAttribute('aria-describedby', `${reviewDescription} ${deviceSlot.id}`);
+      }
     }
     reviewedDispatch.textContent = last.dispatchEnabled ?
       'This deployment allows automatic checks. Saving the schedule does not run a check now.' :
