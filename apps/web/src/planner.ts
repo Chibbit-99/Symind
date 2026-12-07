@@ -1378,11 +1378,21 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   let renameReview: ReviewedSubjectRename | null = null;
   let appliedQuery: string | null = '';
   let dueTodayOnly = false;
+  let drawnManualDay = '';
+  let dueTodayWake: number | undefined;
+  let dueTodayWakeDeferred = false;
   // `null` is invalid, rather than a blank query that would show all rows.
   const searchActive = () => appliedQuery !== '' || search.value.trim() !== '';
   const bulkBlockedByView = () => dueTodayOnly || searchActive();
   const matchesToday = (task: DraftTask, today: string) => task.dueDate === today &&
     !task.completed && !(task.snoozedUntil && task.snoozedUntil > today);
+  const dueTodayDraftMessage = 'Turn off Due today only to finish the open deadline draft.';
+  const dueTodayDraftHidden = () => {
+    const id = editing?.id ?? snoozing;
+    if (!dueTodayOnly || id === null) return false;
+    const today = localDay(new Date());
+    return !tasks.some(task => task.id === id && matchesToday(task, today));
+  };
   let drawnSubjectScope: string | null | undefined = '';
   const inSubjectScope = (task: DraftTask, scope: string | null | undefined) =>
     scope !== undefined && (scope === '' || task.subject === (scope ?? ''));
@@ -1408,6 +1418,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     if (busy || editing || snoozing || cleanupReview || renameReview || content.inert) {
       return 'Finish what you are doing in the manual planner before finding a deadline.';
     }
+    refreshDueTodayView();
     if (!deadlineInCurrentScope(draft.id)) return 'This deadline is hidden by your manual planner filters or search.';
     const row = [...content.querySelectorAll<HTMLElement>('[data-deadline-row]')]
       .find(element => element.dataset.deadlineRow === draft.id);
@@ -1416,7 +1427,8 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     return '';
   };
   const rowCanAct = (button: HTMLButtonElement, id: string) =>
-    !busy && !panel.hidden && !content.inert && content.contains(button) && deadlineInCurrentScope(id);
+    !busy && !panel.hidden && !content.inert && content.contains(button) &&
+    !refreshDueTodayView() && deadlineInCurrentScope(id);
   const updateCleanupControls = () => {
     const subject = bulkSubject();
     const reviewing = cleanupReview !== null || renameReview !== null;
@@ -1429,11 +1441,19 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     renameFields.disabled = unavailable || reviewing || narrowed;
     search.disabled = unavailable || reviewing;
     clearSearch.disabled = search.disabled || search.value === '';
-    dueTodayFilter.disabled = search.disabled;
+    // A draft that crossed midnight stays open. Let the owner release the view
+    // without bypassing the normal subject, search, revision or write guards.
+    const mayReleaseDraft = !panel.hidden && store && agendaTasksReady && !busy && !reviewing && dueTodayDraftHidden();
+    dueTodayFilter.disabled = search.disabled && !mayReleaseDraft;
     dueTodayFilter.setAttribute('aria-pressed', String(dueTodayOnly));
     resetFilters.disabled = search.disabled || filter.disabled || (!dueTodayOnly && subject === '' && search.value === '');
     renameReviewPanel.hidden = renameReview === null;
     content.inert = reviewing;
+    // Existing write-finally paths arrive here after restoring their controls.
+    if (!busy && dueTodayWakeDeferred) {
+      dueTodayWakeDeferred = false;
+      if (!refreshDueTodayView()) scheduleDueTodayWake();
+    }
   };
   const clearSubjectRename = (resetName: boolean) => {
     const wasOpen = renameReview !== null;
@@ -1556,7 +1576,41 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     drawManualRows(today);
   };
 
+  const cancelDueTodayWake = () => {
+    if (dueTodayWake !== undefined) window.clearTimeout(dueTodayWake);
+    dueTodayWake = undefined;
+    dueTodayWakeDeferred = false;
+  };
+  const canRefreshDueToday = () => dueTodayOnly && !panel.hidden && !!store && agendaTasksReady &&
+    document.visibilityState === 'visible';
+  const refreshDueTodayView = () => {
+    if (!canRefreshDueToday() || busy) return false;
+    const today = localDay(new Date());
+    if (today === drawnManualDay) return false;
+    const heldRowFocus = content.contains(document.activeElement);
+    drawManualRows(today);
+    if (heldRowFocus && !dueTodayFilter.disabled) dueTodayFilter.focus();
+    if (dueTodayDraftHidden()) status.textContent = dueTodayDraftMessage;
+    return true;
+  };
+  const scheduleDueTodayWake = () => {
+    cancelDueTodayWake();
+    if (!canRefreshDueToday()) return;
+    if (busy) {
+      dueTodayWakeDeferred = true;
+      return;
+    }
+    const now = new Date();
+    const midnight = new Date(now);
+    midnight.setHours(24, 0, 0, 0);
+    // Calendar midnight is not always 24 hours away (e.g. a DST change).
+    dueTodayWake = window.setTimeout(function wakeDueToday() {
+      dueTodayWake = undefined;
+      if (!refreshDueTodayView()) scheduleDueTodayWake();
+    }, Math.max(1, midnight.getTime() - now.getTime()));
+  };
   const drawManualRows = (today: string) => {
+    drawnManualDay = today;
     drawnSubjectScope = subjectScope();
     const groups = tasksForView(tasks.filter(task => inSubjectScope(task, drawnSubjectScope) &&
       (!dueTodayOnly || matchesToday(task, today))), today);
@@ -1655,6 +1709,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       query ? `Showing ${shown} of ${total} manual deadlines in this subject view.` : '';
     if (searchStatus.textContent !== summary) searchStatus.textContent = summary;
     updateCleanupControls();
+    scheduleDueTodayWake();
   };
 
   search.addEventListener('input', () => {
@@ -1675,6 +1730,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       !panel.contains(dueTodayFilter)) return;
     dueTodayOnly = !dueTodayOnly;
     drawManualRows(localDay(new Date()));
+    if (!dueTodayOnly && status.textContent === dueTodayDraftMessage) status.textContent = '';
   });
   resetFilters.addEventListener('click', () => {
     if (resetFilters.disabled || search.disabled || filter.disabled || panel.hidden ||
@@ -1817,8 +1873,14 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   });
 
   const apply = async (change: DraftAction, focusLabel = '', customSnooze = false) => {
-    if (busy || !store || panel.hidden || cleanupReview || renameReview ||
-      (change.kind !== 'add' && !deadlineInCurrentScope(change.id))) return;
+    if (busy || !store || panel.hidden || cleanupReview || renameReview) return;
+    if (change.kind !== 'add' && !deadlineInCurrentScope(change.id)) {
+      if ((change.kind === 'edit' || customSnooze) && dueTodayDraftHidden()) {
+        refreshDueTodayView();
+        status.textContent = dueTodayDraftMessage;
+      }
+      return;
+    }
     const attempt = session;
     busy = true;
     updateCleanupControls();
@@ -1904,12 +1966,14 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') {
+      cancelDueTodayWake();
       if (renameReview) {
         clearSubjectRename(true);
         status.textContent = 'Rename review closed when this tab was hidden. Nothing was renamed.';
       }
       return;
     }
+    if (!refreshDueTodayView()) scheduleDueTodayWake();
     if (panel.hidden || !store || busy) return;
     const now = new Date();
     if (drawnDay !== localDay(now)) draw();
@@ -2105,6 +2169,8 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       tasks = [];
       appliedQuery = '';
       dueTodayOnly = false;
+      drawnManualDay = '';
+      cancelDueTodayWake();
       search.value = '';
       searchStatus.textContent = '';
       clearSubjectRename(true);

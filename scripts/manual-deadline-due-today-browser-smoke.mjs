@@ -55,13 +55,14 @@ try {
   await add('Synthetic completed', 'Maths', '2027-03-10');
   await add('Synthetic overdue', 'Maths', '2027-03-09');
   await add('Synthetic tomorrow', 'Maths', '2027-03-11');
+  await add('Synthetic following day', 'Maths', '2027-03-12');
   await page.getByRole('button', { name: 'Snooze until tomorrow: Synthetic snoozed', exact: true }).press('Enter');
   await page.getByRole('button', { name: 'Unsnooze: Synthetic snoozed', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Mark done: Synthetic completed', exact: true }).press('Enter');
   await page.getByRole('button', { name: 'Reopen: Synthetic completed', exact: true }).waitFor();
   const stale = await page.getByRole('button', { name: 'Mark done: Synthetic overdue', exact: true }).elementHandle();
   const original = await rows.allTextContents();
-  assert.equal(original.length, 6);
+  assert.equal(original.length, 7);
   await title.fill('Unsaved deadline');
   await draftSubject.fill('Science');
   await due.fill('2027-03-13');
@@ -82,12 +83,32 @@ try {
     }
   });
 
+  await page.evaluate(() => {
+    const set = window.setTimeout;
+    const clear = window.clearTimeout;
+    const wakes = new Map();
+    const probe = { wakes, extraDelay: 0 };
+    globalThis.dueTodayWakeProbe = probe;
+    window.setTimeout = function (callback, delay, ...args) {
+      if (typeof callback !== 'function' || callback.name !== 'wakeDueToday') return set.call(this, callback, delay, ...args);
+      const id = set.call(this, (...invoked) => {
+        wakes.delete(id);
+        callback(...invoked);
+      }, delay + probe.extraDelay, ...args);
+      wakes.set(id, delay);
+      return id;
+    };
+    window.clearTimeout = function (id) { wakes.delete(id); clear.call(this, id); };
+  });
+  const scheduled = () => page.evaluate(() => [...globalThis.dueTodayWakeProbe.wakes.values()]);
   assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
+  assert.deepEqual(await scheduled(), []);
   await search.focus();
   await page.keyboard.press('Tab');
   assert.equal(await toggle.evaluate(node => node === document.activeElement), true);
   await page.keyboard.press('Space');
   assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(await scheduled(), [59 * 60 * 1000]);
   assert.equal(await toggle.evaluate(node => node === document.activeElement), true);
   assert.deepEqual(await rows.allTextContents(), original.filter(text => /atlas|equation/.test(text)));
   await stale.evaluate(button => button.click());
@@ -118,6 +139,7 @@ try {
   await toggle.press('Enter');
   await search.fill('Synthetic');
   await reset.press('Enter');
+  assert.deepEqual(await scheduled(), []);
   assert.equal(await toggle.getAttribute('aria-pressed'), 'false');
   assert.equal(await subject.inputValue(), '');
   assert.equal(await search.inputValue(), '');
@@ -126,12 +148,103 @@ try {
     ['Unsaved deadline', 'Science', '2027-03-13']);
 
   await toggle.press('Enter');
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  assert.deepEqual(await scheduled(), []);
+  await page.evaluate(() => {
+    delete document.visibilityState;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  assert.deepEqual(await scheduled(), [59 * 60 * 1000]);
+
+  await page.getByRole('button', { name: 'Edit: Synthetic atlas', exact: true }).press('Enter');
+  const editor = page.getByRole('form', { name: 'Edit a manual deadline', exact: true });
+  const editTitle = editor.getByLabel('Title', { exact: true });
+  await editTitle.fill('Unsaved edit through midnight');
+  assert.equal(await toggle.isDisabled(), true);
   assert.equal(await page.evaluate(() => new Date().getDate()), 10);
   await page.clock.fastForward(60 * 60 * 1000);
   assert.equal(await page.evaluate(() => new Date().getDate()), 11);
   assert.equal(await page.evaluate(() => new Date().getUTCDate()), 10);
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-  assert.deepEqual(await rows.allTextContents(), original.filter(text => text.includes('tomorrow')));
+  assert.equal(await page.evaluate(() => document.visibilityState), 'visible');
+  assert.deepEqual(await rows.allTextContents(), original.filter(text => text.includes('Synthetic tomorrow ·')),
+    'A continuously visible tab must repaint at local midnight without a visibility event.');
+  assert.equal(await editTitle.inputValue(), 'Unsaved edit through midnight');
+  assert.equal(await editTitle.evaluate(node => node === document.activeElement), true);
+  await editor.getByRole('button', { name: 'Save changes', exact: true }).press('Enter');
+  assert.equal(await page.locator('#draft-status').textContent(), 'Turn off Due today only to finish the open deadline draft.');
+  assert.equal(await toggle.isEnabled(), true);
+  await toggle.press('Enter');
+  assert.equal(await editTitle.inputValue(), 'Unsaved edit through midnight');
+  assert.deepEqual((await rows.allTextContents()).sort(),
+    original.map(text => text.replace(' · Snoozed until 2027-03-11', '')).sort());
+  assert.deepEqual(await scheduled(), []);
+  await editor.getByRole('button', { name: 'Cancel edit', exact: true }).press('Enter');
+
+  await page.evaluate(() => { globalThis.dueTodayWakeProbe.extraDelay = 2 * 60 * 60 * 1000; });
+  await toggle.press('Enter');
+  const staleTomorrow = page.getByRole('button', { name: 'Mark done: Synthetic tomorrow', exact: true });
+  await staleTomorrow.focus();
+  await page.clock.fastForward(24 * 60 * 60 * 1000);
+  assert.equal(await page.evaluate(() => new Date().getDate()), 12);
+  assert.equal(await staleTomorrow.isVisible(), true, 'Fixture deliberately delays the boundary callback.');
+  await staleTomorrow.press('Enter');
+  assert.deepEqual(await rows.allTextContents(), original.filter(text => text.includes('Synthetic following day ·')));
+  assert.equal(await toggle.evaluate(node => node === document.activeElement), true);
+  assert.equal((await scheduled()).length, 1, 'The delayed wake was canceled, leaving one fresh wake.');
+
+  assert.deepEqual(await page.evaluate(() => globalThis.dueTodayStorageCalls), []);
+  await toggle.press('Enter');
+  await page.evaluate(() => {
+    globalThis.dueTodayWakeProbe.extraDelay = 0;
+    const transaction = IDBDatabase.prototype.transaction;
+    const put = IDBObjectStore.prototype.put;
+    let abortReady;
+    globalThis.dueTodayAbortReady = new Promise(resolve => { abortReady = resolve; });
+    IDBObjectStore.prototype.put = function (...args) {
+      globalThis.dueTodayStorageCalls.push('put');
+      return put.apply(this, args);
+    };
+    IDBDatabase.prototype.transaction = function (...args) {
+      const tx = transaction.apply(this, args);
+      if (this.name === 'symind-browser-drafts' && args[1] === 'readwrite') {
+        Object.defineProperty(tx, 'onabort', { configurable: true, set(callback) {
+          tx.addEventListener('abort', event => {
+            globalThis.deliverDueTodayAbort = () => callback.call(tx, event);
+            abortReady();
+          }, { once: true });
+        } });
+        queueMicrotask(() => tx.abort());
+      }
+      return tx;
+    };
+  });
+  await page.clock.setSystemTime(new Date('2027-03-12T12:59:50Z'));
+  await toggle.press('Enter');
+  assert.deepEqual(await scheduled(), [10_000]);
+  const busyRow = page.getByRole('button', { name: 'Mark done: Synthetic following day', exact: true });
+  await busyRow.press('Enter');
+  await page.evaluate(() => globalThis.dueTodayAbortReady);
+  await page.clock.fastForward(10_001);
+  assert.equal(await busyRow.evaluate(node => node === document.activeElement), true,
+    'Rollover may not replace the focused row while the planner operation is pending.');
+  assert.deepEqual(await scheduled(), []);
+  await page.evaluate(() => globalThis.deliverDueTodayAbort());
+  assert.equal(await page.locator('#draft-status').textContent(), 'Could not finish using browser storage. Try refreshing.');
+  assert.equal(await rows.count(), 0);
+  assert.equal(await toggle.evaluate(node => node === document.activeElement), true);
+  assert.equal((await scheduled()).length, 1);
+  assert.deepEqual(await page.evaluate(() => globalThis.dueTodayStorageCalls), ['transaction'],
+    'The explicit synthetic operation began one transaction, aborted before put. Rollover did not touch storage.');
+
+  await toggle.press('Enter');
+  await page.clock.setSystemTime(new Date('2027-04-03T13:00:00Z'));
+  await toggle.press('Enter');
+  assert.deepEqual(await scheduled(), [25 * 60 * 60 * 1000], 'Sydney fall-back day has a 25-hour local midnight boundary.');
+  assert.deepEqual(await Promise.all([title.inputValue(), draftSubject.inputValue(), due.inputValue()]),
+    ['Unsaved deadline', 'Science', '2027-03-13']);
   await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
   await page.getByText(/This tab is locked locally/).waitFor();
   const locked = page.locator('#draft-due-today-only');
@@ -139,12 +252,13 @@ try {
   assert.equal(await locked.isDisabled(), true);
   await locked.dispatchEvent('click');
   assert.equal(await locked.getAttribute('aria-pressed'), 'false');
+  assert.deepEqual(await scheduled(), []);
   assert.equal(await rows.count(), 0);
-  assert.deepEqual(await page.evaluate(() => globalThis.dueTodayStorageCalls), []);
+  assert.deepEqual(await page.evaluate(() => globalThis.dueTodayStorageCalls), ['transaction']);
   assert.deepEqual(requests, []);
   assert.deepEqual(blocked, []);
   assert.deepEqual(errors, []);
-  console.log('Offline Chromium manual deadlines: Due today filter, Sydney rollover, reset/review/lock guards and draft isolation, zero network or storage calls.');
+  console.log('Offline Chromium manual deadlines: Due today filter, continuous Sydney rollover, DST, delayed-callback refusal, draft retention, busy abort, and timer disposal. No network or rollover storage calls.');
 } finally {
   await browser.close();
 }
