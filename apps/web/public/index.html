@@ -11,22 +11,50 @@
     <script type="module" src="/apps/web/src/main.js"></script>
   </head>
   <body>
-    <main>
-      <header>
-        <span class="brand"><span class="brand-mark" aria-hidden="true">S</span><span>Symind<small>Study desk</small></span></span>
+    <svg class="desk-sprite" aria-hidden="true" focusable="false">
+      <symbol id="desk-i-logo" viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M5 5l14 14M19 5 5 19"/><circle cx="12" cy="12" r="5"/></symbol>
+      <symbol id="desk-i-home" viewBox="0 0 24 24"><path d="m3 11 9-8 9 8v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 21v-7h6v7"/></symbol>
+      <symbol id="desk-i-inbox" viewBox="0 0 24 24"><path d="m4 5-2 9v5a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-5l-2-9z"/><path d="M2 14h5l2 3h6l2-3h5"/></symbol>
+      <symbol id="desk-i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></symbol>
+      <symbol id="desk-i-link" viewBox="0 0 24 24"><path d="m10 13 4-4m-7 6-1 1a3.5 3.5 0 0 0 5 5l4-4a3.5 3.5 0 0 0 0-5m2-3 1-1a3.5 3.5 0 0 0-5-5L9 7a3.5 3.5 0 0 0 0 5"/></symbol>
+      <symbol id="desk-i-spark" viewBox="0 0 24 24"><path d="M12 2c0 6-4 10-10 10 6 0 10 4 10 10 0-6 4-10 10-10-6 0-10-4-10-10Z"/></symbol>
+      <symbol id="desk-i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-13 5h3m3 0h2"/></symbol>
+      <symbol id="desk-i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/></symbol>
+      <symbol id="desk-i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    </svg>
+    <header class="desk-topbar">
+      <span class="brand"><span class="brand-mark" aria-hidden="true"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-logo"></use></svg></span><span>Symind<small>Personal study workspace</small></span></span>
+      <span class="desk-crumb" aria-hidden="true"><span></span><strong></strong></span>
+      <div class="desk-topbar-controls">
         <span id="service-status" role="status" tabindex="-1">Checking the Worker…</span>
         <button id="service-recheck" type="button" aria-describedby="service-status" hidden>Recheck Worker status</button>
-      </header>
+        <a class="desk-owner-jump" href="#owner-heading">Owner access</a>
+      </div>
+    </header>
+    <main>
       <div class="desk-layout">
-        <div class="desk-intro">
-      <p id="offline-local-help" hidden>If your manual planner has already opened, keep this tab open to continue working
-        with local drafts. Reloading while offline won't reopen private views. Connected data may be out of date.</p>
       <section class="welcome" aria-labelledby="welcome">
         <p class="eyebrow">Private study workspace</p>
         <h1 id="welcome">A calmer way to keep up.</h1>
         <p>Plan schoolwork, check approved sources, and see what changed between study sessions.</p>
       </section>
-      <section class="owner" aria-labelledby="owner-heading">
+        <div class="desk-rail">
+          <nav id="desk-nav" aria-label="Study desk" hidden>
+            <div class="desk-nav-group">
+              <span class="desk-nav-label" aria-hidden="true">Study</span>
+              <a href="#planner"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-home"></use></svg>Today</a>
+              <a href="#subjects"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-check"></use></svg>Subjects</a>
+              <a href="#inbox"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-inbox"></use></svg>Inbox</a>
+              <a href="#activity"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-clock"></use></svg>Activity</a>
+              <a href="#school-goal"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-target"></use></svg>Goals</a>
+            </div>
+            <div class="desk-nav-group">
+              <span class="desk-nav-label" aria-hidden="true">Workspace</span>
+              <a href="#canvas-connection"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-link"></use></svg>Connections</a>
+              <a href="#calendar-preview"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-calendar"></use></svg>Calendar files</a>
+            </div>
+          </nav>
+      <section class="owner desk-owner" aria-labelledby="owner-heading">
         <h2 id="owner-heading" tabindex="-1">Owner access</h2>
         <p id="owner-status" role="status">Checking sign-in…</p>
         <button id="owner-retry-session" type="button" aria-describedby="owner-status" hidden>Retry session check</button>
@@ -41,34 +69,31 @@
         <button id="owner-logout" type="button" hidden>Sign out</button>
       </section>
         </div>
-      <nav id="desk-nav" aria-label="Study desk" hidden>
-        <span class="desk-nav-label" aria-hidden="true">Study desk</span>
-        <a href="#planner">Today</a>
-        <a href="#subjects">Subjects</a>
-        <a href="#inbox">Inbox</a>
-        <a href="#activity">Activity</a>
-        <a href="#school-goal">Goals</a>
-        <a href="#canvas-connection">Connections</a>
-        <a href="#calendar-preview">Calendar files</a>
-      </nav>
         <div class="desk-content">
-      <section id="inbox" tabindex="-1" class="owner" aria-labelledby="inbox-heading" hidden>
-        <div class="section-heading">
-          <h2 id="inbox-heading">Inbox</h2>
-          <button id="inbox-refresh" type="button">Refresh inbox</button>
-        </div>
-        <p>See what changed in your connected sources. This personal pilot does not send notifications.</p>
-        <p id="inbox-status" role="status"></p>
-        <ul id="inbox-items"></ul>
-        <button id="inbox-more" type="button" hidden>Show older updates</button>
-      </section>
+          <nav class="desk-view-tabs" aria-label="Current section">
+            <span class="desk-view-study">
+              <a href="#planner">Today</a><a href="#inbox">Inbox</a><a href="#school-goal">Goals</a>
+            </span>
+            <span class="desk-view-workspace">
+              <a href="#canvas-connection">Connections</a><a href="#calendar-preview">Calendar files</a>
+            </span>
+          </nav>
+          <div class="desk-main">
+      <p id="offline-local-help" hidden>If your manual planner has already opened, keep this tab open to continue working
+        with local drafts. Reloading while offline won't reopen private views. Connected data may be out of date.</p>
       <section id="planner" tabindex="-1" class="owner" aria-labelledby="planner-heading" hidden>
-        <h2 id="planner-heading">Today and upcoming</h2>
-        <nav id="study-tool-jumps" class="draft-controls" aria-label="Local study tools">
-          <a href="#focus-timer">Focus timer</a>
-          <a href="#practice-target">Practice target</a>
-          <a href="#quick-review">Quick review</a>
-        </nav>
+        <header class="desk-overview-heading">
+          <h1>Study overview</h1>
+          <h2 id="planner-heading">Today and upcoming</h2>
+        </header>
+        <section class="desk-dashboard-section" aria-labelledby="desk-actions-heading">
+          <div class="section-heading desk-board-heading">
+            <h2 id="desk-actions-heading">Study actions</h2>
+            <a class="desk-quiet-link" href="#inbox">View inbox</a>
+          </div>
+          <div class="desk-action-panel">
+            <div class="desk-action-row desk-next-row">
+              <span class="desk-icon-block desk-icon-peach"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-calendar"></use></svg></span>
         <section id="next-study-action" aria-labelledby="next-study-heading">
           <div class="section-heading">
             <h3 id="next-study-heading">Next study action</h3>
@@ -80,6 +105,43 @@
           <p><a id="next-study-details" hidden>View manual plans</a></p>
           <div id="next-study-find"></div>
           <p id="next-study-find-status" role="status"></p>
+        </section>
+            </div>
+            <div class="desk-action-row">
+              <span class="desk-icon-block"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-clock"></use></svg></span>
+              <div><h3>Study queue</h3><p>Review the deadlines you keep in this browser.</p></div>
+              <a class="desk-mini-link" href="#draft-form">Add deadline</a>
+            </div>
+            <div class="desk-action-row">
+              <span class="desk-icon-block desk-icon-mint"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-spark"></use></svg></span>
+              <div><h3>Study tools</h3><p>Focus, track practice, or review questions offline.</p></div>
+        <nav id="study-tool-jumps" class="draft-controls" aria-label="Local study tools">
+          <a href="#focus-timer">Focus timer</a>
+          <a href="#practice-target">Practice target</a>
+          <a href="#quick-review">Quick review</a>
+        </nav>
+            </div>
+          </div>
+        </section>
+        <section class="desk-dashboard-section" aria-labelledby="desk-workspace-heading">
+          <div class="section-heading desk-board-heading"><h2 id="desk-workspace-heading">Workspace</h2></div>
+          <div class="desk-workspace-cards">
+            <article class="desk-workspace-card">
+              <span class="desk-icon-block"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-target"></use></svg></span>
+              <div><h3>Goals</h3><p>Review your deadline check schedule.</p></div>
+              <a class="desk-quiet-link" href="#school-goal">View goals</a>
+            </article>
+            <article class="desk-workspace-card">
+              <span class="desk-icon-block desk-icon-mint"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-link"></use></svg></span>
+              <div><h3>Connections</h3><p>Manage the Canvas feed allowed in this workspace.</p></div>
+              <a class="desk-quiet-link" href="#canvas-connection">Manage sources</a>
+            </article>
+            <article class="desk-workspace-card">
+              <span class="desk-icon-block desk-icon-peach"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-calendar"></use></svg></span>
+              <div><h3>Calendar files</h3><p>Review calendar exports in this browser.</p></div>
+              <a class="desk-quiet-link" href="#calendar-preview">Open calendar files</a>
+            </article>
+          </div>
         </section>
         <section id="weekly-agenda" aria-labelledby="weekly-agenda-heading">
           <h3 id="weekly-agenda-heading">Next 7 days</h3>
@@ -314,7 +376,7 @@
         <p>Manual drafts stay in this browser profile. They are not synced or backed up, and snoozing
           only hides a draft from the due and upcoming lists. It does not send a reminder.</p>
         <p id="draft-capacity" role="status"></p>
-        <form id="draft-form" aria-label="Add a manual deadline">
+        <form id="draft-form" tabindex="-1" aria-label="Add a manual deadline">
           <fieldset disabled>
             <legend>New deadline</legend>
             <div class="draft-fields">
@@ -658,6 +720,16 @@
           <div id="study-block-list"></div>
         </section>
       </section>
+      <section id="inbox" tabindex="-1" class="owner" aria-labelledby="inbox-heading" hidden>
+        <div class="section-heading">
+          <h2 id="inbox-heading">Inbox</h2>
+          <button id="inbox-refresh" type="button">Refresh inbox</button>
+        </div>
+        <p>See what changed in your connected sources. This personal pilot does not send notifications.</p>
+        <p id="inbox-status" role="status"></p>
+        <ul id="inbox-items"></ul>
+        <button id="inbox-more" type="button" hidden>Show older updates</button>
+      </section>
       <section id="canvas-connection" tabindex="-1" class="owner" aria-labelledby="canvas-heading" hidden>
         <h2 id="canvas-heading">Canvas calendar</h2>
         <p id="canvas-help">Save the private calendar feed link for this deployment’s approved Canvas school.
@@ -755,6 +827,7 @@
           <ol id="manual-deadline-activity-items"></ol>
         </section>
       </section>
+          </div>
         </div>
       </div>
     </main>

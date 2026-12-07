@@ -124,7 +124,7 @@ try {
   await activity.getByRole('button', { name: 'Refresh activity' }).click();
   await activity.getByText('No deadline changes', { exact: true }).waitFor();
   const inbox = page.locator('#inbox');
-  await page.getByRole('link', { name: 'Inbox', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Study desk', exact: true }).getByRole('link', { name: 'Inbox', exact: true }).click();
   const notice = inbox.getByRole('heading', { name: 'Deadline moved: <em>Synthetic maths</em>' });
   await notice.waitFor();
   assert.equal(await notice.locator('em').count(), 0);
@@ -264,13 +264,25 @@ try {
   page.on('request', observeNavigation);
   try {
     const layout = () => desk.evaluate(nav => {
-      const content = document.querySelector('.desk-content').getBoundingClientRect();
-      const intro = document.querySelector('.desk-intro').getBoundingClientRect();
-      const rail = nav.getBoundingClientRect();
+      const box = selector => document.querySelector(selector).getBoundingClientRect();
+      const content = box('.desk-content');
+      const planner = box('#planner');
+      const heading = box('.desk-overview-heading h1');
+      const topbar = box('.desk-topbar');
+      const tabs = box('.desk-view-tabs');
+      const rail = nav.closest('.desk-rail');
+      const railStyle = getComputedStyle(rail);
+      const frame = railStyle.display === 'contents' ? nav.getBoundingClientRect() : rail.getBoundingClientRect();
       const links = [...nav.querySelectorAll('a')].map(link => link.getBoundingClientRect());
       return {
-        position: getComputedStyle(nav).position, width: rail.width, top: rail.top, bottom: rail.bottom,
-        right: rail.right, contentLeft: content.left, contentTop: content.top, introLeft: intro.left,
+        position: railStyle.display === 'contents' ? getComputedStyle(nav).position : railStyle.position,
+        width: frame.width, top: frame.top, bottom: frame.bottom, left: frame.left, right: frame.right,
+        contentLeft: content.left, contentTop: content.top, plannerLeft: planner.left,
+        headingTop: heading.top, headingFont: getComputedStyle(document.querySelector('.desk-overview-heading h1')).fontSize,
+        headerHeight: topbar.height, headerWidth: topbar.width, headerTop: topbar.top, tabsHeight: tabs.height,
+        workspaceColor: getComputedStyle(document.querySelector('.desk-layout')).backgroundColor,
+        workspaceRadius: getComputedStyle(document.querySelector('.desk-layout')).borderTopLeftRadius,
+        cardColumns: getComputedStyle(document.querySelector('.desk-workspace-cards')).gridTemplateColumns.split(' ').length,
         linkColumns: new Set(links.map(link => link.left)).size, linkRows: new Set(links.map(link => link.top)).size,
         linksFit: links.every(link => link.left >= 0 && link.right <= innerWidth),
         viewportHeight: innerHeight, viewportWidth: innerWidth,
@@ -282,13 +294,35 @@ try {
       assert.equal(await desk.getByRole('link').evaluateAll(links =>
         links.filter(link => getComputedStyle(link).backgroundColor === 'rgb(230, 238, 252)').length), 1);
     };
+    await page.setViewportSize({ width: 1360, height: 1000 });
+    await page.evaluate(() => window.scrollTo(0, 0));
     const desktop = await layout();
-    assert.equal(desktop.viewportWidth, 1280);
-    assert.equal(desktop.position, 'sticky');
-    assert.equal(desktop.width, 234);
-    assert.ok(desktop.right < desktop.contentLeft && desktop.right < desktop.introLeft);
+    assert.equal(desktop.viewportWidth, 1360);
+    assert.equal(desktop.position, 'fixed');
+    assert.deepEqual([desktop.left, desktop.top, desktop.width, desktop.right], [0, 67, 234, 234]);
+    assert.deepEqual([desktop.headerTop, desktop.headerWidth, desktop.headerHeight], [0, 1360, 67]);
+    assert.deepEqual([desktop.contentLeft, desktop.contentTop, desktop.tabsHeight], [234, 67, 50]);
+    assert.deepEqual([desktop.plannerLeft, desktop.headingTop, desktop.headingFont], [288, 150, '42.4px']);
+    assert.equal(desktop.workspaceColor, 'rgb(255, 255, 255)');
+    assert.equal(desktop.workspaceRadius, '8px');
+    assert.equal(desktop.cardColumns, 3);
     assert.equal(desktop.linkColumns, 1);
     assert.equal(desktop.linkRows, 7);
+    assert.equal(await page.getByRole('heading', { name: 'Study overview', exact: true }).isVisible(), true);
+    assert.equal(await page.getByRole('heading', { name: 'A calmer way to keep up.', exact: true }).isVisible(), false);
+    assert.deepEqual(await page.locator('.desk-workspace-card h3').allTextContents(), ['Goals', 'Connections', 'Calendar files']);
+    assert.equal(await page.locator('.desk-owner #owner-lock-help').isVisible(), true);
+    assert.equal(await page.locator('.desk-owner #owner-lock').isVisible(), true);
+    const tabs = page.getByRole('navigation', { name: 'Current section', exact: true });
+    assert.deepEqual(await tabs.getByRole('link').allTextContents(), ['Today', 'Inbox', 'Goals']);
+
+    await page.setViewportSize({ width: 960, height: 800 });
+    const medium = await layout();
+    assert.deepEqual([medium.left, medium.top, medium.width, medium.contentLeft], [0, 67, 192, 192]);
+    await page.emulateMedia({ colorScheme: 'dark' });
+    assert.equal((await layout()).workspaceColor, 'rgb(27, 32, 41)');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.setViewportSize({ width: 1360, height: 1000 });
 
     const links = await desk.getByRole('link').evaluateAll(links => links.map(link => {
       const href = link.getAttribute('href');
@@ -312,21 +346,43 @@ try {
     assert.equal(await inboxRegion.getByRole('button', { name: 'Refresh inbox' }).evaluate(element =>
       document.activeElement === element), true);
     await selected('Inbox');
+    assert.equal(await tabs.getByRole('link', { name: 'Inbox', exact: true }).evaluate(link =>
+      getComputedStyle(link).borderBottomColor), 'rgb(36, 87, 175)');
+    const actions = page.getByRole('region', { name: 'Study actions', exact: true });
+    await actions.getByRole('link', { name: 'Add deadline', exact: true }).press('Enter');
+    await page.waitForURL(url => url.hash === '#draft-form');
+    await assertFocused(page.getByRole('form', { name: 'Add a manual deadline', exact: true }));
+    await selected('Today');
+    await tabs.getByRole('link', { name: 'Inbox', exact: true }).press('Enter');
+    await page.waitForURL(url => url.hash === '#inbox');
+    await assertFocused(inboxRegion);
     await desk.getByRole('link', { name: 'Activity', exact: true }).press('Enter');
     await page.waitForURL(url => url.hash === '#activity');
     await assertFocused(page.getByRole('region', { name: 'Activity', exact: true }));
     await selected('Activity');
     const lower = await layout();
-    assert.ok(lower.top >= 0 && lower.bottom <= lower.viewportHeight, 'Keep the rail visible beside a distant section.');
+    assert.deepEqual([lower.top, lower.bottom, lower.headerTop], [67, lower.viewportHeight, 0],
+      'Keep the full-height rail and topbar fixed beside a distant section.');
     await page.goBack();
     await page.waitForURL(url => url.hash === '#inbox');
     await selected('Inbox');
 
-    await page.setViewportSize({ width: 320, height: 720 });
-    const compact = await layout();
-    assert.equal(compact.position, 'static');
-    assert.ok(compact.bottom <= compact.contentTop && compact.linkRows > 1 && compact.linkColumns > 1 &&
-      compact.linksFit, 'At 320px the visible links wrap above, not beside, the content.');
+    for (const width of [850, 390, 320]) {
+      await page.setViewportSize({ width, height: 720 });
+      const compact = await layout();
+      assert.equal(compact.position, 'static');
+      assert.equal(compact.left, 0);
+      assert.equal(compact.contentLeft, 0);
+      assert.equal(compact.tabsHeight, 0);
+      assert.equal(compact.headerHeight, 58);
+      assert.ok(compact.bottom <= compact.contentTop && compact.linkColumns > 1 && compact.linksFit,
+        'Compact navigation belongs above the actual workspace and fits its viewport.');
+      if (width <= 390) {
+        assert.equal(compact.plannerLeft, 14);
+        assert.equal(compact.cardColumns, 1);
+        assert.ok(compact.linkRows > 1, 'The rail must wrap without cropping labels at phone widths.');
+      }
+    }
     await assertNarrowOwnerReflow(page, [desk]);
     await desk.getByRole('link', { name: 'Subjects', exact: true }).press('Enter');
     await page.waitForURL(url => url.hash === '#subjects');
@@ -336,6 +392,11 @@ try {
     await page.locator('#study-tool-jumps').getByRole('link', { name: 'Practice target', exact: true }).press('Enter');
     await page.waitForURL(url => url.hash === '#practice-target');
     await selected('Today');
+    await page.getByRole('link', { name: 'Owner access', exact: true }).press('Enter');
+    await page.waitForURL(url => url.hash === '#owner-heading');
+    await assertFocused(page.getByRole('heading', { name: 'Owner access', exact: true }));
+    assert.equal(await page.getByRole('button', { name: 'Lock this tab', exact: true }).isVisible(), true);
+    assert.equal(await page.getByRole('button', { name: 'Sign out', exact: true }).isVisible(), true);
     await page.setViewportSize({ width: 1280, height: 720 });
     await desk.getByRole('link', { name: 'Inbox', exact: true }).press('Enter');
     assert.equal(await navStorage.evaluate(probe => probe.count()), 0);
@@ -346,7 +407,7 @@ try {
     await navStorage.dispose();
     await page.setViewportSize({ width: 1280, height: 720 });
   }
-  console.log('Browser Study desk: desktop sticky rail, wrapped 320px navigation, native focus/history, visual current location, and zero I/O.');
+  console.log('Browser Study desk: UI Lab header, fixed rail and real Today first fold; desktop/compact geometry, keyboard/history, dark colors and zero I/O.');
 
   const calendar = page.locator('#calendar-preview');
   const calendarFile = calendar.getByLabel('Choose a calendar export');
