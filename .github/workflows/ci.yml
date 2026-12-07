@@ -1,5 +1,8 @@
 name: Local build and test
-on: [pull_request, push]
+on:
+  pull_request:
+  push:
+    branches-ignore: [dot/capture-symind-aa98ad3]
 permissions:
   contents: read
 jobs:

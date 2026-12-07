@@ -14,6 +14,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          fetch-depth: 8
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -23,7 +24,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = aa98ad303d5bade04d82cc5ad5e55256f777fe07
+          git merge-base --is-ancestor aa98ad303d5bade04d82cc5ad5e55256f777fe07 HEAD
+          test "$(git diff --name-only aa98ad303d5bade04d82cc5ad5e55256f777fe07 HEAD)" = "$(printf '%s\n' '.github/workflows/capture-symind-aa98ad3.yml' '.github/workflows/ci.yml' 'tests/fixtures/current-symind-synthetic-preview.html.gz')"
           node --input-type=module <<'RENDER'
           import fs from 'node:fs';
           import { createHash } from 'node:crypto';
