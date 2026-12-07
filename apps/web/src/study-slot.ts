@@ -144,6 +144,7 @@ type ManualWeekPlan = NonNullable<ReturnType<typeof previewManualStudyWeek>>;
 type WeekSnapshot = {
   plan: ManualWeekPlan; hours: StudyHours; blocks: StudyBlock[]; duration: number; skipDay: string; effort: EffortOverride[];
 };
+type WeeklySelection = { snapshot: WeekSnapshot; kept: readonly string[] };
 type SaveWeek = (review: ReviewedStudyWeek, mayWrite: () => boolean) =>
   Promise<'added' | 'stale' | 'capacity' | 'invalid' | 'blocked' | 'failed'>;
 
@@ -222,8 +223,16 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
   let hours: StudyHours | null | undefined;
   let blocks: StudyBlock[] | undefined;
   let failed = false;
+  const keptStatus = document.createElement('p');
+  keptStatus.id = 'manual-week-kept-status';
+  keptStatus.setAttribute('role', 'status');
+  keptStatus.hidden = true;
+  results.after(keptStatus);
   let shown: WeekSnapshot | null = null;
-  let reviewed: WeekSnapshot | null = null;
+  let reviewed: WeeklySelection | null = null;
+  let keepRows: { row: HTMLLIElement; input: HTMLInputElement; deadlineId: string }[] = [];
+  const keptIds = () => keepRows.filter(({ row, input }) =>
+    row.parentElement === results && row.contains(input) && input.checked).map(({ deadlineId }) => deadlineId);
   let pending: object | null = null;
   let firstSkipDate = '';
   let choiceRows: { row: HTMLLIElement; input: HTMLInputElement; task: DraftTask }[] = [];
@@ -301,7 +310,13 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     explain.hidden = !shown?.plan.some(row => row.slot === null);
     explain.disabled = explain.hidden || reviewed !== null || pending !== null;
     openReview.hidden = !shown?.plan.some(row => row.slot !== null);
-    openReview.disabled = openReview.hidden || reviewed !== null || pending !== null;
+    const kept = keptIds().length;
+    openReview.disabled = openReview.hidden || kept === 0 || reviewed !== null || pending !== null;
+    for (const { input } of keepRows) input.disabled = pending !== null;
+    keptStatus.hidden = keepRows.length === 0;
+    keptStatus.textContent = !keepRows.length ? '' : kept ?
+      `${kept} of ${keepRows.length} fitted sessions selected to review.` :
+      'Select at least one fitted session to review. Nothing was added.';
     reviewPanel.hidden = reviewed === null;
     cancel.disabled = pending !== null;
     confirm.disabled = pending !== null;
@@ -314,6 +329,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
   };
   const clearResult = (message = '') => {
     shown = null;
+    keepRows = [];
     hideExplanation();
     closeReview();
     results.replaceChildren();
@@ -328,6 +344,11 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
       effort.every((entry, index) => entry.deadlineId === snapshot.effort[index]?.deadlineId &&
         entry.minutes === snapshot.effort[index]?.minutes) &&
       manualWeekIsCurrent(snapshot.plan, snapshot.hours, snapshot.blocks, snapshot.duration, now, snapshot.skipDay, effort);
+  };
+  const isReviewed = (review: WeeklySelection) => {
+    const kept = keptIds();
+    return reviewed === review && kept.length > 0 && kept.length === review.kept.length &&
+      kept.every((id, index) => id === review.kept[index]) && current(review.snapshot);
   };
   const refresh = () => {
     const previous = new Set(selection());
@@ -415,15 +436,34 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
       effort,
     };
     const snapshot = shown;
+    keepRows = [];
     const rows = plan.map(({ task, slot }) => {
       const li = document.createElement('li');
       const description = slot ? `${slot.day} · ${slot.start}–${slot.end} local time` : 'No session fit before the due date.';
-      li.textContent = `${task.title} · Due ${task.dueDate} · ${description}${requestedMinutes(snapshot, task)}`;
+      const text = `${task.title} · Due ${task.dueDate} · ${description}${requestedMinutes(snapshot, task)}`;
+      if (slot) {
+        const label = document.createElement('label');
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = true;
+        input.setAttribute('aria-label', 'Keep suggested session: ' + text);
+        const canSelect = () => shown === snapshot && !panel.hidden && !pending && !input.disabled &&
+          document.visibilityState === 'visible' && li.parentElement === results && li.contains(input);
+        input.addEventListener('click', event => { if (!canSelect()) event.preventDefault(); });
+        input.addEventListener('change', () => {
+          if (!canSelect()) return;
+          if (reviewed) closeReview();
+          else updateReview();
+        });
+        label.append(input, text);
+        li.append(label);
+        keepRows.push({ row: li, input, deadlineId: task.id });
+      } else li.textContent = text;
       return li;
     });
     hideExplanation();
-    closeReview();
     results.replaceChildren(...rows);
+    closeReview();
     const checked = wallTime(now.getHours() * 60 + now.getMinutes());
     status.textContent = `Suggested ${placed} of ${plan.length} sessions. ${plan.length - placed} did not fit. ` +
       (skipDay ? `Skipped ${skipDay}. ` : '') + `Checked ${localDay(now)} at ${checked} local time. Nothing was added.`;
@@ -461,16 +501,19 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     const snapshot = shown;
     if (!snapshot || openReview.disabled || openReview.hidden) return;
     if (!current(snapshot)) { clearResult(stale); status.focus(); return; }
+    const included = keptIds();
     const items = snapshot.plan.flatMap(({ task, slot }) => {
-      if (!slot) return [];
+      if (!slot || !included.includes(task.id)) return [];
       const item = document.createElement('li');
       item.textContent = `${task.title} · ${slot.day} · ${slot.start}–${slot.end} local time${requestedMinutes(snapshot, task)}`;
       return [item];
     });
     if (!items.length) return;
-    reviewed = snapshot;
+    reviewed = { snapshot, kept: included };
+    const unchecked = keepRows.length - items.length;
     reviewScope.textContent = `Add ${items.length} manual study block(s) to this browser only. ` +
-      `${snapshot.plan.length - items.length} requested session(s) that did not fit will not be added.` +
+      `${snapshot.plan.length - keepRows.length} requested session(s) that did not fit will not be added.` +
+      (unchecked ? ` ${unchecked} fitted suggestion(s) left unchecked will not be added.` : '') +
       (snapshot.skipDay ? ` Skipped ${snapshot.skipDay} for this preview.` : '');
     reviewRows.replaceChildren(...items);
     updateReview();
@@ -482,19 +525,19 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     openReview.focus();
   });
   confirm.addEventListener('click', async () => {
-    const snapshot = reviewed;
-    if (panel.hidden || !snapshot || pending || reviewPanel.hidden) return;
-    if (!current(snapshot)) { clearResult(stale); status.focus(); return; }
+    const review = reviewed;
+    if (panel.hidden || !review || pending || reviewPanel.hidden) return;
+    if (!isReviewed(review)) { clearResult(stale); status.focus(); return; }
+    const { snapshot, kept } = review;
     const token = {};
     pending = token;
     updateReview();
     try {
-      const sessions = snapshot.plan.flatMap(({ task, slot }) => slot ? [{
+      const sessions = snapshot.plan.flatMap(({ task, slot }) => slot && kept.includes(task.id) ? [{
         deadlineId: task.id, block: { id: crypto.randomUUID(), title: task.title, day: slot.day, start: slot.start, end: slot.end },
       }] : []);
       const result = await save({ selected: snapshot.plan.map(row => row.task), hours: snapshot.hours,
-        existingBlocks: snapshot.blocks, sessions }, () => pending === token && reviewed === snapshot &&
-          !reviewPanel.hidden && current(snapshot));
+        existingBlocks: snapshot.blocks, sessions }, () => pending === token && !reviewPanel.hidden && isReviewed(review));
       if (pending !== token || panel.hidden || document.visibilityState !== 'visible') return;
       if (result === 'added') {
         clearResult(`Added ${sessions.length} manual study block(s) in this browser. No calendar was changed.`);

@@ -3606,7 +3606,7 @@ try {
 
     const week = weekPage.getByRole('region', { name: 'Preview a manual study week', exact: true });
     const preview = week.getByRole('button', { name: 'Preview manual week', exact: true });
-    const options = week.getByRole('checkbox');
+    const options = week.locator('#manual-week-choices').getByRole('checkbox');
     const minutes = week.getByRole('spinbutton', { name: 'Minutes per deadline (5–120)', exact: true });
     const effort = week.getByRole('region', { name: 'Optional time per deadline', exact: true });
     const efforts = effort.getByRole('spinbutton');
@@ -4014,13 +4014,109 @@ try {
     assert.equal(await weekPage.locator('#study-block-list li').count(), 3);
     assert.equal(await skipDate.inputValue(), '', 'Reload does not keep the reviewed exclusion.');
     assert.deepEqual(await efforts.evaluateAll(inputs => inputs.map(input => input.value)), ['', '']);
+    await weekContext.setOffline(true);
+    await weekPage.getByText('Browser offline', { exact: true }).waitFor();
+    assert.equal(await weekPage.evaluate(() => navigator.onLine), false);
+    const kept = week.locator('#manual-week-results').getByRole('checkbox');
+    const keptStatus = week.locator('#manual-week-kept-status');
+    requests.length = 0;
+    weekPage.on('request', observe);
+    const keepTrace = await weekPage.evaluateHandle(() => {
+      const open = IDBFactory.prototype.open;
+      const transaction = IDBDatabase.prototype.transaction;
+      const calls = [];
+      IDBFactory.prototype.open = function (...args) { calls.push('open'); return open.apply(this, args); };
+      IDBDatabase.prototype.transaction = function (target, mode, ...args) {
+        calls.push(mode ?? 'readonly');
+        return transaction.call(this, target, mode, ...args);
+      };
+      return { calls, restore() {
+        IDBFactory.prototype.open = open;
+        IDBDatabase.prototype.transaction = transaction;
+      } };
+    });
+    try {
+      await minutes.fill('10');
+      await title.fill('Synthetic unsaved block while choosing sessions');
+      await preview.press('Enter');
+      await assertFocused(status);
+      await weekPage.keyboard.press('Tab');
+      await assertFocused(kept.first());
+      const promised = [
+        'Synthetic second weekly deadline · Due 2027-03-11 · 2027-03-10 · 09:15–09:25 local time',
+        'Synthetic third weekly deadline · Due 2027-03-11 · 2027-03-10 · 10:15–10:25 local time',
+      ];
+      assert.deepEqual(await rows.allTextContents(), promised);
+      assert.deepEqual(await kept.evaluateAll(inputs => inputs.map(input => input.checked)), [true, true]);
+      assert.equal(await kept.first().getAttribute('aria-label'), 'Keep suggested session: ' + promised[0]);
+      await assertNarrowOwnerReflow(weekPage, [week, rows.first(), keptStatus]);
+      const oldChoice = await kept.first().elementHandle();
+      assert.ok(oldChoice);
+
+      await kept.first().press('Space');
+      await kept.last().press('Space');
+      await keptStatus.getByText('Select at least one fitted session to review. Nothing was added.', { exact: true }).waitFor();
+      assert.equal(await reviewOpen.isDisabled(), true);
+      await reviewOpen.dispatchEvent('click');
+      assert.equal(await review.isVisible(), false);
+      assert.deepEqual(await rows.allTextContents(), promised);
+
+      await kept.last().press('Space');
+      await reviewOpen.press('Enter');
+      await assertFocused(cancel);
+      const reviewedText = 'Synthetic third weekly deadline · 2027-03-10 · 10:15–10:25 local time';
+      assert.deepEqual(await review.getByRole('listitem').allTextContents(), [reviewedText]);
+      await review.getByText(/1 fitted suggestion\(s\) left unchecked will not be added\./).waitFor();
+      await kept.first().press('Space');
+      await assertFocused(kept.first());
+      assert.equal(await review.isVisible(), false);
+      await weekPage.locator('#manual-week-review-confirm').dispatchEvent('click');
+      assert.equal(await title.inputValue(), 'Synthetic unsaved block while choosing sessions');
+
+      await preview.press('Enter');
+      await oldChoice.evaluate(input => input.click());
+      await oldChoice.dispose();
+      assert.deepEqual(await kept.evaluateAll(inputs => inputs.map(input => input.checked)), [true, true]);
+      await kept.first().press('Space');
+      await reviewOpen.press('Enter');
+      assert.deepEqual(await review.getByRole('listitem').allTextContents(), [reviewedText]);
+      await kept.first().evaluate(input => { input.checked = true; });
+      await confirm.press('Enter');
+      await status.getByText('The reviewed plan is no longer current. Nothing was added. Preview it again.', { exact: true }).waitFor();
+      assert.equal(await rows.count(), 0);
+      assert.deepEqual(await keepTrace.evaluate(trace => trace.calls), []);
+
+      await title.fill('');
+      await preview.press('Enter');
+      await kept.first().press('Space');
+      await reviewOpen.press('Enter');
+      assert.deepEqual(await review.getByRole('listitem').allTextContents(), [reviewedText]);
+      assert.deepEqual(await keepTrace.evaluate(trace => trace.calls), []);
+      await confirm.press('Enter');
+      await status.getByText('Added 1 manual study block(s) in this browser. No calendar was changed.', { exact: true }).waitFor();
+      const saved = weekPage.locator('#study-block-list');
+      assert.equal(await saved.locator('li').count(), 4);
+      await saved.getByText('Synthetic third weekly deadline · 2027-03-10 · 10:15–10:25', { exact: false }).waitFor();
+      assert.equal(await saved.getByText(/09:15–09:25/).count(), 0);
+      assert.deepEqual(await keepTrace.evaluate(trace => trace.calls), ['readwrite']);
+      assert.deepEqual(requests, []);
+    } finally {
+      weekPage.off('request', observe);
+      await keepTrace.evaluate(trace => trace.restore());
+      await keepTrace.dispose();
+      await weekContext.setOffline(false);
+    }
     await skipDate.selectOption('2027-03-11');
     await minutes.fill('5');
     await efforts.nth(0).fill('10');
     await preview.press('Enter');
+    await kept.first().press('Space');
     await reviewOpen.press('Enter');
     {
       await search.fill('synthetic private filter');
+      assert.equal(await review.isVisible(), true);
+      const beforeKeepLock = await kept.last().elementHandle();
+      assert.ok(beforeKeepLock);
       const beforeLock = await options.first().elementHandle();
       assert.ok(beforeLock);
       requests.length = 0;
@@ -4029,12 +4125,16 @@ try {
         await weekPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
         await beforeLock.evaluate(input => input.click());
         await beforeLock.dispose();
+        await beforeKeepLock.evaluate(input => input.click());
+        await beforeKeepLock.dispose();
         assert.equal(await weekPage.locator('#manual-week-search').inputValue(), '');
         assert.equal(await weekPage.locator('#manual-week-choices input:checked').count(), 0);
         await weekPage.locator('#manual-week-review-confirm').dispatchEvent('click');
         await weekPage.locator('#manual-week-explain').dispatchEvent('click');
         await assertOwnerPresentationCleared(weekPage);
         assert.equal(await weekPage.locator('#manual-week-explanation').evaluate(element => element.hidden), true);
+        assert.equal(await weekPage.locator('#manual-week-results input').count(), 0);
+        assert.equal(await keptStatus.textContent(), '');
         assert.equal(await weekPage.locator('#manual-week-minutes').inputValue(), '25');
         assert.equal(await weekPage.locator('#manual-week-skip-date').inputValue(), '');
         assert.deepEqual(requests, []);
