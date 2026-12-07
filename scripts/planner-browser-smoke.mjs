@@ -39,7 +39,8 @@ async function assertOwnerPresentationCleared(page) {
     'manual-planner-restore-more-blocks', 'manual-planner-restore-hours',
     'calendar-items', 'canvas-status', 'goal-status', 'goal-review-schedule', 'goal-review-dispatch',
     'today-canvas-deadlines', 'today-canvas-freshness',
-    'inbox-items', 'activity-items', 'focus-status', 'practice-target-label', 'practice-target-status',
+    'inbox-items', 'activity-items', 'desk-recent-checks-status', 'desk-recent-checks-items',
+    'focus-status', 'practice-target-label', 'practice-target-status',
     'quick-review-prompt', 'quick-review-answer', 'quick-review-status']) {
     assert.equal(await page.locator('#' + item).textContent(), '', 'Owner content must be cleared: ' + item);
   }
@@ -9064,6 +9065,144 @@ try {
   } finally {
     await deniedStorage.close();
   }
+  const deskChecksContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  try {
+    const deskPage = await deskChecksContext.newPage();
+    deskPage.setDefaultTimeout(8_000);
+    await deskPage.addInitScript(path => {
+      const original = window.fetch;
+      const open = IDBFactory.prototype.open;
+      const transaction = IDBDatabase.prototype.transaction;
+      const probe = { storage: 0, hold: false, release: null, released: false };
+      window.deskChecksProbe = probe;
+      IDBFactory.prototype.open = function (...args) { probe.storage++; return open.apply(this, args); };
+      IDBDatabase.prototype.transaction = function (...args) { probe.storage++; return transaction.apply(this, args); };
+      window.fetch = async (...args) => {
+        const response = await original(...args);
+        if (args[0] === path && probe.hold) {
+          probe.hold = false;
+          const json = response.json.bind(response);
+          response.json = async () => {
+            const value = await json();
+            await new Promise(resolve => { probe.release = resolve; });
+            probe.released = true;
+            return value;
+          };
+        }
+        return response;
+      };
+    }, activityApi);
+    const requests = [], blocked = [];
+    const scheduledAt = Date.parse('2027-03-12T12:00:00Z');
+    const entries = ['quiet', 'updated', 'source_failed'].map((outcome, i) => ({
+      outcome, scheduledAt: scheduledAt - i * 86_400_000, finishedAt: scheduledAt - i * 86_400_000 + 300_000,
+    }));
+    const rows = { status: 200, json: { entries } };
+    const empty = { status: 200, json: { entries: [] } };
+    let response = empty;
+    await deskChecksContext.route('**/*', route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const method = request.method();
+      if (url.origin !== origin || (url.pathname.startsWith('/api/') && !allowed.has(url.pathname)) ||
+          (method !== 'GET' && !(method === 'POST' && url.pathname === '/api/owner/login'))) {
+        blocked.push([method, url.pathname]);
+        return route.abort();
+      }
+      if (url.pathname.startsWith('/api/')) requests.push([method, url.pathname]);
+      return url.pathname === activityApi ? route.fulfill(response) : route.continue();
+    });
+    await deskPage.goto(origin);
+    await deskPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    await deskPage.getByText('Worker connected', { exact: true }).waitFor();
+    const card = deskPage.getByRole('region', { name: 'Recent Canvas checks', exact: true });
+    const summaryItems = deskPage.locator('#desk-recent-checks-items');
+    const summaryStatus = deskPage.locator('#desk-recent-checks-status');
+    assert.equal(await card.count(), 0);
+    assert.equal(await summaryItems.textContent(), '');
+    assert.equal(requests.filter(([, path]) => path === activityApi).length, 0);
+
+    const ownerReads = [canvasApi, goalApi, inboxApi, activityApi, todayApi];
+    await deskPage.getByLabel('Owner access token').fill(token);
+    const beforeSignIn = requests.length;
+    const replies = ownerReads.map(path => deskPage.waitForResponse(reply => reply.url() === origin + path &&
+      reply.request().method() === 'GET'));
+    await deskPage.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+    for (const reply of await Promise.all(replies)) assert.equal(await reply.finished(), null);
+    await card.getByText('No scheduled Canvas checks yet.', { exact: true }).waitFor();
+    await deskPage.getByText('Manual deadlines in this browser: 0 of 200 saved, including completed and snoozed. Last loaded count.',
+      { exact: true }).waitFor();
+    await deskPage.getByText('Manual study blocks in this browser: 0 of 100 saved. Last loaded count.',
+      { exact: true }).waitFor();
+    await deskPage.locator('#study-hours-form fieldset:enabled').waitFor();
+    assert.deepEqual(requests.slice(beforeSignIn).toSorted(),
+      [['POST', '/api/owner/login'], ...ownerReads.map(path => ['GET', path])].toSorted());
+    const storage = () => deskPage.evaluate(() => window.deskChecksProbe.storage);
+    const initialStorage = await storage();
+    const history = deskPage.getByRole('region', { name: 'Activity', exact: true });
+    const refresh = history.getByRole('button', { name: 'Refresh activity', exact: true });
+    const results = () => summaryItems.locator('li strong').allTextContents();
+    const read = async (next, witness) => {
+      response = next;
+      const before = requests.length;
+      const reply = deskPage.waitForResponse(r => r.url() === origin + activityApi && r.request().method() === 'GET');
+      await refresh.press('Enter');
+      assert.equal((await reply).status(), next.status);
+      await witness();
+      assert.deepEqual(requests.slice(before), [['GET', activityApi]]);
+    };
+    const noChange = 'No deadline changes';
+    const updated = 'Deadline update added to Inbox';
+    const present = () => card.getByText(updated, { exact: true }).waitFor();
+    const unavailable = { status: 503, json: {} };
+    await read(unavailable, () => card.getByText('Could not refresh. The last loaded history was empty.', { exact: true }).waitFor());
+    assert.equal(await summaryItems.textContent(), '');
+    await read(rows, present);
+    assert.deepEqual(await results(), [noChange, updated]);
+    assert.deepEqual(await summaryItems.locator('time').evaluateAll(times => times.map(time => time.dateTime)),
+      entries.slice(0, 2).map(entry => new Date(entry.scheduledAt).toISOString()));
+    assert.equal(await history.locator('#activity-items > li').count(), 3);
+    assert.equal(await summaryStatus.textContent(), '');
+    const beforeNavigation = requests.length;
+    await deskPage.setViewportSize({ width: 320, height: 780 });
+    await assertNarrowOwnerReflow(deskPage, [card, summaryItems]);
+    await card.getByRole('link', { name: 'View all activity', exact: true }).press('Enter');
+    await deskPage.waitForURL(url => url.hash === '#activity');
+    await assertFocused(history);
+    await history.getByLabel('Filter scheduled checks').selectOption('problems');
+    assert.deepEqual(await results(), [noChange, updated]);
+    assert.equal(await history.locator('#activity-items > li').count(), 1);
+    assert.deepEqual(requests.slice(beforeNavigation), []);
+
+    await read(unavailable, () => card.getByText('Could not refresh. Showing the last loaded checks.', { exact: true }).waitFor());
+    assert.deepEqual(await results(), [noChange, updated]);
+    await read({ status: 401, json: {} }, () =>
+      card.getByText('Sign in again to see recent Canvas checks.', { exact: true }).waitFor());
+    assert.equal(await summaryItems.textContent(), '');
+    await read(unavailable, () => card.getByText('Could not load recent Canvas checks.', { exact: true }).waitFor());
+    assert.equal(await summaryItems.textContent(), '');
+    await read(rows, present);
+    await deskPage.evaluate(() => { window.deskChecksProbe.hold = true; });
+    const beforeHold = requests.length;
+    await refresh.press('Enter');
+    await deskPage.waitForFunction(() => typeof window.deskChecksProbe.release === 'function');
+    assert.deepEqual(requests.slice(beforeHold), [['GET', activityApi]]);
+    const beforeLock = requests.length;
+    await deskPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await assertOwnerPresentationCleared(deskPage);
+    await deskPage.evaluate(() => window.deskChecksProbe.release());
+    await deskPage.waitForFunction(() => window.deskChecksProbe.released);
+    assert.equal(await card.count(), 0);
+    assert.equal(await summaryItems.textContent(), '');
+    assert.equal(await summaryStatus.textContent(), '');
+    assert.deepEqual(requests.slice(beforeLock), []);
+    assert.deepEqual(blocked, []);
+    assert.equal(await storage(), initialStorage);
+    console.log('Browser Today Canvas history: bounded actual rows, native navigation, failure/401 and late-lock clearing, no new requests or storage.');
+  } finally {
+    await deskChecksContext.close();
+  }
+
   const canvasTodayContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
   try {
     const todayPage = await canvasTodayContext.newPage();

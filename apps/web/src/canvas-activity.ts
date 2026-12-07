@@ -12,6 +12,8 @@ export function wireCanvasActivity() {
   const items = document.getElementById('activity-items');
   const filter = document.querySelector<HTMLSelectElement>('#activity-filter');
   const results = document.getElementById('activity-filter-status');
+  const deskStatus = document.getElementById('desk-recent-checks-status');
+  const deskItems = document.getElementById('desk-recent-checks-items');
   if (!section || !refresh || !status || !items || !filter || !results) return (_signedIn: boolean) => {};
   const format = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   let signedIn = false;
@@ -25,15 +27,25 @@ export function wireCanvasActivity() {
     return time;
   };
 
+  const checkRow = (entry: CanvasActivityEntry) => {
+    const item = document.createElement('li');
+    const title = document.createElement('strong');
+    title.textContent = canvasRunLabels[entry.outcome];
+    item.append(title, renderTime(entry.scheduledAt, 'Scheduled: '));
+    return item;
+  };
+
+  const drawDesk = (message: string, entries: CanvasActivityEntry[] = []) => {
+    if (deskStatus) deskStatus.textContent = message;
+    deskItems?.replaceChildren(...entries.slice(0, 2).map(checkRow));
+  };
+
   const draw = () => {
     if (!signedIn || section.hidden || loaded === null) return;
     const entries = filter.value === 'updated' ? loaded.filter(entry => entry.outcome === 'updated') :
       filter.value === 'problems' ? loaded.filter(entry => problemOutcomes.has(entry.outcome)) : loaded;
     items.replaceChildren(...entries.map(entry => {
-      const item = document.createElement('li');
-      const title = document.createElement('strong');
-      title.textContent = canvasRunLabels[entry.outcome];
-      item.append(title, renderTime(entry.scheduledAt, 'Scheduled: '));
+      const item = checkRow(entry);
       if (entry.finishedAt !== null) item.append(renderTime(entry.finishedAt, 'Finished: '));
       return item;
     }));
@@ -48,6 +60,7 @@ export function wireCanvasActivity() {
     filter.disabled = true;
     results.textContent = '';
     items.replaceChildren();
+    drawDesk('');
   };
 
   const load = async () => {
@@ -57,12 +70,14 @@ export function wireCanvasActivity() {
     pending = task;
     refresh.disabled = true;
     status.textContent = 'Loading calendar checks…';
+    if (loaded === null) drawDesk('Loading recent Canvas checks…');
     try {
       const response = await fetch('/api/owner/activity', { cache: 'no-store', signal: task.signal });
       if (task.signal.aborted) return;
       if (response.status === 401) {
         clear();
         status.textContent = 'Sign in again to see calendar checks.';
+        drawDesk('Sign in again to see recent Canvas checks.');
         return;
       }
       if (!response.ok) throw new Error('Activity unavailable');
@@ -76,10 +91,16 @@ export function wireCanvasActivity() {
       status.textContent = '';
       filter.disabled = false;
       draw();
+      drawDesk(loaded.length ? '' : 'No scheduled Canvas checks yet.', loaded);
     } catch {
-      if (!task.signal.aborted) status.textContent = loaded === null ?
-        'Could not load calendar checks. Try refreshing.' :
-        'Could not refresh calendar checks. The last loaded results are still shown.';
+      if (!task.signal.aborted) {
+        status.textContent = loaded === null ?
+          'Could not load calendar checks. Try refreshing.' :
+          'Could not refresh calendar checks. The last loaded results are still shown.';
+        if (loaded === null) drawDesk('Could not load recent Canvas checks.');
+        else drawDesk(loaded.length ? 'Could not refresh. Showing the last loaded checks.' :
+          'Could not refresh. The last loaded history was empty.', loaded);
+      }
     } finally {
       if (pending === task) {
         pending = undefined;
