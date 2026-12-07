@@ -68,7 +68,8 @@ export function agendaDeadlinesForSubject(day: AgendaDay, subject: string): Draf
   return subject === 'all' ? day.deadlines : day.deadlines.filter(draft => deadlineSubjectKey(draft.subject) === subject);
 }
 
-export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft: DraftTask) => string) {
+export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft: DraftTask) => string,
+  prepareBlockDay: (day: string) => string) {
   const content = panel.querySelector<HTMLElement>('#weekly-agenda-days');
   const refresh = panel.querySelector<HTMLButtonElement>('#weekly-preferred-refresh');
   const status = panel.querySelector<HTMLElement>('#weekly-preferred-status');
@@ -109,7 +110,8 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
     navigationStatus.textContent = '';
   };
 
-  const render = ({ days, hours, now }: AgendaSnapshot) => {
+  const render = (snapshot: AgendaSnapshot) => {
+    const { days, hours, now } = snapshot;
     navigationStatus.textContent = '';
     const key = subject.value || 'all';
     let matches = 0;
@@ -121,7 +123,17 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
       time.dateTime = day.date;
       time.textContent = dateLabel.format(new Date(`${day.date}T12:00:00`));
       heading.append(time);
-      section.append(heading);
+      const plan = document.createElement('button');
+      plan.type = 'button';
+      plan.textContent = 'Plan a study block';
+      plan.setAttribute('aria-label', `Plan a study block for ${day.date}`);
+      plan.addEventListener('click', () => {
+        if (loaded !== snapshot || panel.hidden || document.visibilityState !== 'visible' ||
+            !content.contains(plan) || plan.closest('[hidden], [inert]')) return;
+        navigationStatus.textContent = localDay(now) === localDay(new Date()) ? prepareBlockDay(day.date) :
+          'The local date changed. Switch away and back to refresh the agenda.';
+      });
+      section.append(heading, plan);
       const minutes = unallocatedPreferredMinutes(day.date, day.blocks, hours, now);
       if (minutes !== null) {
         const estimate = document.createElement('p');
