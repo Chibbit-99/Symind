@@ -429,6 +429,10 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
 .desk-settings-card form label:not(:first-child) { margin-block-start: 8px; }
 .desk-settings-card form button { margin-block-start: 8px; }
 .desk-settings-card fieldset { padding: 11px; }
+@media (max-width: 420px) {
+  /* Let the enlarged native weekday time segments fit without clipping. */
+  #goal-time { padding-inline: min(.7rem, max(4px, 24px - .75rem)); }
+}
 .desk-settings-card #goal-review {
   margin-block: 12px; padding: 11px; background: var(--surface-soft);
   border: 1px solid var(--line); border-radius: var(--desk-radius-md);
