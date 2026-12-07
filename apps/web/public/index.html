@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="light dark">
-    <meta name="theme-color" content="#2457af">
+    <meta name="theme-color" content="#f3f4f6">
     <title>Symind | Study workspace</title>
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="stylesheet" href="/style.css">
@@ -28,7 +28,22 @@
       <div class="desk-topbar-controls">
         <span id="service-status" role="status" tabindex="-1">Checking the Worker…</span>
         <button id="service-recheck" type="button" aria-describedby="service-status" hidden>Recheck Worker status</button>
-        <a class="desk-owner-jump" href="#owner-heading">Owner access</a>
+        <div class="desk-header-actions">
+          <a class="desk-owner-jump" href="#owner-heading">Owner access</a>
+          <div id="desk-appearance" class="desk-appearance" hidden>
+            <button class="desk-theme-button" type="button" aria-label="Appearance" aria-describedby="desk-theme-current"
+              aria-expanded="false" aria-controls="desk-theme-options">
+              <span class="desk-theme-label">Appearance</span><span class="desk-theme-track" aria-hidden="true"></span>
+            </button>
+            <fieldset id="desk-theme-options" class="desk-theme-options" hidden>
+              <legend>Theme for this tab</legend>
+              <p id="desk-theme-current"></p>
+              <label><input type="radio" name="desk-theme" value="system" checked> System</label>
+              <label><input type="radio" name="desk-theme" value="light"> Light</label>
+              <label><input type="radio" name="desk-theme" value="dark"> Dark</label>
+            </fieldset>
+          </div>
+        </div>
       </div>
     </header>
     <main>
