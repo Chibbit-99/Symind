@@ -311,6 +311,9 @@ try {
   }
   console.log('Browser planner field boundaries: 320px light/dark contrast, stable geometry, real keyboard focus and zero I/O.');
 
+  const readyWorker = page.locator('#service-status[data-state="ready"]');
+  await readyWorker.waitFor();
+  assert.equal(await readyWorker.textContent(), 'Worker connected');
   const desk = page.getByRole('navigation', { name: 'Study desk' });
   const navigationRequests = [];
   const observeNavigation = request => navigationRequests.push(request.method());
@@ -343,6 +346,12 @@ try {
         contentLeft: content.left, contentTop: content.top, plannerLeft: planner.left,
         headingTop: heading.top, headingFont: getComputedStyle(document.querySelector('.desk-overview-heading h1')).fontSize,
         headerHeight: topbar.height, headerWidth: topbar.width, headerTop: topbar.top, tabsHeight: tabs.height,
+        headerVariant: document.getElementById('service-status').dataset.state,
+        headerParts: Object.fromEntries(['.desk-topbar .brand', '.desk-topbar .brand small',
+          '.desk-topbar-controls', '#service-status'].map(selector => {
+          const { width, height } = box(selector);
+          return [selector, { width, height }];
+        })),
         workspaceColor: getComputedStyle(document.querySelector('.desk-layout')).backgroundColor,
         workspaceRadius: getComputedStyle(document.querySelector('.desk-layout')).borderTopLeftRadius,
         cardColumns: getComputedStyle(document.querySelector('.desk-workspace-cards')).gridTemplateColumns.split(' ').length,
@@ -439,7 +448,10 @@ try {
       assert.equal(compact.left, 0);
       assert.equal(compact.contentLeft, 0);
       assert.equal(compact.tabsHeight, 0);
-      assert.equal(compact.headerHeight, 58);
+      const header = JSON.stringify({ width, variant: compact.headerVariant, parts: compact.headerParts });
+      assert.equal(compact.headerVariant, 'ready', header);
+      assert.equal(compact.headerHeight, 58, header);
+      if (width === 320) console.log('Browser Study desk compact header:', header);
       assert.ok(compact.bottom <= compact.contentTop && compact.linkColumns > 1 && compact.linksFit,
         'Compact navigation belongs above the actual workspace and fits its viewport.');
       if (width <= 390) {

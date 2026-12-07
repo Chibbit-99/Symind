@@ -246,7 +246,9 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
   .desk-next-actions { grid-area: auto; }
 }
 @media (max-width: 420px) {
-  .desk-topbar .brand-mark { flex: 0 0 40px; }
+  .desk-topbar .brand { gap: 8px; font-size: 1.08rem; line-height: 1.1; }
+  .desk-topbar .brand-mark { flex: 0 0 34px; inline-size: 34px; block-size: 34px; }
+  .desk-topbar .brand small { margin-block-start: 2px; font-size: .71rem; line-height: 1.05; }
   .desk-topbar-controls { flex: none; }
   #desk-nav:not([hidden]) {
     display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 0;
