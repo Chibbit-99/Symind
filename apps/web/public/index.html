@@ -94,18 +94,23 @@
           <div class="desk-action-panel">
             <div class="desk-action-row desk-next-row">
               <span class="desk-icon-block desk-icon-peach"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-calendar"></use></svg></span>
-        <section id="next-study-action" aria-labelledby="next-study-heading">
-          <div class="section-heading">
-            <h3 id="next-study-heading">Next study action</h3>
-            <button id="next-study-refresh" type="button" disabled>Refresh suggestion</button>
-          </div>
-          <p>Based only on manual deadlines and study blocks loaded in this browser, across all subjects.</p>
-          <p id="next-study-status" role="status"></p>
-          <p><time id="next-study-checked"></time></p>
-          <p><a id="next-study-details" hidden>View manual plans</a></p>
-          <div id="next-study-find"></div>
-          <p id="next-study-find-status" role="status"></p>
-        </section>
+              <section id="next-study-action" aria-labelledby="next-study-heading">
+                <h3 id="next-study-heading">Next study action</h3>
+                <p id="next-study-status" role="status"></p>
+                <div class="desk-next-actions">
+                  <a id="next-study-details" hidden>View manual plans</a>
+                  <div id="next-study-find"></div>
+                </div>
+                <div class="desk-next-meta">
+                  <button id="next-study-refresh" type="button" disabled>Refresh suggestion</button>
+                  <details class="desk-next-about">
+                    <summary>About this suggestion</summary>
+                    <p>Based only on manual deadlines and study blocks loaded in this browser, across all subjects.</p>
+                    <p><time id="next-study-checked"></time></p>
+                  </details>
+                </div>
+                <p id="next-study-find-status" role="status"></p>
+              </section>
             </div>
             <div class="desk-action-row">
               <span class="desk-icon-block"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-clock"></use></svg></span>
@@ -720,15 +725,20 @@
           <div id="study-block-list"></div>
         </section>
       </section>
-      <section id="inbox" tabindex="-1" class="owner" aria-labelledby="inbox-heading" hidden>
-        <div class="section-heading">
+      <section id="inbox" tabindex="-1" class="owner desk-feed" aria-labelledby="inbox-heading" hidden>
+        <div class="desk-feed-heading">
           <h2 id="inbox-heading">Inbox</h2>
-          <button id="inbox-refresh" type="button">Refresh inbox</button>
+          <p>See what changed in your connected sources. This personal pilot does not send notifications.</p>
         </div>
-        <p>See what changed in your connected sources. This personal pilot does not send notifications.</p>
-        <p id="inbox-status" role="status"></p>
-        <ul id="inbox-items"></ul>
-        <button id="inbox-more" type="button" hidden>Show older updates</button>
+        <div class="desk-feed-card">
+          <div class="section-heading desk-feed-card-heading">
+            <h3>Source updates</h3>
+            <button id="inbox-refresh" type="button">Refresh inbox</button>
+          </div>
+          <p id="inbox-status" role="status"></p>
+          <ul id="inbox-items"></ul>
+          <button id="inbox-more" type="button" hidden>Show older updates</button>
+        </div>
       </section>
       <section id="canvas-connection" tabindex="-1" class="owner" aria-labelledby="canvas-heading" hidden>
         <h2 id="canvas-heading">Canvas calendar</h2>
@@ -803,23 +813,33 @@
           <button id="calendar-remove-cancel" type="button">Cancel removal</button>
         </div>
       </section>
-      <section id="activity" tabindex="-1" class="owner" aria-labelledby="activity-heading" hidden>
-        <div class="section-heading">
+      <section id="activity" tabindex="-1" class="owner desk-feed" aria-labelledby="activity-heading" hidden>
+        <div class="desk-feed-heading">
           <h2 id="activity-heading">Activity</h2>
-          <button id="activity-refresh" type="button">Refresh activity</button>
+          <p>Review scheduled Canvas checks and individual manual deadline saves in this tab.</p>
         </div>
-        <p>Up to 20 recent scheduled Canvas checks, shown in this device’s time zone. See Inbox for deadline details.</p>
-        <p id="activity-status" role="status"></p>
-        <label for="activity-filter">Filter scheduled checks</label>
-        <select id="activity-filter" aria-controls="activity-items" disabled>
-          <option value="all">All checks</option>
-          <option value="updated">Deadline updates</option>
-          <option value="problems">Check problems</option>
-        </select>
-        <p><a href="#school-goal">Back to Canvas schedule</a></p>
-        <p id="activity-filter-status" role="status"></p>
-        <ul id="activity-items"></ul>
-        <section id="manual-deadline-activity" aria-labelledby="manual-deadline-activity-heading">
+        <div class="desk-feed-card">
+          <div class="section-heading desk-feed-card-heading">
+            <h3>Canvas checks</h3>
+            <button id="activity-refresh" type="button">Refresh activity</button>
+          </div>
+          <p>Up to 20 recent scheduled Canvas checks, shown in this device’s time zone. See Inbox for deadline details.</p>
+          <p id="activity-status" role="status"></p>
+          <div class="desk-feed-controls">
+            <div>
+              <label for="activity-filter">Filter scheduled checks</label>
+              <select id="activity-filter" aria-controls="activity-items" disabled>
+                <option value="all">All checks</option>
+                <option value="updated">Deadline updates</option>
+                <option value="problems">Check problems</option>
+              </select>
+            </div>
+            <a class="desk-quiet-link" href="#school-goal">Back to Canvas schedule</a>
+          </div>
+          <p id="activity-filter-status" role="status"></p>
+          <ul id="activity-items"></ul>
+        </div>
+        <section id="manual-deadline-activity" class="desk-feed-card" aria-labelledby="manual-deadline-activity-heading">
           <h3 id="manual-deadline-activity-heading">Manual planner activity in this tab</h3>
           <p>Up to ten confirmed saves from individual manual deadline actions, newest first. This does not include titles,
             bulk actions, study blocks, or connected sources. The list clears when you leave or reload this page, lock this tab, or sign out.</p>
