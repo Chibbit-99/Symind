@@ -35,9 +35,9 @@ jobs:
           import { chromium } from 'playwright-core';
           const payload = fs.readFileSync('tests/fixtures/current-symind-synthetic-preview.html.gz');
           const sum = data => createHash('sha256').update(data).digest('hex');
-          assert.equal(sum(payload), '089e7f1e8cb3b5d8f23573b18d36644b927dda675b713c3b5b134a3debb5f58e');
+          assert.equal(sum(payload), '9ad94b94cd89bbcf02a6b5c7a2e7de7c88844b2ffd616b217b44efcc6ca30844');
           const html = gunzipSync(payload, { maxOutputLength: 600000 });
-          assert.equal(sum(html), '966e298299fdb62e6ff8701903814c41f298ce28b1b6232c8944e6a22011c4d4');
+          assert.equal(sum(html), '43fbbe93e3d10340955fc7d81bed90f074fa8579fa90f5e7f22a1f9f3031a718');
           const server = createServer((req, res) => {
             if (req.method !== 'GET' || req.url !== '/') { res.writeHead(404); res.end(); return; }
             res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
@@ -62,13 +62,18 @@ jobs:
             await p.evaluate(() => document.fonts.ready);
             assert.equal(p.url(),url);
             assert.deepEqual(errors,[]);
-            const png=await p.screenshot({type:'png',animations:'disabled',caret:'hide'});
+            const nav = p.locator('#desk-nav'), inbox = p.locator('#inbox');
+          await nav.waitFor({state:'visible'}); await inbox.waitFor({state:'visible'});
+          const rail = await nav.boundingBox(), content = await inbox.boundingBox();
+          assert.ok(rail && content && rail.width >= 230 && rail.width <= 238 && rail.x + rail.width < content.x);
+          console.log('SYMIND_SIDEBAR_LAYOUT '+JSON.stringify({rail,content}));
+          const png=await p.screenshot({type:'png',animations:'disabled',caret:'hide'});
             assert.ok(png.length>=3000 && png.length<=450000);
             assert.equal(png.readUInt32BE(16),1360);
             assert.equal(png.readUInt32BE(20),1000);
             const encoded=png.toString('base64');
             const chunks=encoded.match(/.{1,180}/g);
-            console.log('SYMIND_UI_BEGIN aa98ad303d5bade04d82cc5ad5e55256f777fe07 '+png.length+' '+sum(png)+' '+chunks.length);
+            console.log('SYMIND_UI_BEGIN f989140b611eb855944a1d63bf97753c0a567017 '+png.length+' '+sum(png)+' '+chunks.length);
             for (const [i, chunk] of chunks.entries()) console.log('SYMIND_UI_PNG '+String(i).padStart(4,'0')+' '+chunk);
             console.log('SYMIND_UI_END');
           } finally {
