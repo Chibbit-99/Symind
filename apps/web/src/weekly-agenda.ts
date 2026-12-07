@@ -143,7 +143,7 @@ function wireAgendaDayFilter(content: HTMLElement) {
 }
 
 export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft: DraftTask) => string,
-  prepareBlockDay: (day: string) => string) {
+  prepareBlockDay: (day: string) => string, findStudyBlock: (block: StudyBlock) => string) {
   const content = panel.querySelector<HTMLElement>('#weekly-agenda-days');
   const refresh = panel.querySelector<HTMLButtonElement>('#weekly-preferred-refresh');
   const status = panel.querySelector<HTMLElement>('#weekly-preferred-status');
@@ -277,7 +277,16 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
         }
         for (const block of day.blocks) {
           const row = document.createElement('li');
-          row.textContent = `Study block: ${block.start}–${block.end} · ${block.title}`;
+          const target = document.createElement('button');
+          target.type = 'button';
+          target.textContent = `Study block: ${block.start}–${block.end} · ${block.title}`;
+          target.setAttribute('aria-label', `${target.textContent} · ${day.date} · Find in Study Blocks`);
+          target.addEventListener('click', () => {
+            if (loaded !== snapshot || panel.hidden || document.visibilityState !== 'visible' ||
+                !content.contains(target) || target.closest('[hidden], [inert]')) return;
+            navigationStatus.textContent = today === localDay(new Date()) ? findStudyBlock(block) : staleDay;
+          });
+          row.append(target);
           items.append(row);
         }
         section.append(items);

@@ -164,6 +164,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   let editing: StudyBlock | null = null;
   let copySource: StudyBlock | null = null;
   let loaded: StudyBlock[] = [];
+  const displayedTitles = new Map<StudyBlock, HTMLSpanElement>();
   let scope: 'all' | 'upcoming' | 'past' = 'all';
   let shownDay = '';
   const syncFilter = () => { filter.disabled = !db || busy || restoring || editing !== null || copySource !== null; };
@@ -253,6 +254,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     : Number.NaN;
   const draw = (blocks: StudyBlock[]) => {
     loaded = blocks;
+    displayedTitles.clear();
     const ordered = orderedStudyBlocks(blocks);
     shownDay = localDay(new Date());
     const visible = scope === 'all' ? ordered : ordered.filter(block =>
@@ -271,6 +273,8 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       const row = document.createElement('li');
       const detail = document.createElement('span');
       detail.textContent = describe(block);
+      detail.tabIndex = -1;
+      displayedTitles.set(block, detail);
       row.append(detail);
       const overlaps = overlappingStudyBlocks(block, ordered);
       const [firstOverlap] = overlaps;
@@ -535,6 +539,22 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   return {
     saving: () => busy,
     refreshDateView,
+    findDisplayed(block: StudyBlock) {
+      if (panel.hidden || document.visibilityState !== 'visible') return '';
+      if (!db || !loaded.includes(block)) return 'This study block is no longer available in this tab.';
+      if (busy || restoring || editing || copySource || content.inert) {
+        return 'Finish what you are doing in Study Blocks before finding a block.';
+      }
+      if (scope !== 'all' && shownDay !== localDay(new Date())) {
+        return 'The local date changed. Refresh the agenda before finding a study block.';
+      }
+      const detail = displayedTitles.get(block);
+      if (!detail || !content.contains(detail) || detail.closest('[hidden], [inert]')) {
+        return 'This study block is hidden by your Study Blocks date filter.';
+      }
+      detail.focus();
+      return '';
+    },
     restoreReady: () => db !== null && !fieldset.disabled && !busy && !restoring,
     dirty: blockDraftDirty,
     lockRestore(locked: boolean) {
@@ -572,6 +592,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       restoring = false;
       initialDay = '';
       loaded = [];
+      displayedTitles.clear();
       scope = 'all';
       shownDay = '';
       filter.value = scope;
@@ -1310,6 +1331,9 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   const agenda = wireWeeklyAgenda(panel, draft => findDisplayedDeadline(draft), date => {
     if (opening || busy || !studyBlocks) return 'The manual study block form is unavailable. Nothing was changed.';
     return studyBlocks.prepareDay(date);
+  }, block => {
+    if (opening || busy || !studyBlocks) return 'Finish what you are doing in the manual planner before finding a block.';
+    return studyBlocks.findDisplayed(block);
   });
   const nextAction = wireNextStudyAction(panel, draft => findDisplayedDeadline(draft));
   const updateDeadlineCalendar = wireManualDeadlineCalendar(panel);
