@@ -88,17 +88,18 @@ export function savedFileDeadlineCounts(items: readonly ImportedItem[]): Readonl
 export function savedCalendarDeadlines(items: readonly ImportedItem[], now: Date) {
   const first = localDay(now);
   const last = localDay(now, 6);
-  const rows = items.flatMap(item => {
+  const rows = items.flatMap((item, sourceIndex) => {
     const timing = deadlineLocalTime(item);
     if (!timing || timing.day < first || timing.day > last) return [];
-    return [{ title: item.title, ...timing, kind: item.when.kind }];
+    return [{ title: item.title, ...timing, kind: item.when.kind, sourceIndex }];
   });
   // Equal local dates and minutes preserve the normalized snapshot's order.
   rows.sort((a, b) => a.day.localeCompare(b.day) || a.clock.localeCompare(b.clock));
   return { first, last, rows: rows.slice(0, AGENDA_LIMIT), additional: Math.max(0, rows.length - AGENDA_LIMIT) };
 }
 
-function wireSavedCalendarAgenda(receiveCounts: (scope: SavedFileDeadlineScope) => void) {
+function wireSavedCalendarAgenda(receiveCounts: (scope: SavedFileDeadlineScope) => void,
+  sourceRow: (source: SavedCalendar, sourceIndex: number) => HTMLLIElement | null, mayFindSource: () => boolean) {
   const panel = document.getElementById('saved-calendar-agenda');
   const status = document.getElementById('saved-calendar-agenda-status');
   const imported = document.getElementById('saved-calendar-agenda-imported');
@@ -110,15 +111,31 @@ function wireSavedCalendarAgenda(receiveCounts: (scope: SavedFileDeadlineScope) 
   const formatTimestamp = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   const draw = () => {
     if (panel.hidden || !snapshot) return;
-    const { first, last, rows, additional } = savedCalendarDeadlines(snapshot.items, new Date());
+    const shown = snapshot;
+    const { first, last, rows, additional } = savedCalendarDeadlines(shown.items, new Date());
     status.textContent = (rows.length === 0 ? 'No saved calendar deadlines' :
       `Showing ${rows.length} saved calendar deadline(s)` + (additional ? ` (${additional} more in Calendar files)` : '')) +
       ` from ${first} through ${last}.`;
-    const nodes = rows.map(({ title, day, clock, kind }) => {
+    const nodes = rows.map(({ title, day, clock, kind, sourceIndex }) => {
       const li = document.createElement('li');
       const timing = kind === 'date' ? `${day} (all day)` :
         `${day} ${clock}` + (kind === 'floating' ? ' (no time zone in file)' : '');
-      li.textContent = `${title} · Due ${timing}`;
+      const text = `${title} · Due ${timing}`;
+      const target = sourceRow(shown, sourceIndex);
+      if (!target) { li.textContent = text; return li; }
+      const label = document.createElement('span');
+      label.textContent = text;
+      const find = document.createElement('button');
+      find.type = 'button';
+      find.textContent = 'Find calendar source';
+      find.setAttribute('aria-label', `Find calendar source: ${title}, due ${timing}`);
+      find.addEventListener('click', event => {
+        if (!event.isTrusted || panel.hidden || document.visibilityState !== 'visible' || snapshot !== shown ||
+          !list.contains(find) || !mayFindSource() || sourceRow(shown, sourceIndex) !== target) return;
+        target.tabIndex = -1;
+        target.focus();
+      });
+      li.append(label, ' · ', find);
       return li;
     });
     list.replaceChildren(...nodes);
@@ -194,7 +211,14 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   let saved: SavedCalendar | null = null;
   let reviewedRemoval: SavedCalendar | null = null;
   let staleSource = false;
-  const agenda = wireSavedCalendarAgenda(receiveCounts);
+  let savedRows: Element[] = [];
+  const agenda = wireSavedCalendarAgenda(receiveCounts, (source, index) => {
+    // Only navigate to a row already rendered by the reviewed Calendar files surface.
+    // Today never receives or displays its URL.
+    const row = savedRows[index];
+    return !section.hidden && !staleSource && saved === source && row instanceof HTMLLIElement &&
+      savedItems.contains(row) && row.querySelector('a[target="_blank"][rel="noopener noreferrer"]') ? row : null;
+  }, () => !busy && !reviewedRemoval);
   const controls = () => {
     save.textContent = saved ? 'Replace saved calendar' : 'Save calendar on this browser';
     save.disabled = !ready || busy || staleSource || !preview?.items.length;
@@ -254,15 +278,20 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     saved = value;
     staleSource = false;
     reviewedRemoval = null;
-    agenda?.set(value);
+    savedRows = rows ? [...rows.children] : [];
     savedMeta.replaceChildren();
     savedItems.replaceChildren();
-    if (!value || !rows) { savedMeta.textContent = 'No calendar saved in this browser.'; return; }
+    if (!value || !rows) {
+      savedMeta.textContent = 'No calendar saved in this browser.';
+      agenda?.set(null);
+      return;
+    }
     const time = document.createElement('time');
     time.dateTime = new Date(value.importedAt).toISOString();
     time.textContent = timestamp.format(value.importedAt);
     savedMeta.append('Imported ', time, ` · ${counts(value)}`);
     savedItems.append(rows);
+    agenda?.set(value);
   };
 
   reviewSaved.addEventListener('click', async () => {
@@ -421,6 +450,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     staleSource = false;
     preview = undefined;
     saved = null;
+    savedRows = [];
     reviewedRemoval = null;
     input.value = '';
     status.textContent = '';
