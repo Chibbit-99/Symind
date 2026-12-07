@@ -1138,12 +1138,6 @@ try {
   const findSearch = page.getByLabel('Search manual deadlines');
   const draftInput = page.locator('#draft-form').getByLabel('Title');
   const findViewport = page.viewportSize();
-  await page.setViewportSize({ width: 1360, height: 1000 });
-  assert.equal(await nextStudy.evaluate(section => {
-    const status = section.querySelector('#next-study-status').getBoundingClientRect();
-    const action = section.querySelector('#next-study-find button').getBoundingClientRect();
-    return action.left >= status.right && section.closest('.desk-action-panel').getBoundingClientRect().height <= 280;
-  }), true, 'The populated wide action card shows its primary action alongside the suggestion.');
   const findRequests = [];
   const observeFind = request => findRequests.push(request.method());
   const findStorage = await page.evaluateHandle(() => {
@@ -1159,8 +1153,52 @@ try {
   });
   page.on('request', observeFind);
   try {
-    await page.setViewportSize({ width: 320, height: 780 });
     const aboutSuggestion = nextStudy.locator('summary');
+    await page.setViewportSize({ width: 1360, height: 1000 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const wide = await nextStudy.evaluate(section => {
+      const box = element => element.getBoundingClientRect();
+      const status = box(section.querySelector('#next-study-status'));
+      const controls = box(section.querySelector('.desk-next-controls'));
+      const card = box(section.closest('.desk-action-panel'));
+      const workspace = box(document.querySelector('.desk-workspace-cards'));
+      const recent = box(document.querySelector('[aria-labelledby="desk-recent-checks-heading"]'));
+      return { controlsBeside: controls.left >= status.right, card: [card.top, card.height],
+        workspaceHeight: workspace.height, recentTop: recent.top };
+    });
+    assert.equal(wide.controlsBeside, true);
+    assert.ok(wide.card[0] >= 295 && wide.card[0] <= 310 && wide.card[1] <= 250 &&
+      wide.workspaceHeight <= 180 && wide.recentTop <= 825, JSON.stringify(wide));
+    await findDeadline.focus();
+    await page.keyboard.press('Tab');
+    await assertFocused(refreshNextStudy);
+    await page.keyboard.press('Tab');
+    await assertFocused(aboutSuggestion);
+    await aboutSuggestion.press('Space');
+    await nextChecked.waitFor();
+    const openHeight = await nextStudy.evaluate(section => section.closest('.desk-action-panel').getBoundingClientRect().height);
+    assert.ok(openHeight > wide.card[1], 'Opened explanatory content must stay in flow.');
+    const rootSize = await page.evaluate(() => {
+      const style = document.documentElement.style;
+      const previous = style.fontSize;
+      style.fontSize = '200%';
+      return previous;
+    });
+    try {
+      await nextStudy.getByText(overdueSuggestion, { exact: true }).waitFor();
+      await nextStudy.getByText('Based only on manual deadlines and study blocks loaded in this browser, across all subjects.',
+        { exact: true }).waitFor();
+      assert.equal(await nextStudy.evaluate(section => section.clientWidth >= section.scrollWidth &&
+        getComputedStyle(section).overflowX === 'visible' &&
+        section.closest('.desk-action-panel').getBoundingClientRect().height > 250), true,
+      'Large-text title, controls and opened guidance must wrap without clipping.');
+    } finally {
+      await page.evaluate(size => { document.documentElement.style.fontSize = size; }, rootSize);
+    }
+    await aboutSuggestion.press('Space');
+    assert.equal(await nextChecked.isVisible(), false);
+
+    await page.setViewportSize({ width: 320, height: 780 });
     assert.equal(await nextChecked.isVisible(), false);
     await aboutSuggestion.press('Space');
     await nextChecked.waitFor();
