@@ -6833,7 +6833,7 @@ try {
     const panel = page.getByRole('region', { name: 'Quick review', exact: true });
     const tools = panel.locator('#quick-review-files');
     const revealTools = async () => {
-      await tools.locator('summary').press('Enter');
+      await tools.locator(':scope > summary').press('Enter');
       await tools.getByText(/A download contains the authored prompts, answers and hints as plaintext/).waitFor();
     };
     const noIo = async () => {
@@ -7035,7 +7035,7 @@ try {
     assert.equal(await start.isVisible(), false);
 
     await hold();
-    await tools.locator('summary').press('Enter');
+    await tools.locator(':scope > summary').press('Enter');
     await picker.waitFor({ state: 'hidden' });
     await release();
     await revealTools();
@@ -7332,7 +7332,7 @@ try {
     await openEditor(10);
     await prepare.press('Enter');
     await link.waitFor();
-    await tools.locator('summary').press('Enter');
+    await tools.locator(':scope > summary').press('Enter');
     await page.waitForFunction(() => document.querySelectorAll('#quick-review-copy-fields textarea').length === 0);
     assert.equal(await copyLink.getAttribute('href'), null);
     await revealTools();

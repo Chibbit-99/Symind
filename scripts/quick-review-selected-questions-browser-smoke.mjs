@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+
+const origin = new URL(process.env.SYMIND_SMOKE_ORIGIN || 'http://127.0.0.1:8787');
+assert.equal(origin.protocol, 'http:');
+assert.equal(origin.hostname, '127.0.0.1');
+assert.equal(origin.pathname, '/');
+assert.equal(origin.username + origin.password + origin.search + origin.hash, '');
+const token = process.env.SYMIND_SMOKE_TOKEN;
+if (!token) throw new Error('A synthetic local test token is required.');
+
+const executablePath = process.env.SYMIND_SMOKE_CHROMIUM;
+const browser = await chromium.launch({ ...(executablePath ? { executablePath } : { channel: 'chrome' }),
+  headless: true, timeout: 20_000 });
+try {
+  const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC',
+    viewport: { width: 320, height: 780 } });
+  const blocked = [];
+  await context.route('**/*', route => {
+    if (new URL(route.request().url()).origin === origin.origin) return route.continue();
+    blocked.push(route.request().method());
+    return route.abort();
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8_000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.clock.install({ time: new Date('2027-03-10T12:00:00Z') });
+  await page.goto(origin.href);
+  await page.getByText('Worker connected', { exact: true }).waitFor();
+  await page.getByLabel('Owner access token').fill(token);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+  await page.getByText('Signed in as the owner.', { exact: true }).waitFor();
+  await page.clock.pauseAt(new Date('2027-03-10T12:01:00Z'));
+  await context.setOffline(true);
+  await page.getByText('Browser offline', { exact: true }).waitFor();
+  const requests = [];
+  page.on('request', request => requests.push(request.method()));
+  await page.evaluate(() => {
+    const calls = [];
+    globalThis.questionPreviewStorageCalls = calls;
+    for (const [prototype, names] of [[IDBFactory.prototype, ['open', 'deleteDatabase']],
+      [IDBDatabase.prototype, ['transaction']], [Storage.prototype, ['getItem', 'setItem', 'removeItem', 'clear']]]) {
+      for (const name of names) {
+        const original = prototype[name];
+        prototype[name] = function (...args) { calls.push(name); return original.apply(this, args); };
+      }
+    }
+  });
+
+  await page.evaluate(() => {
+    const read = File.prototype.arrayBuffer;
+    globalThis.questionPreviewFileReads = [];
+    File.prototype.arrayBuffer = function () {
+      globalThis.questionPreviewFileReads.push(this.name);
+      return read.call(this);
+    };
+  });
+  const reads = () => page.evaluate(() => globalThis.questionPreviewFileReads);
+  const panel = page.locator('#quick-review');
+  const tools = panel.locator('#quick-review-files');
+  const openTools = tools.locator(':scope > summary');
+  const input = tools.getByLabel('Open a local review file', { exact: true });
+  const range = tools.getByRole('group', { name: 'Cards to practise', exact: true });
+  const first = range.getByLabel('First card', { exact: true });
+  const last = range.getByLabel('Last card', { exact: true });
+  const preview = tools.locator('#quick-review-question-preview');
+  const summary = preview.locator('summary');
+  const list = preview.locator('ol');
+  const rows = list.locator('li');
+  const start = tools.getByRole('button', { name: 'Start file review', exact: true });
+  const swap = panel.getByLabel('Swap prompts and answers');
+  const prompt = panel.locator('#quick-review-prompt');
+  const answer = panel.locator('#quick-review-answer');
+  const hint = panel.locator('#quick-review-hint');
+  const authored = [
+    { prompt: 'Question A1', answer: 'Answer A1', hint: 'Hint A1' },
+    { prompt: '<img alt="literal"> A2 スタディ', answer: 'Answer A2', hint: 'Hint A2' },
+    { prompt: 'Question A3', answer: 'Answer A3', hint: 'Hint A3' },
+    { prompt: 'Question A4', answer: 'Answer A4', hint: 'Hint A4' },
+  ];
+  const long = 'A'.repeat(230);
+  const later = [
+    { prompt: 'Question B1', answer: 'Answer B1' },
+    { prompt: long, answer: 'Answer B2' },
+    { prompt: 'Question B3', answer: 'Answer B3' },
+  ];
+  const chooseOriginal = () => input.setInputFiles({ name: 'original.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ kind: 'symind-quick-review', version: 1, cards: authored })) });
+  const chooseReplacement = () => input.setInputFiles({ name: 'replacement.tsv', mimeType: 'text/tab-separated-values',
+    buffer: Buffer.from(later.map(row => row.prompt + '\t' + row.answer).join('\n')) });
+  const show = async index => {
+    await summary.press('Enter');
+    await rows.first().waitFor();
+    assert.equal(await list.evaluate(node => node.start), index);
+    assert.equal(await summary.evaluate(node => node === document.activeElement), true);
+  };
+  const empty = async ({ hidden }) => {
+    assert.equal(await preview.evaluate(node => node.open), false);
+    assert.equal(await preview.isVisible(), !hidden);
+    assert.equal(await rows.count(), 0);
+  };
+
+  await openTools.press('Enter');
+  await chooseOriginal();
+  await range.getByText('4 of 4 cards selected.', { exact: true }).waitFor();
+  await empty({ hidden: false });
+  assert.doesNotMatch(await tools.innerHTML(), /Question A\d|Answer A\d|Hint A\d/);
+  await first.selectOption('2');
+  await last.selectOption('3');
+  await last.focus();
+  await page.keyboard.press('Tab');
+  assert.equal(await start.evaluate(node => node === document.activeElement), true);
+  await page.keyboard.press('Tab');
+  assert.equal(await summary.evaluate(node => node === document.activeElement), true);
+  await show(2);
+  assert.deepEqual(await rows.allTextContents(), authored.slice(1, 3).map(card => card.prompt));
+  assert.equal(await list.locator('img').count(), 0);
+  assert.doesNotMatch(await tools.innerHTML(), /Answer A\d|Hint A\d|Question A[14]/);
+  assert.equal(await prompt.textContent(), '');
+  assert.deepEqual(await reads(), ['original.json']);
+
+  await last.selectOption('1');
+  assert.equal(await start.isDisabled(), true);
+  await empty({ hidden: true });
+  await last.selectOption('3');
+  await empty({ hidden: false });
+  await show(2);
+  await swap.check();
+  await empty({ hidden: true });
+  assert.equal(await start.isEnabled(), true);
+  await swap.uncheck();
+  await empty({ hidden: false });
+  await show(2);
+  await chooseReplacement();
+  await range.getByText('3 of 3 cards selected.', { exact: true }).waitFor();
+  await empty({ hidden: false });
+  assert.doesNotMatch(await tools.innerHTML(), /Question A\d|Answer A\d|Hint A\d|literal/);
+  await show(1);
+  assert.deepEqual(await rows.allTextContents(), later.map(card => card.prompt));
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await openTools.press('Enter');
+  await page.waitForFunction(() => !document.querySelector('#quick-review-question-preview ol').children.length);
+  await empty({ hidden: true });
+
+  await openTools.press('Enter');
+  await chooseReplacement();
+  await range.getByText('3 of 3 cards selected.', { exact: true }).waitFor();
+  await first.selectOption('2');
+  await show(2);
+  await start.press('Enter');
+  await empty({ hidden: true });
+  assert.equal(await prompt.textContent(), long);
+  assert.equal(await answer.textContent(), '');
+  assert.equal(await hint.textContent(), '');
+  assert.equal(await prompt.evaluate(node => node === document.activeElement), true);
+  await panel.getByRole('button', { name: 'Reveal answer', exact: true }).press('Enter');
+  assert.equal(await answer.textContent(), 'Answer B2');
+  await panel.getByRole('button', { name: 'Clear review', exact: true }).press('Enter');
+
+  await openTools.press('Enter');
+  await chooseOriginal();
+  await range.getByText('4 of 4 cards selected.', { exact: true }).waitFor();
+  await show(1);
+  await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+  await page.getByText(/This tab is locked locally/).waitFor();
+  await summary.dispatchEvent('click');
+  await empty({ hidden: true });
+  assert.equal(await prompt.textContent(), '');
+  assert.deepEqual(await reads(), ['original.json', 'replacement.tsv', 'replacement.tsv', 'original.json']);
+  assert.deepEqual(await page.evaluate(() => globalThis.questionPreviewStorageCalls), []);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(blocked, []);
+  assert.deepEqual(errors, []);
+  console.log('Offline Chromium selected Quick Review questions: literal numbered prompts, no answers/hints, optional keyboard disclosure, invalid/swap/replace/close/start/lock guards and no extra file/network/storage calls.');
+} finally {
+  await browser.close();
+}

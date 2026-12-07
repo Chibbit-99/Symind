@@ -311,6 +311,17 @@ export function wireQuickReview() {
       !cancelFile || !fileStatus || !editFile || !copyEditor || !copyFields || !prepareCopy || !discardCopy ||
       !copyDownload) return (_visible: boolean) => {};
 
+  const questionPreview = document.createElement('details');
+  questionPreview.id = 'quick-review-question-preview';
+  questionPreview.hidden = true;
+  const questionSummary = document.createElement('summary');
+  questionSummary.textContent = 'Preview selected questions';
+  const questionList = document.createElement('ol');
+  questionList.setAttribute('aria-label', 'Selected questions in file order');
+  questionPreview.append(questionSummary, questionList);
+  // Preserve the established last-card → Start file review keyboard order.
+  startFile.after(questionPreview);
+
   let review: Review | null = null;
   let useFields = false;
   let fileEpoch = 0;
@@ -347,7 +358,29 @@ export function wireQuickReview() {
         selection.first.value !== String(first + 1) || selection.last.value !== String(last + 1)) return null;
     return cards.slice(first, last + 1);
   };
+  const clearQuestionPreview = () => {
+    questionPreview.hidden = true;
+    questionPreview.open = false;
+    questionList.replaceChildren();
+  };
+  const drawQuestionPreview = (selected = selectedFileCards()) => {
+    const selection = rangeInputs;
+    // In swapped mode the original questions would be the answers.
+    if (!selection || !selected || swap.checked || !fileToolsAvailable()) {
+      clearQuestionPreview();
+      return;
+    }
+    questionPreview.hidden = false;
+    if (!questionPreview.open) { questionList.replaceChildren(); return; }
+    questionList.start = selection.first.selectedIndex + 1;
+    questionList.replaceChildren(...selected.map(({ prompt }) => {
+      const row = document.createElement('li');
+      row.textContent = prompt;
+      return row;
+    }));
+  };
   const clearFileRange = () => {
+    clearQuestionPreview();
     rangeInputs = null;
     rangeControls.replaceChildren();
     rangeStatus.textContent = '';
@@ -387,6 +420,7 @@ export function wireQuickReview() {
     const rangeMessage = range.hidden ? '' : selected
       ? `${selected.length} of ${count} cards selected.` : 'First card must be on or before last card.';
     if (rangeStatus.textContent !== rangeMessage) rangeStatus.textContent = rangeMessage;
+    drawQuestionPreview(selected);
     editFile.hidden = startFile.hidden;
     editFile.disabled = editFile.hidden || active;
     cancelFile.hidden = editing || (!loading && imported === null);
@@ -688,6 +722,8 @@ export function wireQuickReview() {
         (event.target !== rangeInputs.first && event.target !== rangeInputs.last)) return;
     drawFiles();
   });
+  questionPreview.addEventListener('toggle', () => drawQuestionPreview());
+  swap.addEventListener('change', () => drawQuestionPreview());
   startFile.addEventListener('click', () => {
     if (!fileToolsAvailable() || !editorClean() || editingCopy() || loading || startFile.disabled) return;
     const selected = selectedFileCards();
