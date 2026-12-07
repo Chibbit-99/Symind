@@ -126,6 +126,12 @@ function wireAgendaDayFilter(content: HTMLElement) {
       scope = next;
       render(scope);
     },
+    focusFilterForHiddenDay(section: HTMLElement) {
+      if (!hideEmpty || !section.hidden || !rows.some(row => row.section === section) ||
+          controls.closest('[hidden], [inert]')) return false;
+      toggle.focus();
+      return true;
+    },
     clear() {
       rows = [];
       hideEmpty = false;
@@ -147,8 +153,34 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
   const navigationStatus = panel.querySelector<HTMLElement>('#weekly-agenda-navigation-status');
   if (!content || !refresh || !status || !fileStatus || !subject || !subjectStatus || !navigationStatus) return null;
   const dayFilter = wireAgendaDayFilter(content);
+  const jump = document.createElement('button');
+  jump.type = 'button';
+  jump.id = 'weekly-agenda-jump-today';
+  jump.textContent = 'Jump to today';
+  jump.setAttribute('aria-controls', content.id);
+  jump.hidden = true;
+  content.before(jump);
+  const staleDay = 'The local date changed. Switch away and back to refresh the agenda.';
+  let todayHeading: HTMLHeadingElement | undefined;
   let fileScope: SavedFileDeadlineScope = 'hidden';
   let loaded: AgendaSnapshot | undefined;
+  jump.addEventListener('click', () => {
+    if (!loaded || !panel.contains(jump) || jump.closest('[hidden], [inert]') || document.visibilityState !== 'visible') return;
+    if (localDay(loaded.now) !== localDay(new Date())) {
+      navigationStatus.textContent = staleDay;
+      return;
+    }
+    const heading = todayHeading;
+    const section = heading?.parentElement;
+    if (!heading || !section || !content.contains(heading)) return;
+    if (dayFilter.focusFilterForHiddenDay(section)) {
+      navigationStatus.textContent = 'Today is hidden by the empty-days filter. Clear it to show today.';
+      return;
+    }
+    if (heading.closest('[hidden], [inert]')) return;
+    navigationStatus.textContent = '';
+    heading.focus();
+  });
   const showCount = (row: HTMLElement) => {
     const day = row.dataset.savedFileDay ?? '';
     row.hidden = typeof fileScope !== 'object';
@@ -174,6 +206,8 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
 
   const clearChoices = () => {
     loaded = undefined;
+    todayHeading = undefined;
+    jump.hidden = true;
     dayFilter.clear();
     setChoices([]);
     subjectStatus.textContent = '';
@@ -182,6 +216,8 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
 
   const render = (snapshot: AgendaSnapshot) => {
     const { days, hours, now } = snapshot;
+    const today = localDay(now);
+    todayHeading = undefined;
     navigationStatus.textContent = '';
     const key = subject.value || 'all';
     let matches = 0;
@@ -194,6 +230,10 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
       time.dateTime = day.date;
       time.textContent = dateLabel.format(new Date(`${day.date}T12:00:00`));
       heading.append(time);
+      if (day.date === today) {
+        heading.tabIndex = -1;
+        todayHeading = heading;
+      }
       const plan = document.createElement('button');
       plan.type = 'button';
       plan.textContent = 'Plan a study block';
@@ -201,8 +241,7 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
       plan.addEventListener('click', () => {
         if (loaded !== snapshot || panel.hidden || document.visibilityState !== 'visible' ||
             !content.contains(plan) || plan.closest('[hidden], [inert]')) return;
-        navigationStatus.textContent = localDay(now) === localDay(new Date()) ? prepareBlockDay(day.date) :
-          'The local date changed. Switch away and back to refresh the agenda.';
+        navigationStatus.textContent = today === localDay(new Date()) ? prepareBlockDay(day.date) : staleDay;
       });
       section.append(heading, plan);
       const minutes = unallocatedPreferredMinutes(day.date, day.blocks, hours, now);
@@ -251,6 +290,7 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
     }
     content.replaceChildren(nodes);
     dayFilter.updateRows(sections);
+    jump.hidden = todayHeading === undefined;
     subjectStatus.textContent = key === 'all' ? '' :
       `Showing ${matches} matching manual deadline${matches === 1 ? '' : 's'} in the next 7 days.`;
   };
