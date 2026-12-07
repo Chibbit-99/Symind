@@ -1156,19 +1156,38 @@ try {
     const aboutSuggestion = nextStudy.locator('summary');
     await page.setViewportSize({ width: 1360, height: 1000 });
     await page.evaluate(() => window.scrollTo(0, 0));
-    const wide = await nextStudy.evaluate(section => {
+    const wideLayout = () => nextStudy.evaluate(section => {
       const box = element => element.getBoundingClientRect();
       const status = box(section.querySelector('#next-study-status'));
       const controls = box(section.querySelector('.desk-next-controls'));
+      const refresh = box(section.querySelector('#next-study-refresh'));
+      const about = box(section.querySelector('.desk-next-about summary'));
       const card = box(section.closest('.desk-action-panel'));
       const workspace = box(document.querySelector('.desk-workspace-cards'));
       const recent = box(document.querySelector('[aria-labelledby="desk-recent-checks-heading"]'));
-      return { controlsBeside: controls.left >= status.right, card: [card.top, card.height],
-        workspaceHeight: workspace.height, recentTop: recent.top };
+      return { controlsBeside: controls.left >= status.right, secondaryRow: about.top < refresh.bottom &&
+          refresh.top < about.bottom, card: [card.top, card.height], workspaceHeight: workspace.height, recentTop: recent.top,
+        controlWidths: [controls.width, refresh.width, about.width], font: getComputedStyle(section).fontFamily };
     });
-    assert.equal(wide.controlsBeside, true);
-    assert.ok(wide.card[0] >= 295 && wide.card[0] <= 310 && wide.card[1] <= 250 &&
-      wide.workspaceHeight <= 180 && wide.recentTop <= 825, JSON.stringify(wide));
+    const assertWideDensity = layout => {
+      assert.equal(layout.controlsBeside && layout.secondaryRow, true, JSON.stringify(layout));
+      assert.ok(layout.card[0] >= 295 && layout.card[0] <= 310 && layout.card[1] <= 250 &&
+        layout.workspaceHeight <= 180 && layout.recentTop <= 825, JSON.stringify(layout));
+    };
+    const wide = await wideLayout();
+    assertWideDensity(wide);
+    const priorFont = await page.evaluate(() => {
+      const style = document.documentElement.style;
+      const previous = style.fontFamily;
+      style.fontFamily = 'DejaVu Sans, system-ui, sans-serif';
+      return previous;
+    });
+    try {
+      await page.evaluate(() => document.fonts.ready);
+      assertWideDensity(await wideLayout());
+    } finally {
+      await page.evaluate(font => { document.documentElement.style.fontFamily = font; }, priorFont);
+    }
     await findDeadline.focus();
     await page.keyboard.press('Tab');
     await assertFocused(refreshNextStudy);
