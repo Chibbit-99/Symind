@@ -154,6 +154,57 @@ try {
   await page.setViewportSize({ width: 1280, height: 720 });
   console.log('Browser Inbox: escaped source title, safe link, persisted read state, and mobile light/dark shell passed.');
 
+  // UI Lab interior: check real seeded feeds separately from shell geometry.
+  // Wait for the genuine rows before measuring; the controls remain operable.
+  const inboxRow = inbox.locator('#inbox-items > li').filter({
+    has: page.getByRole('heading', { name: 'Deadline moved: <em>Synthetic maths</em>', exact: true }),
+  });
+  const activityRow = activity.locator('#activity-items > li').filter({
+    hasText: 'No deadline changes',
+  });
+  await inboxRow.getByText('Unread', { exact: true }).waitFor();
+  await activityRow.getByText('No deadline changes', { exact: true }).waitFor();
+  const baseReads = [];
+  const observeFeedRequests = request => {
+    if (new URL(request.url()).pathname.startsWith('/api/')) baseReads.push(request.method());
+  };
+  page.on('request', observeFeedRequests);
+  try {
+    const inboxCard = inbox.locator('.desk-feed-card');
+    const activityCards = activity.locator('.desk-feed-card');
+    assert.equal(await activityCards.count(), 2);
+    assert.equal(await activityCards.nth(0).getByLabel('Filter scheduled checks').count(), 1);
+    assert.equal(await activityCards.nth(1).locator('#manual-deadline-activity-items').count(), 1);
+    assert.equal(await inboxRow.locator('time[datetime]').count(), 1);
+    assert.equal(await activityRow.locator('time[datetime]').count(), 2);
+    assert.equal(await inboxRow.evaluate(row => {
+      const title = row.querySelector('h3').getBoundingClientRect();
+      const mark = row.querySelector('button').getBoundingClientRect();
+      return getComputedStyle(row).borderTopWidth === '0px' && mark.left >= title.right;
+    }), true, 'A wide source row has in-flow actions alongside its title.');
+    for (const [scheme, surface] of [['light', 'rgb(255, 255, 255)'], ['dark', 'rgb(27, 32, 41)']]) {
+      await page.setViewportSize({ width: 320, height: 800 });
+      await page.emulateMedia({ colorScheme: scheme });
+      await assertNarrowOwnerReflow(page, [inboxCard, activityCards.nth(0), activityCards.nth(1), inboxRow, activityRow]);
+      for (const card of [inboxCard, activityCards.nth(0), activityCards.nth(1)]) {
+        assert.deepEqual(await card.evaluate(element => {
+          const style = getComputedStyle(element);
+          return [style.backgroundColor, style.borderTopLeftRadius, style.paddingInlineStart];
+        }), [surface, '8px', '17px']);
+      }
+      assert.equal(await inboxRow.evaluate(row =>
+        row.querySelector('.inbox-actions').getBoundingClientRect().top >=
+        row.querySelector('.inbox-meta').getBoundingClientRect().bottom), true);
+      assert.equal(await inboxRow.getByRole('heading').textContent(), 'Deadline moved: <em>Synthetic maths</em>');
+    }
+    assert.deepEqual(baseReads, [], 'Feed reflow and palette changes must not fetch owner data.');
+  } finally {
+    page.off('request', observeFeedRequests);
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.setViewportSize({ width: 1280, height: 720 });
+  }
+  console.log('Browser UI Lab feeds: true Inbox and Canvas rows, separate local receipts, and unclipped 320px cards in both palettes.');
+
   // In both actual color schemes, enabled planner fields should be identifiable
   // by their boundaries independently of hints, values, or keyboard focus.
   const appearanceFields = [
@@ -260,6 +311,9 @@ try {
   }
   console.log('Browser planner field boundaries: 320px light/dark contrast, stable geometry, real keyboard focus and zero I/O.');
 
+  const readyWorker = page.locator('#service-status[data-state="ready"]');
+  await readyWorker.waitFor();
+  assert.equal(await readyWorker.textContent(), 'Worker connected');
   const desk = page.getByRole('navigation', { name: 'Study desk' });
   const navigationRequests = [];
   const observeNavigation = request => navigationRequests.push(request.method());
@@ -292,11 +346,18 @@ try {
         contentLeft: content.left, contentTop: content.top, plannerLeft: planner.left,
         headingTop: heading.top, headingFont: getComputedStyle(document.querySelector('.desk-overview-heading h1')).fontSize,
         headerHeight: topbar.height, headerWidth: topbar.width, headerTop: topbar.top, tabsHeight: tabs.height,
+        headerVariant: document.getElementById('service-status').dataset.state,
+        headerParts: Object.fromEntries(['.desk-topbar .brand', '.desk-topbar .brand small',
+          '.desk-topbar-controls', '#service-status'].map(selector => {
+          const { width, height } = box(selector);
+          return [selector, { width, height }];
+        })),
         workspaceColor: getComputedStyle(document.querySelector('.desk-layout')).backgroundColor,
         workspaceRadius: getComputedStyle(document.querySelector('.desk-layout')).borderTopLeftRadius,
         cardColumns: getComputedStyle(document.querySelector('.desk-workspace-cards')).gridTemplateColumns.split(' ').length,
         linkColumns: new Set(links.map(link => link.left)).size, linkRows: new Set(links.map(link => link.top)).size,
         linksFit: links.every(link => link.left >= 0 && link.right <= innerWidth),
+        linkLabelsFit: [...nav.querySelectorAll('a')].every(link => link.scrollWidth <= link.clientWidth),
         viewportHeight: innerHeight, viewportWidth: innerWidth,
       };
     });
@@ -381,18 +442,25 @@ try {
 
     for (const width of [850, 390, 320]) {
       await page.setViewportSize({ width, height: 720 });
+      await page.evaluate(() => window.scrollTo(0, 0));
       const compact = await layout();
       assert.equal(compact.position, 'static');
       assert.equal(compact.left, 0);
       assert.equal(compact.contentLeft, 0);
       assert.equal(compact.tabsHeight, 0);
-      assert.equal(compact.headerHeight, 58);
+      const header = JSON.stringify({ width, variant: compact.headerVariant, parts: compact.headerParts });
+      assert.equal(compact.headerVariant, 'ready', header);
+      assert.equal(compact.headerHeight, 58, header);
+      if (width === 320) console.log('Browser Study desk compact header:', header);
       assert.ok(compact.bottom <= compact.contentTop && compact.linkColumns > 1 && compact.linksFit,
         'Compact navigation belongs above the actual workspace and fits its viewport.');
       if (width <= 390) {
         assert.equal(compact.plannerLeft, 14);
         assert.equal(compact.cardColumns, 1);
-        assert.ok(compact.linkRows > 1, 'The rail must wrap without cropping labels at phone widths.');
+        assert.equal(compact.linkRows, 2, 'Seven native links fit in two compact phone rows.');
+        assert.equal(compact.bottom - compact.top, 104);
+        assert.equal(compact.headingTop, 185);
+        assert.equal(compact.linkLabelsFit, true, 'The seven links must retain every visible label.');
       }
     }
     await assertNarrowOwnerReflow(page, [desk]);
@@ -1069,6 +1137,12 @@ try {
   const findSearch = page.getByLabel('Search manual deadlines');
   const draftInput = page.locator('#draft-form').getByLabel('Title');
   const findViewport = page.viewportSize();
+  await page.setViewportSize({ width: 1360, height: 1000 });
+  assert.equal(await nextStudy.evaluate(section => {
+    const status = section.querySelector('#next-study-status').getBoundingClientRect();
+    const action = section.querySelector('#next-study-find button').getBoundingClientRect();
+    return action.left >= status.right && section.closest('.desk-action-panel').getBoundingClientRect().height <= 280;
+  }), true, 'The populated wide action card shows its primary action alongside the suggestion.');
   const findRequests = [];
   const observeFind = request => findRequests.push(request.method());
   const findStorage = await page.evaluateHandle(() => {
@@ -1085,6 +1159,17 @@ try {
   page.on('request', observeFind);
   try {
     await page.setViewportSize({ width: 320, height: 780 });
+    const aboutSuggestion = nextStudy.locator('summary');
+    assert.equal(await nextChecked.isVisible(), false);
+    await aboutSuggestion.press('Space');
+    await nextChecked.waitFor();
+    assert.match(await nextChecked.textContent(), /^Checked /);
+    await assertFocused(aboutSuggestion);
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await assertNarrowOwnerReflow(page, [nextStudy, aboutSuggestion]);
+    await aboutSuggestion.press('Space');
+    assert.equal(await nextChecked.isVisible(), false);
+    await page.emulateMedia({ colorScheme: 'light' });
     await draftInput.fill('Synthetic unsaved Today draft');
     await findDeadline.press('Enter');
     await assertFocused(target);
@@ -1133,6 +1218,7 @@ try {
     page.off('request', observeFind);
     await findStorage.evaluate(probe => probe.restore());
     await findStorage.dispose();
+    await page.emulateMedia({ colorScheme: 'light' });
     if (findViewport) await page.setViewportSize(findViewport);
   }
   page.once('dialog', dialog => dialog.accept());
