@@ -58,6 +58,8 @@ const counts = ({ items, skipped }: Pick<SavedCalendar, 'items' | 'skipped'>) =>
   `${items.length} item(s) · ${skipped} skipped (unsupported, inactive, or incomplete)`;
 
 const AGENDA_LIMIT = 10;
+const MAX_CALENDAR_SEARCH = 240;
+const searchableTitle = (value: string) => value.normalize('NFC').toLowerCase().normalize('NFC');
 export type SavedFileDeadlineScope = 'hidden' | 'reading' | 'none' | 'unavailable' | ReadonlyMap<string, number>;
 
 // All-day and floating dates stay as written. Offset-bearing instants use
@@ -99,7 +101,8 @@ export function savedCalendarDeadlines(items: readonly ImportedItem[], now: Date
 }
 
 function wireSavedCalendarAgenda(receiveCounts: (scope: SavedFileDeadlineScope) => void,
-  sourceRow: (source: SavedCalendar, sourceIndex: number) => HTMLLIElement | null, mayFindSource: () => boolean) {
+  sourceRow: (source: SavedCalendar, sourceIndex: number) => HTMLLIElement | null, mayFindSource: () => boolean,
+  revealSource: (row: HTMLLIElement) => void) {
   const panel = document.getElementById('saved-calendar-agenda');
   const status = document.getElementById('saved-calendar-agenda-status');
   const imported = document.getElementById('saved-calendar-agenda-imported');
@@ -132,6 +135,7 @@ function wireSavedCalendarAgenda(receiveCounts: (scope: SavedFileDeadlineScope) 
       find.addEventListener('click', event => {
         if (!event.isTrusted || panel.hidden || document.visibilityState !== 'visible' || snapshot !== shown ||
           !list.contains(find) || !mayFindSource() || sourceRow(shown, sourceIndex) !== target) return;
+        revealSource(target);
         target.tabIndex = -1;
         target.focus();
       });
@@ -202,6 +206,26 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     return (_visible: boolean) => {};
   }
 
+  const findTools = document.createElement('div');
+  findTools.hidden = true;
+  const findLabel = document.createElement('label');
+  findLabel.htmlFor = 'calendar-saved-search';
+  findLabel.textContent = 'Find in saved calendar';
+  const findInput = document.createElement('input');
+  findInput.id = findLabel.htmlFor;
+  findInput.type = 'search';
+  findInput.maxLength = MAX_CALENDAR_SEARCH;
+  findInput.autocomplete = 'off';
+  findInput.spellcheck = false;
+  findInput.setAttribute('aria-controls', savedItems.id);
+  const clearFind = document.createElement('button');
+  clearFind.type = 'button';
+  clearFind.textContent = 'Clear calendar search';
+  const findStatus = document.createElement('div');
+  findStatus.setAttribute('role', 'status');
+  findTools.append(findLabel, findInput, ' ', clearFind);
+  savedItems.before(findTools, findStatus);
+
   const timestamp = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   let change = 0;
   let access = 0;
@@ -212,13 +236,63 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   let reviewedRemoval: SavedCalendar | null = null;
   let staleSource = false;
   let savedRows: Element[] = [];
+  let revealedRow: HTMLLIElement | null = null;
+  const resetFind = () => {
+    findInput.value = '';
+    revealedRow = null;
+  };
+  const drawFind = () => {
+    const available = !section.hidden && !staleSource && saved !== null && savedRows.length <= MAX_CALENDAR_ITEMS;
+    const total = available ? savedRows.length : 0;
+    const removing = reviewedRemoval !== null;
+    const value = findInput.value;
+    const query = value.length <= MAX_CALENDAR_SEARCH ? searchableTitle(value) : null;
+    let matches = 0;
+    let extra = false;
+    findTools.hidden = total === 0;
+    findInput.disabled = busy || removing;
+    clearFind.disabled = busy || removing || !value;
+    if (available && saved) {
+      for (const [index, row] of savedRows.entries()) {
+        const matchesQuery = query !== null && (!query || searchableTitle(saved.items[index]?.title ?? '').includes(query));
+        if (matchesQuery) matches++;
+        if (row === revealedRow && !matchesQuery) extra = true;
+        row.toggleAttribute('hidden', !removing && !matchesQuery && row !== revealedRow);
+      }
+    }
+    const text = !available ? '' : removing
+      ? 'Showing the entire saved copy for removal, regardless of your search.'
+      : total === 0 ? 'The saved calendar has no items.'
+      : query === null ? 'Search with up to 240 characters.'
+      : !query ? ''
+      : (matches ? `Showing ${matches} of ${total} saved calendar items.` : 'No saved calendar titles match your search.') +
+        (extra ? ' Also showing the item opened from Today.' : '');
+    if (findStatus.textContent !== text) findStatus.textContent = text;
+  };
+  findInput.addEventListener('input', () => {
+    if (findTools.hidden || findInput.disabled || section.hidden) return;
+    revealedRow = null;
+    drawFind();
+  });
+  clearFind.addEventListener('click', () => {
+    if (findTools.hidden || clearFind.disabled || section.hidden) return;
+    resetFind();
+    drawFind();
+    findInput.focus();
+  });
   const agenda = wireSavedCalendarAgenda(receiveCounts, (source, index) => {
     // Only navigate to a row already rendered by the reviewed Calendar files surface.
     // Today never receives or displays its URL.
     const row = savedRows[index];
     return !section.hidden && !staleSource && saved === source && row instanceof HTMLLIElement &&
       savedItems.contains(row) && row.querySelector('a[target="_blank"][rel="noopener noreferrer"]') ? row : null;
-  }, () => !busy && !reviewedRemoval);
+  }, () => !busy && !reviewedRemoval, row => {
+    const next = row.hidden || row === revealedRow ? row : null;
+    if (next !== revealedRow) {
+      revealedRow = next;
+      drawFind();
+    }
+  });
   const controls = () => {
     save.textContent = saved ? 'Replace saved calendar' : 'Save calendar on this browser';
     save.disabled = !ready || busy || staleSource || !preview?.items.length;
@@ -232,9 +306,12 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     confirmRemoval.disabled = busy;
     cancelRemoval.disabled = busy;
     input.disabled = busy;
+    drawFind();
   };
+  const visibleSavedAction = (control: HTMLButtonElement) =>
+    savedItems.contains(control) && !control.closest('li[hidden]');
   const useSavedDeadline = async (control: HTMLButtonElement, source: SavedCalendar, title: string, date: string) => {
-    if (section.hidden || document.visibilityState !== 'visible' || !savedItems.contains(control) ||
+    if (section.hidden || document.visibilityState !== 'visible' || !visibleSavedAction(control) ||
       busy || staleSource || reviewedRemoval || saved !== source || source.items.length > MAX_CALENDAR_ITEMS) return;
     const session = access;
     let focusReview = false;
@@ -246,12 +323,13 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
       // or deleted the single saved snapshot since these rows were rendered.
       const current = await calendarStorage(window.indexedDB).read();
       if (session !== access || section.hidden || document.visibilityState !== 'visible' ||
-        !savedItems.contains(control) || saved !== source) return;
+        !visibleSavedAction(control) || saved !== source) return;
       if (!current || current.items.length > MAX_CALENDAR_ITEMS || JSON.stringify(current) !== JSON.stringify(source)) {
         staleSource = true;
         focusReview = document.activeElement === control;
         savedMeta.textContent = 'The last-loaded calendar is out of date.';
         savedItems.replaceChildren();
+        resetFind();
         agenda?.unavailable();
         storageStatus.textContent = 'The saved calendar changed. Review it again before copying a deadline. Nothing was copied.';
         return;
@@ -279,6 +357,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     staleSource = false;
     reviewedRemoval = null;
     savedRows = rows ? [...rows.children] : [];
+    resetFind();
     savedMeta.replaceChildren();
     savedItems.replaceChildren();
     if (!value || !rows) {
@@ -451,6 +530,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     preview = undefined;
     saved = null;
     savedRows = [];
+    resetFind();
     reviewedRemoval = null;
     input.value = '';
     status.textContent = '';
