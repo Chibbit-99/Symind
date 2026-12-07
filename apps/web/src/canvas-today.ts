@@ -13,6 +13,12 @@ export function wireCanvasToday() {
 
   let signedIn = false;
   let active: AbortController | null = null;
+  let hasDisplayedSync = false;
+  const clearDisplay = () => {
+    hasDisplayedSync = false;
+    list.replaceChildren();
+    metadata.textContent = '';
+  };
 
   const draw = (snapshot: CanvasToday) => {
     const format = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: snapshot.timeZone });
@@ -62,24 +68,30 @@ export function wireCanvasToday() {
     active?.abort();
     const task = new AbortController();
     active = task;
-    if (clear) { list.replaceChildren(); metadata.textContent = ''; }
+    if (clear) clearDisplay();
     refresh.disabled = true;
     status.textContent = 'Checking Canvas deadlines…';
     try {
       const response = await fetch(path, { cache: 'no-store', signal: task.signal });
       if (active !== task) return;
       if (response.status === 401) {
-        list.replaceChildren();
-        metadata.textContent = '';
+        clearDisplay();
         status.textContent = 'Your session has ended. Reload and sign in to see Canvas deadlines.';
         return;
       }
       if (!response.ok) throw new Error('Cannot load Canvas deadlines');
       const snapshot: CanvasToday = await response.json();
-      if (active === task) draw(snapshot);
+      if (active === task) {
+        draw(snapshot);
+        const lastSuccess = snapshot.lastSuccess;
+        hasDisplayedSync = response.status === 200 && lastSuccess !== null &&
+          Number.isSafeInteger(lastSuccess) && lastSuccess > 0;
+      }
     } catch {
       if (active === task) status.textContent = list.childElementCount ?
-        'Could not refresh Canvas deadlines. The list may be out of date.' : 'Could not load Canvas deadlines.';
+        'Could not refresh Canvas deadlines. The list may be out of date.' : hasDisplayedSync ?
+          'Could not refresh Canvas deadlines. The last successful sync had no nearby deadlines; that may have changed.' :
+          'Could not load Canvas deadlines.';
     } finally {
       if (active === task) refresh.disabled = false;
     }
@@ -92,8 +104,7 @@ export function wireCanvasToday() {
     active = null;
     signedIn = visible;
     panel.hidden = !visible;
-    list.replaceChildren();
-    metadata.textContent = '';
+    clearDisplay();
     status.textContent = '';
     if (visible) void load(true);
   };
