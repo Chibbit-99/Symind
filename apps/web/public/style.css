@@ -89,9 +89,9 @@ body:has(#desk-nav:not([hidden])) .desk-owner-jump { display: inline; }
 #desk-nav:not([hidden]) { margin: 1.2rem 0; }
 .owner a { color: var(--accent-ink); }
 #desk-nav a {
-  display: flex; gap: 11px; align-items: center; min-block-size: 44px; padding: 8px 11px;
+  display: flex; gap: 11px; align-items: center; min-block-size: 44px; padding: 8px 11px; min-inline-size: 0;
   border-radius: var(--desk-radius-md); color: var(--muted); font-size: .91rem; font-weight: 620;
-  text-decoration: none; white-space: nowrap;
+  text-decoration: none; overflow-wrap: anywhere;
 }
 #desk-nav a:hover { color: var(--text); background: var(--surface-soft); }
 .desk-layout:not(:has(.desk-content :target)) [href="#planner"],
@@ -278,7 +278,7 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
   #desk-nav:not([hidden]) { margin: 4px 0 0; }
   .desk-nav-group + .desk-nav-group { margin-block-start: 26px; }
   .desk-nav-label {
-    display: block; margin: 0 11px 7px; color: var(--desk-faint);
+    display: block; margin: 0 11px 7px; color: var(--desk-faint); overflow-wrap: anywhere;
     text-transform: uppercase; letter-spacing: .08em; font-size: .75rem; font-weight: 750;
   }
   #desk-nav a { margin-block: 2px; }
@@ -353,9 +353,14 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
   #desk-nav .desk-nav-group { display: contents; }
   #desk-nav a {
     grid-column: span 4; justify-content: center; flex-direction: column; gap: 2px;
-    padding: 3px 0; font-size: .79rem;
+    padding: 3px 0; font-size: .79rem; text-align: center;
   }
   #desk-nav .desk-nav-group:first-child a:nth-of-type(-n + 4) { grid-column: span 3; }
+}
+@media (max-width: 360px) {
+  /* Give the longer Calendar files label room without preventing zoomed text from wrapping. */
+  #desk-nav a[href="#school-goal"] { grid-column: span 3; }
+  #desk-nav a[href="#calendar-preview"] { grid-column: span 5; }
 }
 .owner { margin: .9rem 0; padding: clamp(1rem, 3vw, 1.5rem); scroll-margin-top: 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: .5rem; overflow-wrap: anywhere; }
 .owner label { display: block; margin-bottom: .5rem; font-weight: 650; }
