@@ -3,6 +3,7 @@ import { readdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright-core';
 import { REHEARSAL_FEED, REHEARSAL_ORIGIN } from '../apps/worker/src/synthetic-calendar.ts';
 
 const [state, switchText] = process.argv.slice(2);
@@ -90,6 +91,80 @@ async function runAt(at, expected) {
   assert.fail('The exact rehearsal Workflow did not finish in local Workerd.');
 }
 
+async function witnessScheduledInbox(expected) {
+  const executablePath = process.env.SYMIND_SMOKE_CHROMIUM;
+  const browser = await chromium.launch({ ...(executablePath ? { executablePath } : { channel: 'chrome' }),
+    headless: true, timeout: 20_000 });
+  try {
+    const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC',
+      viewport: { width: 320, height: 780 } });
+    const allowed = (url, method) => url.origin === origin && url.username === '' && url.password === '' &&
+      (method === 'GET' || (method === 'POST' && url.pathname === '/api/owner/login' && !url.search));
+    const entry = expected.entries[0];
+    assert.equal(allowed(new URL(origin), 'GET'), true);
+    assert.equal(allowed(new URL(entry.sourceUrl), 'GET'), false, 'Do not visit the source link.');
+    assert.equal(allowed(new URL('http://127.0.0.1:8792/'), 'GET'), false);
+    assert.equal(allowed(new URL(origin + inboxPath), 'POST'), false);
+    const requests = [];
+    let blocked = 0;
+    await context.route('**/*', route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const method = request.method();
+      if (!allowed(url, method)) {
+        blocked++;
+        return route.abort();
+      }
+      if (url.pathname.startsWith('/api/')) requests.push([method, url.pathname, url.search]);
+      return route.continue();
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8_000);
+    let errors = 0;
+    page.on('pageerror', () => errors++);
+    await page.goto(origin);
+    const panel = page.getByRole('region', { name: 'Inbox', exact: true });
+    const items = page.locator('#inbox-items');
+    await page.getByText('Worker connected', { exact: true }).waitFor();
+    await page.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    assert.equal(await panel.isVisible(), false);
+    assert.equal(await items.textContent(), '');
+    assert.equal(requests.some(([, path]) => path === inboxPath), false);
+
+    // Set only the synthetic password field without including it in Playwright fill diagnostics.
+    await page.getByLabel('Owner access token').evaluate((input, testToken) => { input.value = testToken; }, token);
+    const loaded = page.waitForResponse(response => response.url() === origin + inboxPath &&
+      response.request().method() === 'GET');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+    const response = await loaded;
+    assert.equal(response.status(), 200);
+    assert.equal(response.headers()['x-symind-mode'], 'synthetic-rehearsal');
+    assert.deepEqual(await response.json(), expected);
+    await page.getByText('Signed in as the owner.', { exact: true }).waitFor();
+    await page.getByRole('navigation', { name: 'Study desk', exact: true })
+      .getByRole('link', { name: 'Inbox', exact: true }).press('Enter');
+    assert.equal(new URL(page.url()).hash, '#inbox');
+    assert.equal(await panel.evaluate(el => el === document.activeElement), true);
+    const row = items.getByRole('listitem');
+    await row.getByRole('heading', { name: entry.title, exact: true }).waitFor();
+    assert.equal(await row.count(), 1);
+    assert.equal(await row.getByText('Unread', { exact: true }).isVisible(), true);
+    assert.equal(await row.locator('time').getAttribute('datetime'), new Date(entry.createdAt).toISOString());
+    const link = row.getByRole('link', { name: 'Open in Canvas', exact: true });
+    assert.equal(await link.getAttribute('href'), entry.sourceUrl);
+    assert.equal(await link.getAttribute('target'), '_blank');
+    assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
+
+    await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    assert.equal(await panel.isVisible(), false);
+    assert.equal(await items.textContent(), '');
+    assert.deepEqual(requests.filter(([, path]) => path === inboxPath), [['GET', inboxPath, '']]);
+    assert.deepEqual(requests.filter(([method]) => method !== 'GET'), [['POST', '/api/owner/login', '']]);
+    assert.equal(blocked, 0);
+    assert.equal(errors, 0);
+  } finally { await browser.close(); }
+}
+
 const chemistryFrom = json => json.deadlines.find(row => row.title.startsWith('Synthetic chemistry notes'));
 try {
   await runAt(switchAt - quarter, 'baseline');
@@ -146,5 +221,12 @@ try {
     [switchAt + 2 * quarter, switchAt + quarter, switchAt - quarter]);
   assert(activity.every(row => Number.isSafeInteger(row.finishedAt)));
   console.log('Rehearsal Activity: baseline, deadline change and quiet check are visible in order.');
+  const inboxState = db.prepare('SELECT id, run_id, title, source_url, created_at, read_at FROM inbox_items');
+  const receipt = inboxState.get();
+  assert.equal(inbox.entries[0].id, receipt.id);
+  assert.equal(receipt.read_at, null);
+  await witnessScheduledInbox(inbox);
+  assert.deepEqual(inboxState.all(), [receipt]);
+  console.log('Real browser Inbox rendered the one scheduled D1 receipt with its original source link; viewing and locking left it unread and unchanged.');
   console.log('Enabled synthetic rehearsal: real local Cron, Workflow and D1 produced exactly one linked deadline move.');
 } finally { db.close(); }
