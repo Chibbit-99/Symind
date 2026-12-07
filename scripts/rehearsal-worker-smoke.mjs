@@ -259,6 +259,7 @@ async function witnessScheduledInbox(expected) {
     const panel = page.getByRole('region', { name: 'Inbox', exact: true });
     const items = page.locator('#inbox-items');
     const activity = page.getByRole('region', { name: 'Activity', exact: true });
+    const refreshActivity = activity.getByRole('button', { name: 'Refresh activity', exact: true });
     const canvasFilter = activity.getByLabel('Filter scheduled checks', { exact: true });
     const viewInbox = activity.getByRole('link', { name: 'View deadline updates in Inbox', exact: true });
     const nav = page.getByRole('navigation', { name: 'Study desk', exact: true });
@@ -360,7 +361,12 @@ async function witnessScheduledInbox(expected) {
         return boxes.length > 0 && boxes.every(box => box.width > 0 && box.left >= 0 && box.right <= innerWidth &&
           el.contains(document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2)));
       }), true, 'Each wrapped line of the real Activity link fits and is clickable');
-      await viewInbox.press('Enter');
+      await refreshActivity.focus();
+      await page.keyboard.press('Tab');
+      assert.equal(await focused(canvasFilter), true, 'Tab from Refresh activity must reach the Canvas filter directly');
+      await page.keyboard.press('Tab');
+      assert.equal(await focused(viewInbox), true, 'Next Tab should reach the contextual Inbox link');
+      await page.keyboard.press('Enter');
       await hashIs('#inbox');
       assert.equal(await focused(panel), true);
       assert.equal(await row.getByRole('heading', { name: entry.title, exact: true }).isVisible(), true);
