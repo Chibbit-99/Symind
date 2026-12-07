@@ -227,6 +227,26 @@ body:has(#desk-nav:not([hidden])) .desk-owner-jump { display: inline; }
 #desk-recent-checks-items > li + li { border-block-start: 1px solid var(--line); }
 #desk-recent-checks-items strong { font-size: .95rem; line-height: 1.3; }
 #desk-recent-checks-items time { color: var(--muted); font-size: .85rem; line-height: 1.45; }
+@media (min-width: 651px) {
+  #desk-recent-checks-items > li {
+    grid-template-columns: 41px minmax(0, 1fr); gap: 0 12px;
+    overflow-wrap: anywhere;
+  }
+  /* Decorative calendar tile for every scheduled check; the text alone reports its outcome. */
+  #desk-recent-checks-items > li::before, #desk-recent-checks-items > li::after {
+    content: ''; grid-area: 1 / 1 / 3 / 2; place-self: center; pointer-events: none;
+  }
+  #desk-recent-checks-items > li::before {
+    inline-size: 41px; block-size: 41px; border-radius: var(--desk-radius-md);
+    background: var(--accent-soft);
+  }
+  #desk-recent-checks-items > li::after {
+    inline-size: 15px; block-size: 14px; border: 1.5px solid var(--accent-ink);
+    border-radius: 3px; background: linear-gradient(var(--accent-ink), var(--accent-ink)) 0 3px / 100% 1px no-repeat;
+  }
+  #desk-recent-checks-items strong { grid-area: 1 / 2; }
+  #desk-recent-checks-items time { grid-area: 2 / 2; }
+}
 
 body { --desk-group: 'Study'; --desk-location: 'Today'; }
 body:has(#subjects:target, #subjects :target) { --desk-location: 'Subjects'; }

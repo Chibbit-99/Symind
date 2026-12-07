@@ -58,6 +58,7 @@ jobs:
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/manual-deadline-filter-reset-browser-smoke.mjs
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/owner-initial-fragment-browser-smoke.mjs
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/study-queue-count-browser-smoke.mjs
+          SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/manual-deadline-due-today-browser-smoke.mjs
       - name: Verify real local Cron and Workflow dispatch
         env:
           WRANGLER_SEND_METRICS: 'false'
