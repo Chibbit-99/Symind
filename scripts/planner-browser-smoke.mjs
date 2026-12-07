@@ -9065,6 +9065,138 @@ try {
   } finally {
     await deniedStorage.close();
   }
+  const appearanceContext = await browser.newContext({ serviceWorkers: 'block', colorScheme: 'light' });
+  try {
+    const themed = await appearanceContext.newPage();
+    await themed.goto(origin);
+    await themed.getByText('Worker connected', { exact: true }).waitFor();
+    const appearance = themed.getByRole('button', { name: 'Appearance', exact: true });
+    const options = themed.getByRole('group', { name: 'Theme for this tab', exact: true });
+    const system = options.getByRole('radio', { name: 'System', exact: true });
+    const light = options.getByRole('radio', { name: 'Light', exact: true });
+    const dark = options.getByRole('radio', { name: 'Dark', exact: true });
+    const owner = themed.locator('#planner');
+    assert.equal(await owner.isVisible(), false);
+    const expectTheme = async (effective, override) => {
+      const expectedHint = effective === 'dark' ? '#12151b' : '#f3f4f6';
+      // Native media query change events can follow the computed CSS update.
+      await themed.waitForFunction(color => document.querySelector('meta[name="theme-color"]')?.content === color,
+        expectedHint);
+      const sample = await themed.evaluate(() => ({
+        palette: getComputedStyle(document.body).backgroundColor,
+        colorScheme: getComputedStyle(document.documentElement).colorScheme,
+        override: document.documentElement.getAttribute('data-theme'),
+        hint: document.querySelector('meta[name="theme-color"]').content,
+        native: ['#draft-form input[type="date"]', '#study-block-filter'].map(selector => {
+          const field = document.querySelector(selector);
+          const style = getComputedStyle(field);
+          return [style.colorScheme, style.backgroundColor, style.borderTopColor, field.matches(':enabled')];
+        }),
+      }));
+      assert.equal(sample.palette, effective === 'dark' ? 'rgb(18, 21, 27)' : 'rgb(243, 244, 246)');
+      assert.ok(sample.colorScheme.split(' ').includes(effective));
+      assert.equal(sample.override, override);
+      assert.equal(sample.hint, expectedHint);
+      const channel = byte => {
+        const unit = byte / 255;
+        return unit <= .04045 ? unit / 12.92 : ((unit + .055) / 1.055) ** 2.4;
+      };
+      const luminance = value => value.match(/\d+/g).map(Number).map(channel)
+        .reduce((sum, next, i) => sum + next * [.2126, .7152, .0722][i], 0);
+      const ratio = (a, b) => {
+        const [lo, hi] = [luminance(a), luminance(b)].sort((a, b) => a - b);
+        return (hi + .05) / (lo + .05);
+      };
+      for (const [scheme, fill, border, enabled] of sample.native) {
+        assert.equal(scheme, override ?? 'light dark');
+        assert.equal(fill, effective === 'dark' ? 'rgb(35, 43, 55)' : 'rgb(244, 246, 249)');
+        if (enabled) {
+          assert.equal(border, effective === 'dark' ? 'rgb(137, 148, 165)' : 'rgb(104, 115, 134)');
+          assert.ok(ratio(fill, border) >= 3 && ratio(sample.palette, border) >= 3);
+        }
+      }
+    };
+    await expectTheme('light', null);
+    await themed.getByLabel('Owner access token').fill(token);
+    await themed.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+    await themed.getByText('Signed in as the owner.', { exact: true }).waitFor();
+    await themed.getByText('Manual deadlines in this browser: 0 of 200 saved, including completed and snoozed. Last loaded count.',
+      { exact: true }).waitFor();
+    await themed.getByText('Manual study blocks in this browser: 0 of 100 saved. Last loaded count.',
+      { exact: true }).waitFor();
+    await themed.locator('#study-hours-form fieldset:enabled').waitFor();
+    await themed.locator('#draft-form input[type="date"]:enabled').waitFor();
+    await themed.locator('#study-block-filter:enabled').waitFor();
+    const io = await themed.evaluateHandle(() => {
+      let count = 0;
+      for (const [target, methods] of [
+        [IDBFactory.prototype, ['open']], [IDBDatabase.prototype, ['transaction']],
+        [Storage.prototype, ['getItem', 'setItem', 'removeItem', 'clear']],
+      ]) for (const name of methods) {
+        const original = target[name];
+        target[name] = function (...args) { count++; return original.apply(this, args); };
+      }
+      return { count: () => count };
+    });
+    const requests = [];
+    themed.on('request', event => requests.push(event.method()));
+    const cookies = await appearanceContext.cookies();
+    await themed.emulateMedia({ colorScheme: 'dark' });
+    await expectTheme('dark', null);
+    for (const width of [1360, 390, 320]) {
+      await themed.setViewportSize({ width, height: 800 });
+      await appearance.press('Enter');
+      await system.waitFor();
+      assert.equal(await appearance.getAttribute('aria-expanded'), 'true');
+      assert.equal(await system.isChecked(), true);
+      assert.equal(await options.getByText('Current: System (Dark)', { exact: true }).isVisible(), true);
+      assert.equal(await appearance.evaluate(el => el.matches(':focus-visible')), true);
+      const header = await themed.locator('.desk-topbar').evaluate(el => {
+        const fits = node => {
+          const { left, right } = node.getBoundingClientRect();
+          return left >= 0 && right <= innerWidth && node.clientWidth >= node.scrollWidth;
+        };
+        return { height: el.getBoundingClientRect().height, viewportFit: document.documentElement.scrollWidth <= innerWidth,
+          parts: ['#service-status', '.desk-owner-jump', '.desk-theme-button', '.desk-theme-options'].every(selector =>
+            fits(document.querySelector(selector))) };
+      });
+      assert.deepEqual(header, { height: width === 1360 ? 67 : 58, viewportFit: true, parts: true });
+      await system.press('Escape');
+      assert.equal(await options.isVisible(), false);
+      assert.equal(await appearance.getAttribute('aria-expanded'), 'false');
+      await assertFocused(appearance);
+    }
+    await appearance.press('Space');
+    await system.press('ArrowRight');
+    assert.equal(await light.isChecked(), true);
+    await expectTheme('light', 'light');
+    await themed.emulateMedia({ colorScheme: 'light' });
+    await light.press('ArrowRight');
+    assert.equal(await dark.isChecked(), true);
+    await expectTheme('dark', 'dark');
+    await themed.emulateMedia({ colorScheme: 'dark' });
+    await themed.emulateMedia({ colorScheme: 'light' });
+    await expectTheme('dark', 'dark');
+    await dark.press('ArrowRight');
+    assert.equal(await system.isChecked(), true);
+    await expectTheme('light', null);
+    await themed.emulateMedia({ colorScheme: 'dark' });
+    await expectTheme('dark', null);
+    assert.equal(await io.evaluate(probe => probe.count()), 0);
+    await io.dispose();
+    assert.deepEqual(requests, []);
+    assert.deepEqual(await appearanceContext.cookies(), cookies);
+    await system.press('ArrowRight');
+    await expectTheme('light', 'light');
+    await themed.reload();
+    await appearance.waitFor();
+    await expectTheme('dark', null);
+    await appearance.press('Enter');
+    assert.equal(await system.isChecked(), true);
+    console.log('Browser Appearance: system and explicit themes, mobile/desktop geometry, native radio keyboard, zero I/O, reload returns to system.');
+  } finally {
+    await appearanceContext.close();
+  }
   const deskChecksContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
   try {
     const deskPage = await deskChecksContext.newPage();

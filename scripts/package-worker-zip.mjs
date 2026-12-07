@@ -23,7 +23,7 @@ const publicFiles = [
   'icons/symind-192.png', 'icons/symind-512.png',
 ];
 const webModules = [
-  'calendar-import-store.ts', 'calendar.ts', 'canvas-activity.ts', 'canvas-today.ts',
+  'appearance.ts', 'calendar-import-store.ts', 'calendar.ts', 'canvas-activity.ts', 'canvas-today.ts',
   'canvas.ts', 'focus-timer.ts', 'goals.ts', 'inbox.ts', 'main.ts', 'manual-deadline-ics.ts', 'next-study-action.ts', 'planner-store.ts', 'planner.ts', 'practice-target.ts', 'quick-review.ts', 'study-slot.ts', 'subjects-summary.ts', 'weekly-agenda.ts',
 ];
 

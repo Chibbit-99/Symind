@@ -1,3 +1,4 @@
+import { wireAppearance } from './appearance.ts';
 import { wireCanvasActivity } from './canvas-activity.ts';
 import { wireCanvasToday } from './canvas-today.ts';
 import { wireInbox } from './inbox.ts';
@@ -105,6 +106,7 @@ function wireServiceState() {
   return (visible: boolean) => { ownerVisible = visible; show(); };
 }
 
+wireAppearance();
 const showServiceOwner = wireServiceState();
 const focusTimer = wireFocusTimer();
 const planner = wirePlanner(focusTimer.prepareDuration);
