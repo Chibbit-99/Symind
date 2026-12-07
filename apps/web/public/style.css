@@ -212,7 +212,7 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
   .desk-topbar { flex-wrap: nowrap; padding-inline: 14px; }
   .desk-topbar .brand { min-inline-size: 0; }
   .desk-topbar-controls { max-inline-size: 44vw; flex-direction: column; align-items: flex-end; }
-  #service-status { text-wrap: balance; }
+  #service-status { padding: .2rem .6rem; text-wrap: balance; }
   .brand small { font-size: .73rem; }
   .desk-layout:has(#desk-nav:not([hidden])) .desk-main { padding-inline: 14px; }
   .desk-workspace-cards { grid-template-columns: minmax(0, 1fr); gap: 8px; }
