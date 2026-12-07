@@ -176,6 +176,14 @@ export function advanceQuickRecall(review: Review | null): Review | null {
     { kind: 'feedback-ready', cards: review.cards, keepMissed: review.keepMissed };
 }
 
+function canRevisitRecall(review: Review | null): review is Extract<Review, { kind: 'recall' }> {
+  return review?.kind === 'recall' && review.index > 0;
+}
+
+export function previousQuickRecall(review: Review | null): Review | null {
+  return canRevisitRecall(review) ? { ...review, index: review.index - 1 } : review;
+}
+
 export function startQuickFeedback(review: Review | null): Review | null {
   return review?.kind === 'feedback-ready' ? beginQuickReview(review.cards, review.keepMissed) : review;
 }
@@ -310,6 +318,13 @@ export function wireQuickReview() {
       !files || !prepareFile || !download || !fileInput || !startFile || !range || !rangeControls || !rangeStatus ||
       !cancelFile || !fileStatus || !editFile || !copyEditor || !copyFields || !prepareCopy || !discardCopy ||
       !copyDownload) return (_visible: boolean) => {};
+
+  const recallPrevious = document.createElement('button');
+  recallPrevious.type = 'button';
+  recallPrevious.textContent = 'Previous recall prompt';
+  recallPrevious.hidden = true;
+  recallPrevious.disabled = true;
+  recallNext.after(' ', recallPrevious);
 
   const questionPreview = document.createElement('details');
   questionPreview.id = 'quick-review-question-preview';
@@ -500,6 +515,8 @@ export function wireQuickReview() {
   const draw = (deferred = false) => {
     const view = quickReviewView(review);
     card.hidden = view?.kind !== 'card' && view?.kind !== 'recall';
+    recallPrevious.hidden = !canRevisitRecall(review);
+    recallPrevious.disabled = recallPrevious.hidden;
     recallNext.hidden = view?.kind !== 'recall';
     recallNext.disabled = recallNext.hidden;
     recallNext.textContent = view?.kind === 'recall' && view.number === view.total ? 'Finish recall pass' : 'Next recall prompt';
@@ -806,6 +823,15 @@ export function wireQuickReview() {
   input.addEventListener('input', clearInputError);
   hints.addEventListener('input', clearInputError);
   structuredEditor.addEventListener('input', clearInputError);
+  recallPrevious.addEventListener('click', event => {
+    if (!event.isTrusted || recallPrevious.disabled || recallPrevious.closest('[hidden], [inert]') ||
+        document.visibilityState !== 'visible' || !card.contains(recallPrevious)) return;
+    const previous = previousQuickRecall(review);
+    if (previous === review) return;
+    review = previous;
+    draw();
+    prompt.focus();
+  });
   recallNext.addEventListener('click', () => {
     if (panel.hidden || recallNext.disabled) return;
     const next = advanceQuickRecall(review);

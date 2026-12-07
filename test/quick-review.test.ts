@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import {
   addQuickReviewHints, advanceQuickRecall, beginQuickReview, deferQuickReview, encodeMissedQuickReviewFile, encodeQuickReviewFile, parseQuickReview, parseQuickReviewFile,
   parseQuickReviewTextFile, parseStructuredQuickReview, quickReviewView, retryQuickReview, revealQuickReview, revealQuickReviewHint, scoreQuickReview,
-  quickReviewLineRange, startQuickFeedback, validateEditedQuickReview,
+  previousQuickRecall, quickReviewLineRange, startQuickFeedback, validateEditedQuickReview,
 } from '../apps/web/src/quick-review.ts';
 
 test('accepts bounded manual pipes or pasted tab-separated pairs, preserving literal text', () => {
@@ -429,4 +429,34 @@ test('editing a file copy preserves literal v1 text, rejects invalid fields, and
     assert.deepEqual(validateEditedQuickReview([original, { ...edited, [field]: invalid }]),
       { ok: false, code: 'bad-field', row: 2, field });
   }
+});
+
+test('revisit a prior prompt only during recall without moving the feedback or retry order', () => {
+  const cards = [
+    { prompt: 'One?', answer: 'A', hint: 'First hint' },
+    { prompt: 'Two?', answer: 'B', hint: 'Second hint' },
+    { prompt: 'Three?', answer: 'C', hint: 'Third hint' },
+  ];
+  const start = beginQuickReview(cards, true, true);
+  assert.equal(previousQuickRecall(null), null);
+  assert.equal(previousQuickRecall(start), start);
+  const second = advanceQuickRecall(start);
+  const third = advanceQuickRecall(second);
+  assert.deepEqual(quickReviewView(previousQuickRecall(third)),
+    { kind: 'recall', prompt: 'Two?', number: 2, total: 3 });
+  assert.deepEqual(previousQuickRecall(second), start);
+  assert.deepEqual(advanceQuickRecall(previousQuickRecall(third)), third);
+  const ready = advanceQuickRecall(third);
+  assert.equal(previousQuickRecall(ready), ready);
+  const scoring = startQuickFeedback(ready);
+  assert.equal(previousQuickRecall(scoring), scoring);
+  assert.equal(quickReviewView(scoring)?.kind, 'card');
+  assert.equal(quickReviewView(revealQuickReview(scoring))?.kind, 'card');
+  const scoreFirst = scoreQuickReview(revealQuickReview(scoring), 'needs-practice');
+  assert.equal(previousQuickRecall(scoreFirst), scoreFirst);
+  const scoreSecond = scoreQuickReview(revealQuickReview(scoreFirst), 'got');
+  const done = scoreQuickReview(revealQuickReview(scoreSecond), 'got');
+  const retry = retryQuickReview(done);
+  assert.equal(previousQuickRecall(retry), retry);
+  assert.deepEqual(cards.map(card => card.prompt), ['One?', 'Two?', 'Three?']);
 });
