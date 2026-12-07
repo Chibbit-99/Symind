@@ -1,0 +1,67 @@
+name: Measure the archived Symind UI Lab
+on:
+  push:
+    branches: [dot/capture-symind-aa98ad3]
+    paths: ['.github/workflows/measure-symind-ui-lab.yml']
+permissions:
+  contents: read
+jobs:
+  reference:
+    if: github.ref == 'refs/heads/dot/capture-symind-aa98ad3'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: aa98ad303d5bade04d82cc5ad5e55256f777fe07
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - name: Measure offline archived desktop and mobile design
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) == aa98ad303d5bade04d82cc5ad5e55256f777fe07 ]]
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import crypto from 'node:crypto';
+          import { createServer } from 'node:http';
+          import assert from 'node:assert/strict';
+          import { chromium } from 'playwright-core';
+          const assets = new Map([['/', ['index.html','text/html']], ['/style.css', ['style.css','text/css']], ['/app.js',['app.js','text/javascript']]]);
+          const server = createServer((req,res) => {
+            const item = assets.get(req.url);
+            if (req.method!=='GET' || !item) {res.writeHead(404);res.end();return;}
+            res.writeHead(200, {'Content-Type':item[1]+'; charset=utf-8','Cache-Control':'no-store'});
+            res.end(fs.readFileSync('docs/design/ui-lab/'+item[0]));
+          });
+          let browser;
+          try {
+            await new Promise((resolve,reject)=>{server.on('error',reject);server.listen(0,'127.0.0.1',resolve);});
+            const origin='http://127.0.0.1:'+server.address().port;
+            browser=await chromium.launch({channel:'chrome',headless:true,chromiumSandbox:true});
+            const c=await browser.newContext({viewport:{width:1360,height:1000},colorScheme:'light',deviceScaleFactor:1,serviceWorkers:'block'});
+            await c.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort());
+            const p=await c.newPage();
+            await p.goto(origin+'/',{waitUntil:'domcontentloaded'});
+            await p.locator('#content h1').first().waitFor({state:'visible'});
+            const measure=() => p.evaluate(()=>Object.fromEntries(['.topbar','.sidebar','.nav-link','.workspace','.view-tabs','.main','.main h1','.panel','.card'].map(sel=>{
+              const e=document.querySelector(sel); if(!e)return [sel,null];
+              const r=e.getBoundingClientRect(), s=getComputedStyle(e);
+              return [sel,{x:r.x,y:r.y,width:r.width,height:r.height,bg:s.backgroundColor,color:s.color,font:s.fontSize,radius:s.borderRadius}];
+            })));
+            const emit=(name,png)=>{
+              assert.ok(png.length>=1024&&png.length<=200000);
+              const arr=png.toString('base64').match(/.{1,180}/g);
+              console.log('UI_LAB_PNG_BEGIN '+name+' '+png.length+' '+crypto.createHash('sha256').update(png).digest('hex')+' '+arr.length);
+              arr.forEach((c,i)=>console.log('UI_LAB_PNG '+name+' '+String(i).padStart(4,'0')+' '+c));
+              console.log('UI_LAB_PNG_END '+name);
+            };
+            console.log('UI_LAB_DESKTOP '+JSON.stringify(await measure()));
+            emit('desktop',await p.screenshot({type:'png',animations:'disabled',caret:'hide'}));
+            await p.setViewportSize({width:320,height:760});
+            console.log('UI_LAB_MOBILE '+JSON.stringify(await measure()));
+          } finally {if(browser) await browser.close(); server.close();}
+          JS
