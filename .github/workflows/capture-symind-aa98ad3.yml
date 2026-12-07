@@ -24,8 +24,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git merge-base --is-ancestor aa98ad303d5bade04d82cc5ad5e55256f777fe07 HEAD
-          test "$(git diff --name-only aa98ad303d5bade04d82cc5ad5e55256f777fe07 HEAD)" = "$(printf '%s\n' '.github/workflows/capture-symind-aa98ad3.yml' '.github/workflows/ci.yml' 'tests/fixtures/current-symind-synthetic-preview.html.gz')"
+          git merge-base --is-ancestor 3c3f65d69945a05c8b05a7d2a20c4f55643c5767 HEAD
+          test "$(git rev-parse 3c3f65d69945a05c8b05a7d2a20c4f55643c5767:apps/web/public/index.html)" = be23a9c307a9f695aaff41fb486c55746bab3bd0
+          test "$(git rev-parse 3c3f65d69945a05c8b05a7d2a20c4f55643c5767:apps/web/public/style.css)" = 517b9b757f88169a6cf28ee94e632d98678a6cd9
           node --input-type=module <<'RENDER'
           import fs from 'node:fs';
           import { createHash } from 'node:crypto';
@@ -35,9 +36,9 @@ jobs:
           import { chromium } from 'playwright-core';
           const payload = fs.readFileSync('tests/fixtures/current-symind-synthetic-preview.html.gz');
           const sum = data => createHash('sha256').update(data).digest('hex');
-          assert.equal(sum(payload), '9ad94b94cd89bbcf02a6b5c7a2e7de7c88844b2ffd616b217b44efcc6ca30844');
+          assert.equal(sum(payload), 'fc96f59ee14afcbe143e94812fd97ab16e39895640d51c31e4ecdfab516d5321');
           const html = gunzipSync(payload, { maxOutputLength: 600000 });
-          assert.equal(sum(html), '43fbbe93e3d10340955fc7d81bed90f074fa8579fa90f5e7f22a1f9f3031a718');
+          assert.equal(sum(html), '1dc8ca96ad54ac1a1f490fad4d074b949e025d86566d0440312964ca7eedaa3b');
           const server = createServer((req, res) => {
             if (req.method !== 'GET' || req.url !== '/') { res.writeHead(404); res.end(); return; }
             res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
@@ -48,34 +49,35 @@ jobs:
             await new Promise((ok, bad) => { server.on('error',bad); server.listen(0, '127.0.0.1', ok); });
             const url = 'http://127.0.0.1:' + server.address().port + '/';
             browser = await chromium.launch({channel:'chrome', headless:true, chromiumSandbox:true});
-            const ctx = await browser.newContext({ viewport:{width:1360,height:1000}, deviceScaleFactor:1,
-              locale:'en-US', timezoneId:'UTC', serviceWorkers:'block', colorScheme:'light'});
-            await ctx.route('**/*', route => route.request().url() === url ? route.continue() : route.abort());
-            const p = await ctx.newPage();
-            const errors=[];
-            p.on('pageerror', e => errors.push(e.name));
-            await p.goto(url, {waitUntil:'domcontentloaded'});
-            await p.getByRole('heading',{name:'Today and upcoming',exact:true}).waitFor({timeout:20000});
-            const sample = p.locator('[data-deadline-row="screenshot-01"]');
-          await sample.waitFor({ state:'visible', timeout:15000 });
-          assert.match(await sample.textContent(), /^Practice fractions with worked examples · Due \d{4}-\d{2}-\d{2} · Mathematics$/);
-            await p.evaluate(() => document.fonts.ready);
-            assert.equal(p.url(),url);
-            assert.deepEqual(errors,[]);
-            const nav = p.locator('#desk-nav'), inbox = p.locator('#inbox');
-          await nav.waitFor({state:'visible'}); await inbox.waitFor({state:'visible'});
-          const rail = await nav.boundingBox(), content = await inbox.boundingBox();
-          assert.ok(rail && content && rail.width >= 230 && rail.width <= 238 && rail.x + rail.width < content.x);
-          console.log('SYMIND_SIDEBAR_LAYOUT '+JSON.stringify({rail,content}));
-          const png=await p.screenshot({type:'png',animations:'disabled',caret:'hide'});
-            assert.ok(png.length>=3000 && png.length<=450000);
-            assert.equal(png.readUInt32BE(16),1360);
-            assert.equal(png.readUInt32BE(20),1000);
-            const encoded=png.toString('base64');
-            const chunks=encoded.match(/.{1,180}/g);
-            console.log('SYMIND_UI_BEGIN f989140b611eb855944a1d63bf97753c0a567017 '+png.length+' '+sum(png)+' '+chunks.length);
-            for (const [i, chunk] of chunks.entries()) console.log('SYMIND_UI_PNG '+String(i).padStart(4,'0')+' '+chunk);
-            console.log('SYMIND_UI_END');
+            for (const [width,height] of [[1360,1000],[390,844],[320,800]]) {
+              const ctx=await browser.newContext({viewport:{width,height},deviceScaleFactor:1,locale:'en-US',timezoneId:'UTC',serviceWorkers:'block',colorScheme:'light'});
+              await ctx.route('**/*',r=>r.request().url()===url?r.continue():r.abort());
+              const p=await ctx.newPage(), errors=[];
+              p.on('pageerror',e=>errors.push(e.name));
+              await p.goto(url,{waitUntil:'domcontentloaded'});
+              await p.getByRole('heading',{name:'Study overview',exact:true}).waitFor({timeout:20000});
+              const sample=p.locator('[data-deadline-row="screenshot-01"]');
+              await sample.waitFor({state:'visible',timeout:15000});
+              assert.match(await sample.textContent(), /^Practice fractions with worked examples · Due \d{4}-\d{2}-\d{2} · Mathematics$/);
+              await p.evaluate(()=>document.fonts.ready);
+              assert.equal(p.url(),url); assert.deepEqual(errors,[]);
+              const geom=await p.evaluate(() => {
+                const rect=s=>{const x=document.querySelector(s),r=x.getBoundingClientRect(),c=getComputedStyle(x); return [r.x,r.y,r.width,r.height,c.color,c.backgroundColor,c.fontSize,c.borderRadius];};
+                return {header:rect('.desk-topbar'),rail:rect('.desk-rail'),workspace:rect('.desk-content'),tabs:rect('.desk-view-tabs'),title:rect('.desk-overview-heading h1'),actions:rect('.desk-action-panel'),overflow:document.documentElement.scrollWidth};
+              });
+              console.log('SYMIND_UI_GEOMETRY '+width+' '+JSON.stringify(geom));
+              assert.equal(geom.overflow,width);
+              if(width!==390) {
+                const png=await p.screenshot({type:'png',animations:'disabled',caret:'hide'});
+                assert.ok(png.length>=3000 && png.length<=450000);
+                assert.equal(png.readUInt32BE(16),width); assert.equal(png.readUInt32BE(20),height);
+                const chunks=png.toString('base64').match(/.{1,180}/g);
+                console.log('SYMIND_UI_BEGIN '+width+' 3c3f65d69945a05c8b05a7d2a20c4f55643c5767 '+png.length+' '+sum(png)+' '+chunks.length);
+                for(const [i,v] of chunks.entries()) console.log('SYMIND_UI_PNG '+width+' '+String(i).padStart(4,'0')+' '+v);
+                console.log('SYMIND_UI_END '+width);
+              }
+              await ctx.close();
+            }
           } finally {
             if (browser) await browser.close();
             server.close();
