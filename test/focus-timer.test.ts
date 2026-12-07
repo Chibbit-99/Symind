@@ -128,3 +128,66 @@ test('quick durations prepare without starting and cannot interrupt an active or
   assert.equal(timer.kind(), 'focus');
   assert.deepEqual(timer.snapshot(), { phase: 'ready', remainingMs: 300_000, minutes: 5 });
 });
+
+test('one running or paused focus extension adds exactly five minutes without resetting the deadline or default', () => {
+  let now = 0;
+  const timer = createFocusTimer(() => now);
+  timer.reset(25);
+  assert.equal(timer.extendFocus(), false);
+  timer.start();
+  now = 30_455;
+  assert.equal(timer.extendFocus(), true);
+  assert.deepEqual(timer.snapshot(), { phase: 'running', remainingMs: 1_769_545, minutes: 30 });
+  now += 44_545;
+  timer.pause();
+  assert.equal(timer.extendFocus(), true);
+  now += 6_000_001;
+  assert.deepEqual(timer.snapshot(), { phase: 'paused', remainingMs: 2_025_000, minutes: 35 });
+  timer.start();
+  now += 2_025_000;
+  assert.equal(timer.extendFocus(), false);
+  assert.deepEqual(timer.snapshot(), { phase: 'complete', remainingMs: 0, minutes: 35 });
+  timer.start();
+  assert.deepEqual(timer.snapshot(), { phase: 'running', remainingMs: 1_500_000, minutes: 25 });
+  assert.equal(timer.extendFocus(), true);
+  timer.reset();
+  assert.deepEqual(timer.snapshot(), { phase: 'ready', remainingMs: 1_500_000, minutes: 25 });
+});
+
+test('the total focus-session cap includes time already spent and never partially extends', () => {
+  let now = 0;
+  const timer = createFocusTimer(() => now);
+  timer.reset(116);
+  timer.start();
+  now += 60_000;
+  assert.equal(timer.extendFocus(), false);
+  assert.equal(timer.snapshot().remainingMs, 115 * 60_000);
+  timer.reset(115);
+  timer.start();
+  now += 6_899_999;
+  assert.equal(timer.extendFocus(), true, 'one millisecond still belongs to the current focus session');
+  assert.deepEqual(timer.snapshot(), { phase: 'running', remainingMs: 300_001, minutes: 120 });
+  assert.equal(timer.extendFocus(), false);
+  timer.pause();
+  assert.equal(timer.extendFocus(), false);
+  assert.deepEqual(timer.snapshot(), { phase: 'paused', remainingMs: 300_001, minutes: 120 });
+});
+
+test('an elapsed focus or any break cannot be extended', () => {
+  let now = 0;
+  const timer = createFocusTimer(() => now);
+  timer.reset(1);
+  timer.start();
+  now += 60_000;
+  assert.equal(timer.extendFocus(), false, 'stale presentation cannot revive an elapsed session');
+  assert.equal(timer.snapshot().phase, 'complete');
+  assert.equal(timer.startBreak(1), true);
+  assert.equal(timer.extendFocus(), false);
+  timer.pause();
+  assert.equal(timer.extendFocus(), false);
+  assert.deepEqual(timer.snapshot(), { phase: 'paused', remainingMs: 60_000, minutes: 1 });
+  timer.start();
+  now += 60_000;
+  assert.equal(timer.extendFocus(), false);
+  assert.equal(timer.snapshot().phase, 'complete');
+});

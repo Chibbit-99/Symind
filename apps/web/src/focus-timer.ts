@@ -3,11 +3,15 @@ export const MAX_FOCUS_MINUTES = 120;
 export const DEFAULT_BREAK_MINUTES = 5;
 export const MAX_BREAK_MINUTES = 30;
 const minuteMs = 60_000;
+const FOCUS_EXTENSION_MINUTES = 5;
 const QUICK_FOCUS_DURATIONS = [5, 15, DEFAULT_FOCUS_MINUTES] as const;
 
 type FocusPhase = 'ready' | 'running' | 'paused' | 'complete';
 type TimerKind = 'focus' | 'break';
 type FocusState = { phase: FocusPhase; remainingMs: number; minutes: number };
+const canExtendFocus = (kind: TimerKind, state: FocusState) =>
+  kind === 'focus' && (state.phase === 'running' || state.phase === 'paused') &&
+  state.minutes + FOCUS_EXTENSION_MINUTES <= MAX_FOCUS_MINUTES;
 
 export function createFocusTimer(now: () => number) {
   let kind: TimerKind = 'focus';
@@ -51,6 +55,15 @@ export function createFocusTimer(now: () => number) {
       reset(nextMinutes);
       return true;
     },
+    extendFocus() {
+      // Read the deadline even when the display has not yet caught up to expiry.
+      if (!canExtendFocus(kind, read(now()))) return false;
+      const addedMs = FOCUS_EXTENSION_MINUTES * minuteMs;
+      minutes += FOCUS_EXTENSION_MINUTES;
+      remainingMs += addedMs;
+      if (deadline !== null) deadline += addedMs;
+      return true;
+    },
     startBreak(nextMinutes: number) {
       const at = now();
       if (kind !== 'focus' || read(at).phase !== 'complete') return false;
@@ -69,8 +82,7 @@ export function createFocusTimer(now: () => number) {
       const snapshot = read(at);
       if (snapshot.phase === 'running') return;
       if (snapshot.phase === 'complete') {
-        if (kind === 'break') reset();
-        else remainingMs = minutes * minuteMs;
+        reset();
       }
       deadline = at + remainingMs;
       phase = 'running';
@@ -99,6 +111,12 @@ export function wireFocusTimer() {
   }
 
   const timer = createFocusTimer(() => performance.now());
+  const extend = document.createElement('button');
+  extend.type = 'button';
+  extend.textContent = 'Add 5 minutes';
+  extend.hidden = true;
+  extend.disabled = true;
+  reset.before(extend);
   const quickDurations = document.createElement('div');
   quickDurations.className = 'draft-controls';
   quickDurations.setAttribute('role', 'group');
@@ -154,8 +172,11 @@ export function wireFocusTimer() {
     pause.textContent = resting ? 'Pause break timer' : 'Pause focus timer';
     reset.textContent = resting ? 'Reset to focus timer' : 'Reset focus timer';
     breakForm.hidden = panel.hidden || !complete || resting;
+    extend.hidden = panel.hidden || !canExtendFocus(timer.kind(), state);
+    extend.disabled = extend.hidden;
     if (!panel.hidden) {
-      if (focusedControl === pause && pause.disabled) start.focus();
+      if (focusedControl === extend && extend.hidden) (running ? pause : start).focus();
+      else if (focusedControl === pause && pause.disabled) start.focus();
       else if ((focusedControl === start && start.disabled) ||
           (breakForm.hidden && breakForm.contains(focusedControl))) {
         (running ? pause : start).focus();
@@ -191,6 +212,12 @@ export function wireFocusTimer() {
   pause.addEventListener('click', () => {
     if (panel.hidden) return;
     timer.pause();
+    draw();
+  });
+  extend.addEventListener('click', event => {
+    if (!event.isTrusted || extend.disabled || extend.closest('[hidden], [inert]') || !form.contains(extend) ||
+        document.visibilityState !== 'visible') return;
+    timer.extendFocus();
     draw();
   });
   reset.addEventListener('click', () => {
