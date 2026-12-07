@@ -324,7 +324,7 @@ export function wireQuickReview() {
   recallPrevious.textContent = 'Previous recall prompt';
   recallPrevious.hidden = true;
   recallPrevious.disabled = true;
-  recallNext.before(recallPrevious, ' ');
+  recallNext.after(' ', recallPrevious);
 
   const questionPreview = document.createElement('details');
   questionPreview.id = 'quick-review-question-preview';

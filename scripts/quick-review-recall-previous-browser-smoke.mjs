@@ -129,6 +129,8 @@ try {
     await at(2);
     await fit(previous);
     await page.keyboard.press('Tab');
+    assert.equal(await isFocused(next), true);
+    await page.keyboard.press('Tab');
     assert.equal(await isFocused(previous), true);
     await page.keyboard.press('Space');
     await at(1);
