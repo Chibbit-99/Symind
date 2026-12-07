@@ -153,6 +153,125 @@ test('after a claim expires a replacement may finish and the old worker cannot c
   } finally { sql.close(); }
 });
 
+test('replacing the approved feed fences an unexpired read even after the next source has a baseline', async () => {
+  const { db, sql } = setup();
+  const replacement = `${origin}/feeds/calendars/synthetic-replacement_654321.ics`;
+  const oldSource = `${origin}/calendar?include_contexts=course_5&month=02&year=2027#assignment_41`;
+  const newSource = `${origin}/calendar?include_contexts=course_6&month=02&year=2027#assignment_99`;
+  const replacementAt = tuesday + 60_000;
+  const retainedInbox = () => sql.prepare('SELECT id, run_id, title, source_url, created_at FROM inbox_items ORDER BY id').all();
+  const lastCache = () => sql.prepare('SELECT * FROM canvas_working_cache').all();
+  const goal = () => sql.prepare('SELECT status, revision, next_run_at FROM goals').get();
+  const oldRun = () => sql.prepare(
+    'SELECT status, goal_revision, source_revision, lease_until, finished_at, summary FROM run_history WHERE id = ?',
+  ).get(idFor(tuesday));
+  let release = () => {};
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  let stale: ReturnType<typeof runCanvasOccurrence> | undefined;
+  try {
+    await arm(db);
+    for (const [time, name] of [[friday, 'baseline'], [monday, 'moved']] as const) {
+      assert.equal(await dispatchDueDeadline(db, workflow, time, time), 'dispatched');
+      assert.equal(await runCanvasOccurrence(db, env, idFor(time), {
+        clock: () => time + 50,
+        transport: async () => body(name),
+      }), 'completed');
+    }
+    const priorInbox = retainedInbox();
+    assert.equal(priorInbox.length, 1);
+    assert.equal(priorInbox[0]?.run_id, idFor(monday));
+    assert.equal(priorInbox[0]?.title, 'Deadline moved: Chemistry lab notes');
+    assert.equal(priorInbox[0]?.source_url, oldSource);
+    const priorRevision = lastCache()[0]?.config_revision;
+    assert.equal(typeof priorRevision, 'number');
+
+    assert.equal(await dispatchDueDeadline(db, workflow, tuesday, tuesday), 'dispatched');
+    let now = tuesday + 5;
+    let enter = () => {};
+    const reading = new Promise<void>(resolve => { enter = resolve; });
+    const oldMovedAgain = (await body('moved').text()).replaceAll('20270202T140000', '20270203T140000');
+    const observed: string[] = [];
+    stale = runCanvasOccurrence(db, env, idFor(tuesday), {
+      clock: () => now,
+      transport: async url => {
+        observed.push(String(url));
+        enter();
+        await blocked;
+        return new Response(oldMovedAgain, { headers: { 'Content-Type': 'text/calendar' } });
+      },
+    });
+    await Promise.race([reading, stale.then(() => assert.fail('The old run did not reach its held synthetic read.'))]);
+    assert.deepEqual(observed, [link]);
+    const claimed = oldRun();
+    assert.equal(claimed?.status, 'running');
+    assert.equal(claimed?.source_revision, priorRevision);
+    const lease = claimed?.lease_until;
+    assert(typeof lease === 'number' && now < lease);
+
+    assert.equal(await setCanvasConfig(db, env, { action: 'save', url: replacement }), 'saved');
+    const revised = sql.prepare('SELECT enabled, config_revision FROM connections').get();
+    assert.equal(revised?.enabled, 1);
+    assert.equal(revised?.config_revision, Number(priorRevision) + 1);
+    assert.deepEqual(lastCache(), []);
+    assert.equal(goal()?.status, 'paused');
+    assert.equal(goal()?.next_run_at, null);
+    const waiting = await canvasToday(db, env, now);
+    assert.equal(waiting.state, 'waiting');
+    assert.deepEqual(waiting.deadlines, []);
+    assert.deepEqual(retainedInbox(), priorInbox);
+
+    assert.equal(await updateSchoolDayGoal(db, env, {
+      action: 'save', localTime: '07:46', timeZone: 'America/New_York',
+    }, now), 'updated');
+    assert.equal(goal()?.next_run_at, replacementAt);
+    assert.notEqual(goal()?.revision, claimed?.goal_revision);
+    now = replacementAt + 5;
+    assert(now < lease, 'The old claim must still be live; a lease timeout would not prove source-revision fencing.');
+    assert.equal(await dispatchDueDeadline(db, workflow, replacementAt, now), 'dispatched');
+    assert.equal(await runCanvasOccurrence(db, env, idFor(replacementAt), {
+      clock: () => now,
+      transport: async url => {
+        observed.push(String(url));
+        return new Response([
+          'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:event-assignment-99',
+          'DTSTART;VALUE=DATE:20270208', 'SUMMARY:Synthetic replacement deadline', `URL:${newSource}`,
+          'END:VEVENT', 'END:VCALENDAR', '',
+        ].join('\r\n'), { headers: { 'Content-Type': 'text/calendar' } });
+      },
+    }), 'completed');
+    assert.deepEqual(observed, [link, replacement]);
+    assert.equal(sql.prepare('SELECT summary FROM run_history WHERE id = ?').get(idFor(replacementAt))?.summary, 'baseline');
+    const replacementCache = lastCache();
+    assert.equal(replacementCache[0]?.config_revision, revised?.config_revision);
+    const newBaseline = await canvasToday(db, env, now);
+    assert.equal(newBaseline.state, 'current');
+    assert.deepEqual(newBaseline.deadlines, [{
+      title: 'Synthetic replacement deadline', due: { kind: 'date', value: '2027-02-08' }, sourceUrl: newSource,
+    }]);
+    const replacementGoal = goal();
+    assert.equal(replacementGoal?.next_run_at, replacementAt + 86_400_000);
+    assert.deepEqual(retainedInbox(), priorInbox);
+
+    assert(now < lease);
+    release();
+    assert.equal(await stale, 'not_current');
+    assert.deepEqual(oldRun(), claimed);
+    assert.deepEqual(lastCache(), replacementCache);
+    assert.deepEqual(goal(), replacementGoal);
+    assert.deepEqual(await canvasToday(db, env, now), newBaseline);
+    assert.deepEqual(retainedInbox(), priorInbox);
+    let replayReads = 0;
+    assert.equal(await runCanvasOccurrence(db, env, idFor(tuesday), {
+      clock: () => now, transport: async () => { replayReads++; return body('moved'); },
+    }), 'not_current');
+    assert.equal(replayReads, 0);
+  } finally {
+    release();
+    await stale?.catch(() => {});
+    sql.close();
+  }
+});
+
 test('prioritizes the closest moved deadlines and reports overflow within the inbox cap', async () => {
   const { db, sql } = setup();
   try {
