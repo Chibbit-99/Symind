@@ -303,13 +303,22 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
   .desk-layout :target { scroll-margin-block-start: calc(var(--desk-header) + 1rem); }
   /* Present exact, visible top-level destinations in the Study Desk frame.
      Keep sibling panes mounted and let native fragment scrolling move them out of view. */
-  .desk-layout:has(#desk-nav:not([hidden])):has(:is(#inbox, #school-goal, #canvas-connection, #activity):target:not([hidden])) .desk-view-tabs {
+  .desk-layout:has(#desk-nav:not([hidden])):has(:is(#inbox, #school-goal, #canvas-connection, #calendar-preview, #activity):target:not([hidden])) .desk-view-tabs {
     position: sticky; inset-block-start: var(--desk-header); z-index: 2; background: var(--surface);
   }
-  .desk-layout:has(#desk-nav:not([hidden])) :is(#inbox, #school-goal, #canvas-connection, #activity):target:not([hidden]) {
+  .desk-layout:has(#desk-nav:not([hidden])) :is(#inbox, #school-goal, #canvas-connection, #calendar-preview, #activity):target:not([hidden]) {
     scroll-margin-block-start: calc(var(--desk-header) + 50px);
     padding-block-start: 33px;
     min-block-size: calc(100dvh - var(--desk-header) - 50px);
+  }
+  /* Align this workspace heading without changing the file controls’ inset. */
+  #calendar-preview:target {
+    --calendar-frame-inset: calc(clamp(1rem, 3vw, 1.5rem) + 1px);
+    border: 0; background: transparent; padding-inline: var(--calendar-frame-inset);
+  }
+  #calendar-preview:target > #calendar-heading {
+    margin-inline-start: calc(-1 * var(--calendar-frame-inset));
+    font-size: clamp(1.9rem, 3.2vw, 2.65rem);
   }
 }
 @media (min-width: 1081px) {
