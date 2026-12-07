@@ -15,7 +15,8 @@ function setup() {
   const sql = new DatabaseSync(':memory:');
   for (const path of ['migrations/0001_foundation.sql', 'migrations/0003_canvas_config_revision.sql',
     'migrations/0004_canvas_working_cache.sql', 'migrations/0005_pause_goal_on_feed_change.sql',
-    'migrations/0006_run_source_revision.sql', 'migrations/0007_canvas_run_claim.sql', 'migrations/0009_canvas_seen_deadlines.sql']) {
+    'migrations/0006_run_source_revision.sql', 'migrations/0007_canvas_run_claim.sql', 'migrations/0009_canvas_seen_deadlines.sql',
+    'migrations/0010_canvas_previous_deadline_dues.sql']) {
     sql.exec(readFileSync(new URL(`../${path}`, import.meta.url), 'utf8'));
   }
   const db = {
@@ -368,5 +369,71 @@ test('a late successful check catches up once rather than replaying missed weekd
     assert.equal(await runCanvasOccurrence(db, env, idFor(friday), options), 'not_current');
     assert.equal(sql.prepare('SELECT next_run_at FROM goals').get()?.next_run_at, next);
     assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM run_history').get()?.n, 1);
+  } finally { sql.close(); }
+});
+
+test('only a real outside-window deadline move alerts when two known deadlines enter Today', async () => {
+  const { db, sql } = setup();
+  const first = Date.parse('2027-03-05T12:45:00Z');
+  const second = Date.parse('2027-03-08T12:45:00Z');
+  const third = Date.parse('2027-03-09T12:45:00Z');
+  const fourth = Date.parse('2027-03-10T12:45:00Z');
+  const sourceUrl = (id: number) => `${origin}/calendar?include_contexts=course_5#assignment_${id}`;
+  const feed = (firstDue: string) => new Response([
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Symind//Synthetic horizon test//EN',
+    ...[[301, 'Synthetic changed deadline', firstDue], [302, 'Synthetic unchanged deadline', '20270421']].flatMap(
+      ([id, title, due]) => [
+        'BEGIN:VEVENT', `UID:event-assignment-${id}`, 'DTSTAMP:20270305T000000Z',
+        `DTSTART;VALUE=DATE:${due}`, `SUMMARY:${title}`, `URL:${sourceUrl(Number(id))}`, 'END:VEVENT',
+      ]),
+    'END:VCALENDAR', '',
+  ].join('\r\n'), { headers: { 'Content-Type': 'text/calendar' } });
+  const cache = () => sql.prepare('SELECT succeeded_at, records_json, seen_deadlines_json, previous_deadline_dues_json FROM canvas_working_cache').get();
+  const inbox = () => sql.prepare('SELECT change_id, title, source_url FROM inbox_items').all();
+  let reads = 0;
+  const run = async (time: number, reply: () => Response, expected = 'completed') => {
+    assert.equal(await dispatchDueDeadline(db, workflow, time, time), 'dispatched');
+    const options = { clock: () => time + 50, transport: async (url: string) => {
+      assert.equal(url, link);
+      reads++;
+      return reply();
+    } };
+    assert.equal(await runCanvasOccurrence(db, env, idFor(time), options), expected);
+    assert.equal(await runCanvasOccurrence(db, env, idFor(time), options), 'not_current');
+  };
+  try {
+    await setCanvasConfig(db, env, { action: 'save', url: link });
+    assert.equal(await updateSchoolDayGoal(db, env, {
+      action: 'save', localTime: '07:45', timeZone: 'America/New_York',
+    }, first - 60_000), 'updated');
+    await run(first, () => feed('20270601'));
+    assert.deepEqual((await canvasToday(db, env, first + 100)).deadlines, []);
+    assert.deepEqual(inbox(), []);
+    assert.equal(cache()?.records_json, '[]');
+    assert.equal(cache()?.seen_deadlines_json, JSON.stringify(['event-assignment-301', 'event-assignment-302']));
+    assert.equal(cache()?.previous_deadline_dues_json, JSON.stringify([first + 50, [
+      ['event-assignment-301', 'date', '2027-06-01'], ['event-assignment-302', 'date', '2027-04-21'],
+    ]]));
+
+    await run(second, () => feed('20270320'));
+    assert.deepEqual((await canvasToday(db, env, second + 100)).deadlines, [
+      { title: 'Synthetic changed deadline', due: { kind: 'date', value: '2027-03-20' }, sourceUrl: sourceUrl(301) },
+      { title: 'Synthetic unchanged deadline', due: { kind: 'date', value: '2027-04-21' }, sourceUrl: sourceUrl(302) },
+    ]);
+    const move = inbox();
+    assert.deepEqual(move.map(item => ({ ...item })), [{
+      change_id: 'event-assignment-301', title: 'Deadline moved: Synthetic changed deadline', source_url: sourceUrl(301),
+    }]);
+    const afterMove = cache();
+    assert.equal(afterMove?.previous_deadline_dues_json, JSON.stringify([second + 50, [
+      ['event-assignment-301', 'date', '2027-03-20'], ['event-assignment-302', 'date', '2027-04-21'],
+    ]]));
+    await run(third, () => new Response(null, { status: 429 }), 'failed');
+    assert.deepEqual(cache(), afterMove);
+    await run(fourth, () => feed('20270320'));
+    assert.deepEqual(inbox(), move);
+    assert.equal(reads, 4);
+    assert.deepEqual(sql.prepare('SELECT summary FROM run_history ORDER BY scheduled_at').all().map(row => row.summary),
+      ['baseline', 'deadline_moved', 'rate_limited', 'no_change']);
   } finally { sql.close(); }
 });

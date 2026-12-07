@@ -1,8 +1,51 @@
+import { MAX_PILOT_CALENDAR_ITEMS } from '../../../packages/shared/src/calendar.ts';
 import { prioritizeCanvasRecords } from './canvas-cache.ts';
 import type { CanvasRecord } from './canvas-snapshot.ts';
 
 const maxNotices = 12;
 const maxSeenDeadlines = 192;
+const maxPreviousDueBytes = 4608;
+type DeadlineDue = Pick<CanvasRecord['when'], 'kind' | 'value'>;
+type PreviousDueScope = {
+  dueById: ReadonlyMap<string, DeadlineDue>;
+  projectedIds: ReadonlySet<string>;
+};
+
+function canonicalDue(kind: unknown, value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const date = kind === 'date' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  if (!date && !(kind === 'instant' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value))) return false;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) && (date ? new Date(ms).toISOString().slice(0, 10) : new Date(ms).toISOString()) === value;
+}
+
+export function readPreviousCanvasDues(raw: string | null, lastSuccess: number | null) {
+  if (!raw || raw.length > maxPreviousDueBytes || lastSuccess === null ||
+      new TextEncoder().encode(raw).length > maxPreviousDueBytes) return null;
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { return null; }
+  if (!Array.isArray(value) || value.length !== 2 || value[0] !== lastSuccess ||
+      !Number.isSafeInteger(lastSuccess) || lastSuccess <= 0 || !Array.isArray(value[1]) ||
+      value[1].length > MAX_PILOT_CALENDAR_ITEMS) return null;
+  const result = new Map<string, DeadlineDue>();
+  for (const entry of value[1]) {
+    if (!Array.isArray(entry) || entry.length !== 3) return null;
+    const [uid, kind, due] = entry;
+    if (typeof uid !== 'string' || !/^event-(?:assignment|assignment-override|sub-assignment)-[0-9]{1,20}$/.test(uid) ||
+        result.has(uid) || (kind !== 'date' && kind !== 'instant') || !canonicalDue(kind, due)) return null;
+    result.set(uid, { kind, value: due });
+  }
+  return result;
+}
+
+export function previousCanvasDuePayload(records: CanvasRecord[], observedAt: number) {
+  if (records.length > MAX_PILOT_CALENDAR_ITEMS) return null;
+  // Called only for a successful, strictly admitted pilot snapshot.
+  const dues = records.flatMap(({ uid, kind, when, sourceUrl }) =>
+    kind === 'deadline' && sourceUrl && when.kind !== 'floating' ? [[uid, when.kind, when.value]] : []);
+  const result = JSON.stringify([observedAt, dues]);
+  return new TextEncoder().encode(result).length <= maxPreviousDueBytes ? result : null;
+}
 
 export function rememberCanvasDeadlines(latest: CanvasRecord[], prior: ReadonlySet<string> | null) {
   const current = latest.filter(record => record.kind === 'deadline' && record.sourceUrl).map(record => record.uid);
@@ -21,7 +64,8 @@ function civilDates(lastSuccess: number, observed: number, timeZone: string) {
 }
 
 export function canvasDeadlineNotices(previous: CanvasRecord[], latest: CanvasRecord[],
-  lastSuccess: number, observed: number, timeZone: string, sameSchedule = true, known: ReadonlySet<string> | null = null) {
+  lastSuccess: number, observed: number, timeZone: string, sameSchedule = true, known: ReadonlySet<string> | null = null,
+  previousDues: PreviousDueScope | null = null) {
   const byId = new Map(previous.map(record => [record.uid, record]));
   const moved = new Set<string>();
   const passed = new Set<string>();
@@ -31,6 +75,14 @@ export function canvasDeadlineNotices(previous: CanvasRecord[], latest: CanvasRe
     const prior = byId.get(record.uid);
     if (!record.sourceUrl || record.kind !== 'deadline') return false;
     if (prior?.kind !== 'deadline') {
+      // Only a proven move into the current projection; this fallback cannot infer a pass or a new item.
+      const old = sameSchedule && !prior && known?.has(record.uid) && previousDues?.projectedIds.has(record.uid) ?
+        previousDues.dueById.get(record.uid) : undefined;
+      if (old) {
+        if (old.kind === record.when.kind && old.value === record.when.value) return false;
+        moved.add(record.uid);
+        return true;
+      }
       if (!known || known.has(record.uid)) return false;
       if (record.when.kind === 'date') days ??= civilDates(lastSuccess, observed, timeZone);
       const upcoming = record.when.kind === 'date' && days ? record.when.value >= days.after :
