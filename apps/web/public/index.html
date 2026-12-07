@@ -223,6 +223,12 @@
             <label for="quick-review-file-input">Open a local review file</label>
             <input id="quick-review-file-input" type="file" accept=".json,.txt,.tsv,application/json,text/plain,text/tab-separated-values"
               aria-describedby="quick-review-file-help quick-review-text-help">
+            <fieldset id="quick-review-file-range" hidden disabled>
+              <legend>Cards to practise</legend>
+              <p id="quick-review-file-range-help">All cards are selected unless you choose a first and last card. Both are included.</p>
+              <div id="quick-review-file-range-controls" class="draft-fields"></div>
+              <p id="quick-review-file-range-status" aria-live="polite"></p>
+            </fieldset>
             <button id="quick-review-file-start" type="button" hidden disabled>Start file review</button>
             <button id="quick-review-file-edit" type="button" aria-describedby="quick-review-copy-warning" hidden disabled>Edit a copy</button>
             <p id="quick-review-copy-warning">Editing shows all answers and hints. It does not start a review or change the original file.</p>

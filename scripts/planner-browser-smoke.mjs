@@ -6371,7 +6371,9 @@ try {
 
     await page.evaluate(() => {
       const read = File.prototype.arrayBuffer;
+      window.quickReviewFileReads = 0;
       File.prototype.arrayBuffer = function () {
+        window.quickReviewFileReads++;
         if (!window.holdQuickReviewFile) return read.call(this);
         window.holdQuickReviewFile = false;
         return new Promise((resolve, reject) => {
@@ -6423,6 +6425,92 @@ try {
     const clear = panel.getByRole('button', { name: 'Clear review', exact: true });
     await clear.press('Enter');
 
+    await openReviewContext.setOffline(true);
+    await page.getByText('Browser offline', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => navigator.onLine), false);
+    await revealTools();
+    const rangeGroup = tools.getByRole('group', { name: 'Cards to practise', exact: true });
+    const firstCard = rangeGroup.getByLabel('First card', { exact: true });
+    const lastCard = rangeGroup.getByLabel('Last card', { exact: true });
+    const rangeStatus = rangeGroup.locator('#quick-review-file-range-status');
+    const rangedCards = Array.from({ length: 4 }, (_, i) => ({
+      prompt: 'Synthetic range prompt ' + (i + 1),
+      answer: 'Synthetic range answer ' + (i + 1),
+      hint: 'Synthetic range hint ' + (i + 1),
+    }));
+    const rangedBytes = Buffer.from(JSON.stringify({ kind: 'symind-quick-review', version: 1, cards: rangedCards }));
+    const readCount = () => page.evaluate(() => window.quickReviewFileReads);
+    const before = await readCount();
+    await choose(rangedBytes);
+    await rangeStatus.getByText('4 of 4 cards selected.', { exact: true }).waitFor();
+    assert.equal(await readCount(), before + 1);
+    assert.deepEqual(await firstCard.locator('option').allTextContents(), ['1', '2', '3', '4']);
+    assert.deepEqual(await lastCard.locator('option').allTextContents(), ['1', '2', '3', '4']);
+    assert.equal(await firstCard.inputValue(), '1');
+    assert.equal(await lastCard.inputValue(), '4');
+    await firstCard.press('ArrowDown');
+    await page.keyboard.press('Tab');
+    await assertFocused(lastCard);
+    await lastCard.press('Home');
+    await rangeStatus.getByText('First card must be on or before last card.', { exact: true }).waitFor();
+    assert.equal(await start.isDisabled(), true);
+    await start.dispatchEvent('click');
+    assert.equal(await prompt.textContent(), '');
+    await lastCard.press('ArrowDown');
+    await lastCard.press('ArrowDown');
+    await rangeStatus.getByText('2 of 4 cards selected.', { exact: true }).waitFor();
+    await assertNarrowOwnerReflow(page, [tools, rangeGroup, rangeStatus]);
+    assert.doesNotMatch(await panel.innerHTML(), /Synthetic range (?:prompt|answer|hint)/);
+    await page.keyboard.press('Tab');
+    await assertFocused(start);
+    await page.keyboard.press('Enter');
+    await assertFocused(prompt);
+    const reviewStatus = panel.locator('#quick-review-status');
+    for (const [index, expected] of rangedCards.slice(1, 3).entries()) {
+      await reviewStatus.getByText(`Card ${index + 1} of 2.`, { exact: true }).waitFor();
+      assert.equal(await prompt.textContent(), expected.prompt);
+      assert.equal(await hint.textContent(), '');
+      assert.equal(await answer.textContent(), '');
+      assert.doesNotMatch(await panel.innerHTML(), /Synthetic range (?:prompt|answer|hint) [14]/);
+      await panel.getByRole('button', { name: 'Reveal answer', exact: true }).press('Enter');
+      assert.equal(await answer.textContent(), expected.answer);
+      await panel.getByRole('button', { name: 'Got it', exact: true }).press('Enter');
+    }
+    await reviewStatus.getByText('Review complete. Got it: 2. Needs practice: 0.', { exact: true }).waitFor();
+    assert.equal(await readCount(), before + 1);
+    await panel.getByRole('button', { name: 'Start over', exact: true }).press('Enter');
+
+    await revealTools();
+    await choose(rangedBytes);
+    await rangeStatus.getByText('4 of 4 cards selected.', { exact: true }).waitFor();
+    await firstCard.press('ArrowDown');
+    await rangeStatus.getByText('3 of 4 cards selected.', { exact: true }).waitFor();
+    const staleFirst = await firstCard.elementHandle();
+    assert.ok(staleFirst);
+    await hold();
+    assert.equal(await page.locator('#quick-review-file-range select').count(), 0);
+    await page.locator('#quick-review-file-start').dispatchEvent('click');
+    await staleFirst.evaluate(select => {
+      select.value = '3';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await staleFirst.dispose();
+    await release();
+    await ready();
+    await rangeStatus.getByText('2 of 2 cards selected.', { exact: true }).waitFor();
+    assert.equal(await firstCard.inputValue(), '1');
+    assert.equal(await lastCard.inputValue(), '2');
+    await cancel.press('Enter');
+    await assertFocused(picker);
+    assert.equal(await page.locator('#quick-review-file-range select').count(), 0);
+    assert.equal(await page.locator('#quick-review-file-range-status').textContent(), '');
+    await choose(Buffer.from(JSON.stringify({ kind: 'symind-quick-review', version: 1, cards: [rangedCards[0]] })));
+    await tools.getByText('1 card(s) ready. Start when you want to review them.', { exact: true }).waitFor();
+    assert.equal(await rangeGroup.isVisible(), false);
+    assert.equal(await start.isEnabled(), true);
+    await cancel.press('Enter');
+    await noIo();
+
     // Swap applies at the file's explicit Start, not when choosing or downloading a file.
     const swap = panel.getByRole('checkbox', { name: 'Swap prompts and answers', exact: true });
     await swap.check();
@@ -6466,6 +6554,10 @@ try {
     assert.equal(await answer.locator('answer').count(), 0);
     await clear.press('Enter');
     await revealTools();
+    await choose(textBytes, tsv);
+    await ready();
+    await firstCard.press('End');
+    await rangeStatus.getByText('1 of 2 cards selected.', { exact: true }).waitFor();
     await hold(textBytes, txt);
     await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
     await release();
@@ -6475,8 +6567,10 @@ try {
     assert.equal(await page.locator('#quick-review-file-input').inputValue(), '');
     assert.equal(await page.locator('#quick-review-file-status').textContent(), '');
     assert.equal(await page.locator('#quick-review-file-start').evaluate(button => button.hidden), true);
+    assert.equal(await page.locator('#quick-review-file-range select').count(), 0);
+    assert.equal(await page.locator('#quick-review-file-range-status').textContent(), '');
     await noIo();
-    console.log('Browser reusable Quick Review: explicit native download and chooser, fresh local open, limits, literal reveal and zero requests or IDB.');
+    console.log('Browser reusable Quick Review: explicit download and chooser, 320px offline numbered range with stale and lock guards, literal reveal and zero HTTP/IDB.');
   } finally {
     await openReviewContext.close();
   }
