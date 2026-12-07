@@ -593,12 +593,13 @@
         <section id="study-slot" aria-labelledby="study-slot-heading">
           <h3 id="study-slot-heading">Find a study slot</h3>
           <p id="study-slot-help">Check the next seven local dates using your loaded preferred study hours and manual
-            blocks. This is a wall-clock suggestion, not a booking or a calendar availability check. Clock changes can affect elapsed time.</p>
+            blocks. From and By are inclusive and do not extend that window. This is a wall-clock suggestion, not a booking or a calendar availability check. Clock changes can affect elapsed time.</p>
           <form id="study-slot-form" aria-label="Study slot search" aria-describedby="study-slot-help">
             <fieldset disabled>
               <legend>Search preferences</legend>
               <div class="draft-fields">
                 <label>Duration (minutes) <input required name="duration" type="number" min="5" max="120" step="1" value="25"></label>
+                <label>From date (optional) <input name="from" type="date" min="1000-01-01" max="9999-12-31"></label>
                 <label>By date (optional) <input name="by" type="date" min="1000-01-01" max="9999-12-31"></label>
               </div>
               <button type="submit">Find slot</button>
