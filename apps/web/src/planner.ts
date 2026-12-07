@@ -716,17 +716,45 @@ function wireNextStudyAction(panel: HTMLElement, findDeadline: (draft: DraftTask
 function wireManualDeadlineActivity() {
   const list = document.getElementById('manual-deadline-activity-items');
   const empty = document.getElementById('manual-deadline-activity-empty');
+  const filter = document.querySelector<HTMLSelectElement>('#manual-deadline-activity-filter');
+  const results = document.getElementById('manual-deadline-activity-results');
   const labels: Record<DraftAction['kind'], string> = {
     add: 'Add deadline', edit: 'Edit deadline', complete: 'Mark deadline done', reopen: 'Reopen deadline',
     snooze: 'Snooze deadline', unsnooze: 'Unsnooze deadline', remove: 'Remove deadline',
   };
   let generation = 0;
+  let selected: DraftAction['kind'] | 'all' = 'all';
 
+  const draw = () => {
+    if (!list || !empty) return;
+    const receipts = list.querySelectorAll<HTMLLIElement>(':scope > li');
+    let shown = 0;
+    for (const receipt of receipts) {
+      receipt.hidden = selected !== 'all' && receipt.dataset.action !== selected;
+      if (!receipt.hidden) shown++;
+    }
+    empty.hidden = receipts.length !== 0;
+    if (filter) filter.disabled = receipts.length === 0;
+    const message = !receipts.length ? '' : shown
+      ? `Showing ${shown} of ${receipts.length} recent saves in this tab.`
+      : `No matching saves. Recent saves in this tab: ${receipts.length}.`;
+    if (results && results.textContent !== message) results.textContent = message;
+  };
   const clear = () => {
     generation++;
+    selected = 'all';
+    if (filter) filter.value = 'all';
     list?.replaceChildren();
-    if (empty) empty.hidden = false;
+    draw();
   };
+  filter?.addEventListener('change', () => {
+    if (!list || !filter.isConnected || filter.disabled || filter.closest('[hidden], [inert]') ||
+        document.visibilityState !== 'visible') return;
+    const value = filter.value;
+    if (value !== 'all' && !Object.hasOwn(labels, value)) return;
+    selected = value as typeof selected;
+    draw();
+  });
   window.addEventListener('pagehide', clear);
 
   return {
@@ -736,10 +764,11 @@ function wireManualDeadlineActivity() {
       return () => {
         if (current !== generation || !list || !empty) return;
         const receipt = document.createElement('li');
+        receipt.dataset.action = kind;
         receipt.textContent = labels[kind];
         list.prepend(receipt);
         if (list.childElementCount > 10) list.lastElementChild?.remove();
-        empty.hidden = true;
+        draw();
       };
     },
   };
