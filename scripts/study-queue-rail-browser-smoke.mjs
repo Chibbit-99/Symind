@@ -233,7 +233,19 @@ try {
       assert.equal(await title.inputValue(), 'Synthetic unsaved title');
       console.log(colorScheme, width, height, zoom, measure);
     }
+    // Leave the Owner controls through the real mobile Study desk navigation
+    // before checking the Today content again.
+    const today = page.getByRole('navigation', { name: 'Study desk', exact: true })
+      .getByRole('link', { name: 'Today', exact: true });
+    await today.press('Enter');
+    await page.waitForURL(url => url.hash === '#planner');
+    const planner = page.locator('#planner');
+    await planner.waitFor();
+    assert.equal(await planner.evaluate(element => element === document.activeElement), true);
     await expectCount(3);
+    assert.equal(await title.inputValue(), 'Synthetic unsaved title');
+    assert.equal(await filter.inputValue(), 'Maths');
+    assert.equal(await page.getByLabel('Search manual deadlines').inputValue(), 'no matches');
     await lock.press('Enter');
     await page.getByText(/This tab is locked locally/).waitFor();
     await isClear(page);
