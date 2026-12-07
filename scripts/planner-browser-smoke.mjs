@@ -9097,7 +9097,10 @@ try {
       assert.ok(sample.colorScheme.split(' ').includes(effective));
       assert.equal(sample.override, override);
       assert.equal(sample.hint, expectedHint);
-      const channel = byte => (byte /= 255) <= .04045 ? byte / 12.92 : ((byte + .055) / 1.055) ** 2.4;
+      const channel = byte => {
+        const unit = byte / 255;
+        return unit <= .04045 ? unit / 12.92 : ((unit + .055) / 1.055) ** 2.4;
+      };
       const luminance = value => value.match(/\d+/g).map(Number).map(channel)
         .reduce((sum, next, i) => sum + next * [.2126, .7152, .0722][i], 0);
       const ratio = (a, b) => {
