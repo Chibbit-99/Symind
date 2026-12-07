@@ -387,11 +387,11 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
 .draft-fields input { display: block; width: 100%; margin-top: .35rem; }
 @media (max-width: 420px) {
   /* Keep the native date text and picker together by spending less space on padding as text grows. */
-  :is(#draft-form, #draft-edit-form, #draft-snooze-form) fieldset {
+  :is(#draft-form, #draft-edit-form, #draft-snooze-form, #study-slot-form) fieldset {
     padding-inline: min(1rem, max(0px, (100% - 8.875rem) / 2));
   }
-  :is(#draft-form, #draft-edit-form) .draft-fields > label { min-inline-size: 0; max-inline-size: 100%; }
-  :is(#draft-form, #draft-edit-form, #draft-snooze-form) input[type="date"] {
+  :is(#draft-form, #draft-edit-form, #study-slot-form) .draft-fields > label { min-inline-size: 0; max-inline-size: 100%; }
+  :is(#draft-form, #draft-edit-form, #draft-snooze-form, #study-slot-form) input[type="date"] {
     padding-inline: min(.7rem, max(4px, 24px - .75rem));
   }
 }
