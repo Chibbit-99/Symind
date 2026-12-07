@@ -2,6 +2,7 @@ import { wireAppearance } from './appearance.ts';
 import { wireCanvasActivity } from './canvas-activity.ts';
 import { wireCanvasToday } from './canvas-today.ts';
 import { wireInbox } from './inbox.ts';
+import { watchInitialOwnerFragment } from './owner-initial-fragment.ts';
 import { wireGoals } from './goals.ts';
 import { wireCanvasConnection } from './canvas.ts';
 import { wireFocusTimer } from './focus-timer.ts';
@@ -139,7 +140,9 @@ async function ownerAccess() {
   let explicitAction = false;
   let sessionCheck: AbortController | null = null;
   let loginRequest: AbortController | null = null;
+  const finishInitialFragment = watchInitialOwnerFragment();
   const beginExplicitAction = () => {
+    finishInitialFragment(false);
     explicitAction = true;
     retrySession.hidden = true;
   };
@@ -308,6 +311,7 @@ async function ownerAccess() {
       const handoff = focusedRetry && document.activeElement === retrySession;
       if (state.authenticated) {
         show('signed-in', 'Signed in as the owner.');
+        if (!retry) finishInitialFragment(true);
         if (handoff) today?.focus();
       } else {
         show('signed-out', 'Sign in with your deployment’s access token.');
@@ -316,6 +320,7 @@ async function ownerAccess() {
     } catch {
       if (stillCurrent()) sessionUnavailable('Unable to contact the Worker.', true);
     } finally {
+      if (!retry) finishInitialFragment(false);
       if (sessionCheck === request) {
         sessionCheck = null;
         retrySession.removeAttribute('aria-disabled');
