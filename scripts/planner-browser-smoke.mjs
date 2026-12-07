@@ -4134,7 +4134,7 @@ try {
         await assertOwnerPresentationCleared(weekPage);
         assert.equal(await weekPage.locator('#manual-week-explanation').evaluate(element => element.hidden), true);
         assert.equal(await weekPage.locator('#manual-week-results input').count(), 0);
-        assert.equal(await keptStatus.textContent(), '');
+        assert.equal(await weekPage.locator('#manual-week-kept-status').textContent(), '');
         assert.equal(await weekPage.locator('#manual-week-minutes').inputValue(), '25');
         assert.equal(await weekPage.locator('#manual-week-skip-date').inputValue(), '');
         assert.deepEqual(requests, []);
