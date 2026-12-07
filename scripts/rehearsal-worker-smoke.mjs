@@ -40,23 +40,156 @@ async function login() {
   cookie = response.headers.get('Set-Cookie').split(';')[0];
 }
 
+function nextUtcNoon(after) {
+  const next = new Date(after);
+  next.setUTCHours(12, 0, 0, 0);
+  while (next.getTime() <= after || [0, 6].includes(next.getUTCDay())) next.setUTCDate(next.getUTCDate() + 1);
+  return next.getTime();
+}
+
+async function setupThroughOwnerUI(db) {
+  const executablePath = process.env.SYMIND_SMOKE_CHROMIUM;
+  const browser = await chromium.launch({ ...(executablePath ? { executablePath } : { channel: 'chrome' }),
+    headless: true, timeout: 20_000 });
+  try {
+    const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC', viewport: { width: 320, height: 780 } });
+    const connectionPath = '/api/owner/connections/canvas';
+    const loginPath = '/api/owner/login';
+    const logoutPath = '/api/owner/logout';
+    const writes = [];
+    let blocked = 0;
+    let pageErrors = 0;
+    const allowedPost = new Set([loginPath, logoutPath, connectionPath, goalPath]);
+    const allows = (url, method) => url.origin === origin && !url.username && !url.password &&
+      (method === 'GET' || (method === 'POST' && !url.search && allowedPost.has(url.pathname)));
+    assert.equal(allows(new URL(REHEARSAL_FEED), 'GET'), false);
+    assert.equal(allows(new URL('http://127.0.0.1:8792/'), 'GET'), false);
+    assert.equal(allows(new URL(origin + inboxPath), 'POST'), false);
+    await context.route('**/*', route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const method = request.method();
+      if (!allows(url, method)) {
+        blocked++;
+        return route.abort();
+      }
+      if (method === 'POST') writes.push(url.pathname);
+      return route.continue();
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8_000);
+    page.on('pageerror', () => pageErrors++);
+    const post = path => page.waitForResponse(response => response.url() === origin + path &&
+      response.request().method() === 'POST');
+    await page.goto(origin);
+    await page.getByText('Worker connected', { exact: true }).waitFor();
+    await page.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    await page.getByLabel('Owner access token').evaluate((input, testToken) => { input.value = testToken; }, token);
+    const signedIn = post(loginPath);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+    assert.equal((await signedIn).status(), 200);
+    await page.getByText('Signed in as the owner.', { exact: true }).waitFor();
+    const nav = page.getByRole('navigation', { name: 'Study desk', exact: true });
+    await nav.getByRole('link', { name: 'Connections', exact: true }).press('Enter');
+    const saveFeed = page.getByRole('button', { name: 'Save private feed', exact: true });
+    const feed = page.getByLabel('Private Canvas calendar feed URL', { exact: true });
+    const wrongFeed = 'https://other-fixture.instructure.com/feeds/calendars/synthetic-only_123456.ics';
+    await feed.fill(wrongFeed);
+    const rejected = post(connectionPath);
+    await saveFeed.press('Enter');
+    assert.equal((await rejected).status(), 400);
+    await page.getByText('Use the HTTPS calendar feed link from this deployment’s approved Canvas school.', { exact: true }).waitFor();
+    await feed.fill(REHEARSAL_FEED);
+    const accepted = post(connectionPath);
+    await saveFeed.press('Enter');
+    const feedResponse = await accepted;
+    assert.equal(feedResponse.status(), 200);
+    assert.equal(feedResponse.headers()['x-symind-mode'], 'synthetic-rehearsal');
+    assert.deepEqual(feedResponse.request().postDataJSON(), { action: 'save', url: REHEARSAL_FEED });
+    await page.getByText('Private feed saved. Manage automatic checks in Goals.', { exact: true }).waitFor();
+    await nav.getByRole('link', { name: 'Goals', exact: true }).press('Enter');
+    await page.getByText('No weekday schedule is saved.', { exact: true }).waitFor();
+
+    const goalRow = db.prepare("SELECT status, time_zone, schedule_json, revision, next_run_at FROM goals WHERE id = 'canvas-school-day'");
+    const runs = db.prepare('SELECT count(*) AS n FROM run_history');
+    const sessions = db.prepare('SELECT count(*) AS n FROM owner_sessions');
+    assert.equal(goalRow.get(), undefined);
+    assert.equal(runs.get().n, 0);
+    assert.equal(sessions.get().n, 1);
+    const change = { action: 'save', localTime: '12:00', timeZone: 'UTC' };
+    await page.getByLabel('Check time', { exact: true }).fill(change.localTime);
+    await page.getByLabel('Time zone (for example, Australia/Sydney)', { exact: true }).fill(change.timeZone);
+    await page.getByRole('button', { name: 'Review weekday schedule', exact: true }).press('Enter');
+    const review = page.getByRole('region', { name: 'Review weekday schedule', exact: true });
+    await review.getByText('Monday to Friday at 12:00 in UTC. School holidays are not skipped.', { exact: true }).waitFor();
+    await review.getByText('This deployment allows automatic checks. Saving the schedule does not run a check now.', { exact: true }).waitFor();
+    const preview = Date.parse(await review.locator('time').getAttribute('datetime'));
+    assert(Number.isSafeInteger(preview) && preview === nextUtcNoon(preview - 1));
+    assert.equal(await review.getByRole('button', { name: 'Cancel review', exact: true })
+      .evaluate(el => el === document.activeElement), true);
+    assert.deepEqual(writes, [loginPath, connectionPath, connectionPath]);
+    assert.equal(goalRow.get(), undefined);
+
+    const before = Date.now();
+    const armed = post(goalPath);
+    await review.getByRole('button', { name: 'Arm weekday schedule', exact: true }).press('Enter');
+    const response = await armed;
+    const after = Date.now();
+    assert.equal(response.status(), 200);
+    assert.equal(response.headers()['x-symind-mode'], 'synthetic-rehearsal');
+    assert.deepEqual(response.request().postDataJSON(), change);
+    const saved = await response.json();
+    assert.equal(saved.dispatchEnabled, true);
+    assert.equal(saved.sourceReady, true);
+    assert.equal(saved.goal?.status, 'active');
+    assert.equal(saved.goal.localTime, change.localTime);
+    assert.equal(saved.goal.timeZone, change.timeZone);
+    // Workerd and this test share the real host clock. The browser review remains a preview.
+    assert([nextUtcNoon(before), nextUtcNoon(after)].includes(saved.goal.nextRunAt));
+    const persisted = goalRow.get();
+    assert.equal(persisted.status, 'active');
+    assert.equal(persisted.time_zone, change.timeZone);
+    assert.equal(JSON.parse(persisted.schedule_json).localTime, change.localTime);
+    assert.equal(persisted.revision, 1);
+    assert.equal(persisted.next_run_at, saved.goal.nextRunAt);
+    assert.deepEqual(writes, [loginPath, connectionPath, connectionPath, goalPath]);
+    assert.equal(runs.get().n, 0);
+    await page.locator('#goal-status').getByText(/^Schedule armed\. Next planned check:/).waitFor();
+
+    const signedOut = post(logoutPath);
+    await page.getByRole('button', { name: 'Sign out', exact: true }).press('Enter');
+    assert.equal((await signedOut).status(), 200);
+    await page.getByText('Signed out.', { exact: true }).waitFor();
+    assert.equal(await nav.isVisible(), false);
+    assert.equal(sessions.get().n, 0);
+    assert.deepEqual(goalRow.get(), persisted);
+    assert.equal(runs.get().n, 0);
+    assert.deepEqual(writes, [loginPath, connectionPath, connectionPath, goalPath, logoutPath]);
+    assert.equal(blocked, 0);
+    assert.equal(pageErrors, 0);
+    await context.close();
+    console.log('Real owner UI saved the synthetic feed, reviewed and armed one schedule in D1, and revoked its session before forced ticks.');
+  } finally { await browser.close(); }
+}
+
 const health = await json('/api/health');
 assert.equal(health.service, 'symind');
 assert.equal((await request(todayPath)).status, 401);
 assert.equal((await request(inboxPath)).status, 401);
 assert.equal((await request(activityPath)).status, 401);
-await login();
-assert.equal((await request('/api/owner/connections/canvas', {
-  action: 'save', url: 'https://other-fixture.instructure.com/feeds/calendars/synthetic-only_123456.ics',
-})).status, 400);
-assert.deepEqual(await json('/api/owner/connections/canvas', { action: 'save', url: REHEARSAL_FEED }), { saved: true });
-assert.equal((await json(goalPath, { action: 'save', localTime: '12:00', timeZone: 'UTC' })).dispatchEnabled, true);
-
 const files = await readdir(state, { recursive: true });
 const file = files.find(name => name.includes('d1/') && name.endsWith('.sqlite') && basename(name) !== 'metadata.sqlite');
 assert(file, 'Disposable SQLite backing for D1 was not found.');
 const db = new DatabaseSync(join(state, file));
 db.exec('PRAGMA busy_timeout = 5000');
+try {
+  await setupThroughOwnerUI(db);
+  // Use a fresh test session for the independent baseline and revoked-cookie assertions below.
+  await login();
+} catch (error) {
+  db.close();
+  throw error;
+}
 // The real weekday schedule is tested separately. On any CI weekday or
 // weekend, move only the clock of this one local synthetic goal, not the Worker.
 const setDue = at => assert.equal(db.prepare(
