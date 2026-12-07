@@ -457,6 +457,16 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
 }
 .desk-feed-card button:hover:not(:disabled) { border-color: var(--accent); }
 .desk-feed-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 9px 16px; }
+@media (max-width: 420px) {
+  #activity .desk-feed-controls > div:has(> #activity-filter) { min-inline-size: 0; max-inline-size: 100%; }
+  #activity-filter {
+    /* At large text sizes, use the free gutters before clipping native option text. */
+    --activity-filter-outset: clamp(0px, calc(9.5em - 100%), .8rem);
+    max-inline-size: calc(100% + 2 * var(--activity-filter-outset));
+    margin-inline: calc(0px - var(--activity-filter-outset));
+    padding-inline: min(.7rem, max(0px, (100% - 9.5em) / 2));
+  }
+}
 #inbox-items, #activity-items { list-style: none; margin: 0; padding: 0; }
 #inbox-items > li, #activity-items > li { display: grid; min-inline-size: 0; gap: 3px; padding-block: 11px; }
 #inbox-items > li + li, #activity-items > li + li { border-block-start: 1px solid var(--line); }
