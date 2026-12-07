@@ -626,7 +626,8 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   };
 }
 
-function wireNextStudyAction(panel: HTMLElement, findDeadline: (draft: DraftTask) => string) {
+function wireNextStudyAction(panel: HTMLElement, findDeadline: (draft: DraftTask) => string,
+  findBlock: (block: StudyBlock, day: string, timing: 'active' | 'upcoming') => string) {
   const section = panel.querySelector<HTMLElement>('#next-study-action');
   const refresh = section?.querySelector<HTMLButtonElement>('#next-study-refresh');
   const status = section?.querySelector<HTMLElement>('#next-study-status');
@@ -673,6 +674,16 @@ function wireNextStudyAction(panel: HTMLElement, findDeadline: (draft: DraftTask
         const { block, timing } = action;
         const reason = timing === 'active' ? 'Your saved study block is in progress' : 'This is your next timed plan';
         status.textContent = `${block.title} · ${reason}: ${block.day}, ${block.start}–${block.end}.`;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = 'Find this study block';
+        button.addEventListener('click', () => {
+          if (button.parentElement !== find || !button.isConnected || panel.hidden ||
+              button.closest('[hidden], [inert]') || document.visibilityState !== 'visible') return;
+          findStatus.textContent = findBlock(block, day, timing);
+        });
+        find.append(button);
+        return;
       } else {
         const { task, timing } = action;
         const reasons = {
@@ -1328,14 +1339,23 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       }
     }
   });
+  const findDisplayedBlock = (block: StudyBlock) => {
+    if (opening || busy || !studyBlocks) return 'Finish what you are doing in the manual planner before finding a block.';
+    return studyBlocks.findDisplayed(block);
+  };
   const agenda = wireWeeklyAgenda(panel, draft => findDisplayedDeadline(draft), date => {
     if (opening || busy || !studyBlocks) return 'The manual study block form is unavailable. Nothing was changed.';
     return studyBlocks.prepareDay(date);
-  }, block => {
-    if (opening || busy || !studyBlocks) return 'Finish what you are doing in the manual planner before finding a block.';
-    return studyBlocks.findDisplayed(block);
+  }, findDisplayedBlock);
+  const nextAction = wireNextStudyAction(panel, draft => findDisplayedDeadline(draft), (block, day, timing) => {
+    const now = new Date();
+    const current = agendaBlocks !== null && agendaTasksReady && day === localDay(now)
+      ? nextStudyAction(tasks, agendaBlocks, now) : null;
+    if (current?.kind !== 'block' || current.block !== block || current.timing !== timing) {
+      return 'Refresh the suggestion before finding this study block.';
+    }
+    return findDisplayedBlock(block);
   });
-  const nextAction = wireNextStudyAction(panel, draft => findDisplayedDeadline(draft));
   const updateDeadlineCalendar = wireManualDeadlineCalendar(panel);
   const deadlineActivity = wireManualDeadlineActivity();
   let tasks: DraftTask[] = [];
