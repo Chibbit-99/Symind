@@ -74,6 +74,32 @@ jobs:
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/manual-deadline-activity-filter-browser-smoke.mjs
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/quick-review-selected-questions-browser-smoke.mjs
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/quick-review-recall-previous-browser-smoke.mjs
+      - name: Verify the owner’s recorded Canvas check summary in Chrome
+        run: |
+          set -euo pipefail
+          export WRANGLER_SEND_METRICS=false
+          for mode in empty seeded; do (
+            umask 077
+            scratch="$(mktemp -d)"
+            pid=''
+            trap 'if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; rm -rf -- "$scratch"' EXIT
+            port=8792; [ "$mode" = empty ] || port=8793
+            state="$scratch/d1"
+            envfile="$scratch/worker.env"
+            token="$(node -e 'console.log(require("node:crypto").randomBytes(32).toString("base64url"))')"
+            key="$(node -e 'console.log(require("node:crypto").randomBytes(32).toString("base64url"))')"
+            printf 'ALLOW_LOCAL_HTTP="1"\nOWNER_ACCESS_TOKEN="%s"\nCONNECTOR_ENCRYPTION_KEY="%s"\nCANVAS_ORIGIN="https://symind-fixture.instructure.com"\nCANVAS_SCHEDULE_ENABLED="0"\n' "$token" "$key" > "$envfile"
+            npx --no-install wrangler d1 migrations apply DB --local --config wrangler.jsonc --persist-to "$state"
+            if [ "$mode" = seeded ]; then
+              node scripts/canvas-check-summary-browser-smoke.mjs --fixture-sql > "$scratch/history.sql"
+              npx --no-install wrangler d1 execute DB --local --config wrangler.jsonc --persist-to "$state" --file "$scratch/history.sql"
+            fi
+            node node_modules/wrangler/bin/wrangler.js dev --local --inspector-port 0 --ip 127.0.0.1 --port "$port" --config wrangler.jsonc --persist-to "$state" --env-file "$envfile" > "$scratch/worker.log" 2>&1 &
+            pid=$!
+            origin="http://127.0.0.1:$port"
+            curl --noproxy '*' --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 --output /dev/null "$origin/api/health"
+            SYMIND_SMOKE_TOKEN="$token" SYMIND_SMOKE_ORIGIN="$origin" timeout 180s node scripts/canvas-check-summary-browser-smoke.mjs "$mode"
+          ); done
       - name: Verify real local Cron and Workflow dispatch
         env:
           WRANGLER_SEND_METRICS: 'false'
