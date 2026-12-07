@@ -1,0 +1,74 @@
+name: One-time Symind UI screenshot
+on:
+  push:
+    branches: [dot/capture-symind-aa98ad3]
+    paths: ['.github/workflows/capture-symind-aa98ad3.yml']
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.ref == 'refs/heads/dot/capture-symind-aa98ad3'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install locked browser tooling
+        run: npm ci --ignore-scripts
+      - name: Render the current compiled UI against synthetic local data
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = aa98ad303d5bade04d82cc5ad5e55256f777fe07
+          node --input-type=module <<'RENDER'
+          import fs from 'node:fs';
+          import { createHash } from 'node:crypto';
+          import { gunzipSync } from 'node:zlib';
+          import { createServer } from 'node:http';
+          import assert from 'node:assert/strict';
+          import { chromium } from 'playwright-core';
+          const payload = fs.readFileSync('tests/fixtures/current-symind-synthetic-preview.html.gz');
+          const sum = data => createHash('sha256').update(data).digest('hex');
+          assert.equal(sum(payload), '089e7f1e8cb3b5d8f23573b18d36644b927dda675b713c3b5b134a3debb5f58e');
+          const html = gunzipSync(payload, { maxOutputLength: 600000 });
+          assert.equal(sum(html), '966e298299fdb62e6ff8701903814c41f298ce28b1b6232c8944e6a22011c4d4');
+          const server = createServer((req, res) => {
+            if (req.method !== 'GET' || req.url !== '/') { res.writeHead(404); res.end(); return; }
+            res.writeHead(200, {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});
+            res.end(html);
+          });
+          let browser;
+          try {
+            await new Promise((ok, bad) => { server.on('error',bad); server.listen(0, '127.0.0.1', ok); });
+            const url = 'http://127.0.0.1:' + server.address().port + '/';
+            browser = await chromium.launch({channel:'chrome', headless:true, chromiumSandbox:true});
+            const ctx = await browser.newContext({ viewport:{width:1360,height:1000}, deviceScaleFactor:1,
+              locale:'en-US', timezoneId:'UTC', serviceWorkers:'block', colorScheme:'light'});
+            await ctx.route('**/*', route => route.request().url() === url ? route.continue() : route.abort());
+            const p = await ctx.newPage();
+            const errors=[];
+            p.on('pageerror', e => errors.push(e.name));
+            await p.goto(url, {waitUntil:'domcontentloaded'});
+            await p.getByRole('heading',{name:'Today and upcoming',exact:true}).waitFor({timeout:20000});
+            await p.getByText('Practice fractions with worked examples',{exact:true}).filter({visible:true}).first().waitFor({timeout:15000});
+            await p.evaluate(() => document.fonts.ready);
+            assert.equal(p.url(),url);
+            assert.deepEqual(errors,[]);
+            const png=await p.screenshot({type:'png',animations:'disabled',caret:'hide'});
+            assert.ok(png.length>=3000 && png.length<=450000);
+            assert.equal(png.readUInt32BE(16),1360);
+            assert.equal(png.readUInt32BE(20),1000);
+            const encoded=png.toString('base64');
+            const chunks=encoded.match(/.{1,180}/g);
+            console.log('SYMIND_UI_BEGIN aa98ad303d5bade04d82cc5ad5e55256f777fe07 '+png.length+' '+sum(png)+' '+chunks.length);
+            for (const [i, chunk] of chunks.entries()) console.log('SYMIND_UI_PNG '+String(i).padStart(4,'0')+' '+chunk);
+            console.log('SYMIND_UI_END');
+          } finally {
+            if (browser) await browser.close();
+            server.close();
+          }
+          RENDER
