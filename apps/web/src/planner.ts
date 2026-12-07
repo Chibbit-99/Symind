@@ -1236,6 +1236,14 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     };
   }
 
+  const resetFilters = document.createElement('button');
+  resetFilters.type = 'button';
+  resetFilters.id = 'draft-filters-reset';
+  resetFilters.textContent = 'Reset deadline filters';
+  resetFilters.setAttribute('aria-controls', content.id);
+  resetFilters.disabled = true;
+  clearSearch.after(resetFilters);
+
   const showManualCopy = wireManualPlannerCopy(panel);
   // The selected option, not its opaque DOM value, distinguishes the
   // unassigned scope (null) from All ('') and real stored subject strings.
@@ -1407,6 +1415,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     renameFields.disabled = unavailable || reviewing || searching;
     search.disabled = unavailable || reviewing;
     clearSearch.disabled = search.disabled || search.value === '';
+    resetFilters.disabled = search.disabled || filter.disabled || (subject === '' && search.value === '');
     renameReviewPanel.hidden = renameReview === null;
     content.inert = reviewing;
   };
@@ -1633,6 +1642,18 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     search.value = '';
     appliedQuery = '';
     drawManualRows(localDay(new Date()));
+    search.focus();
+  });
+
+  resetFilters.addEventListener('click', () => {
+    if (resetFilters.disabled || search.disabled || filter.disabled || panel.hidden ||
+      document.visibilityState !== 'visible' || !panel.contains(resetFilters)) return;
+    if (subjectScope() !== '') clearSubjectRename(true);
+    filter.value = '';
+    search.value = '';
+    appliedQuery = '';
+    drawManualRows(localDay(new Date()));
+    searchStatus.textContent = 'Deadline filters reset.';
     search.focus();
   });
 
