@@ -60,6 +60,7 @@ jobs:
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/study-queue-count-browser-smoke.mjs
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/manual-deadline-due-today-browser-smoke.mjs
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/saved-calendar-source-focus-browser-smoke.mjs
+          SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/goal-first-weekday-slot-browser-smoke.mjs
       - name: Verify real local Cron and Workflow dispatch
         env:
           WRANGLER_SEND_METRICS: 'false'
