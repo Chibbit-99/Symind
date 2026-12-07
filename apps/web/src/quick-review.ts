@@ -739,6 +739,11 @@ export function wireQuickReview() {
         (event.target !== rangeInputs.first && event.target !== rangeInputs.last)) return;
     drawFiles();
   });
+  questionSummary.addEventListener('click', event => {
+    // Prevent the native disclosure default before the asynchronous toggle event.
+    if (questionPreview.hidden || !fileToolsAvailable() || swap.checked ||
+        !rangeInputs || !selectedFileCards()) event.preventDefault();
+  });
   questionPreview.addEventListener('toggle', () => drawQuestionPreview());
   swap.addEventListener('change', () => drawQuestionPreview());
   startFile.addEventListener('click', () => {

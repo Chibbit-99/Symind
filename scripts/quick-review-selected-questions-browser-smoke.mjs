@@ -10,7 +10,7 @@ const token = process.env.SYMIND_SMOKE_TOKEN;
 if (!token) throw new Error('A synthetic local test token is required.');
 
 const executablePath = process.env.SYMIND_SMOKE_CHROMIUM;
-const browser = await chromium.launch({ ...(executablePath ? { executablePath } : { channel: 'chrome' }),
+const browser = await chromium.launch({ ...(executablePath ? { executablePath, chromiumSandbox: true } : { channel: 'chrome' }),
   headless: true, timeout: 20_000 });
 try {
   const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC',
@@ -120,6 +120,13 @@ try {
   assert.equal(await prompt.textContent(), '');
   assert.deepEqual(await reads(), ['original.json']);
 
+  await summary.click();
+  assert.equal(await preview.evaluate(node => node.open), false);
+  await summary.click();
+  await rows.first().waitFor();
+  assert.deepEqual(await rows.allTextContents(), authored.slice(1, 3).map(card => card.prompt));
+  assert.equal(await summary.evaluate(node => node === document.activeElement), true);
+
   await last.selectOption('1');
   assert.equal(await start.isDisabled(), true);
   await empty({ hidden: true });
@@ -164,7 +171,29 @@ try {
   await show(1);
   await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
   await page.getByText(/This tab is locked locally/).waitFor();
-  await summary.dispatchEvent('click');
+  const lockedDisclosure = await preview.evaluate(async details => {
+    const summary = details.querySelector('summary');
+    const list = details.querySelector('ol');
+    const focus = document.activeElement;
+    const state = () => ({
+      hidden: details.hidden, open: details.open, rows: list.children.length, bytes: list.textContent.length,
+      rects: details.getClientRects().length + summary.getClientRects().length + list.getClientRects().length,
+      focusUnchanged: document.activeElement === focus,
+    });
+    const before = state();
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true, composed: true });
+    const canceled = !summary.dispatchEvent(event);
+    const sameTask = state();
+    // Queue a normal browser task without advancing the fixture's paused clock.
+    await new Promise(resolve => {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = () => { port1.close(); port2.close(); resolve(); };
+      port2.postMessage(null);
+    });
+    return { before, canceled, sameTask, nextTask: state() };
+  });
+  const closed = { hidden: true, open: false, rows: 0, bytes: 0, rects: 0, focusUnchanged: true };
+  assert.deepEqual(lockedDisclosure, { before: closed, canceled: true, sameTask: closed, nextTask: closed });
   await empty({ hidden: true });
   assert.equal(await prompt.textContent(), '');
   assert.deepEqual(await reads(), ['original.json', 'replacement.tsv', 'replacement.tsv', 'original.json']);
@@ -172,7 +201,7 @@ try {
   assert.deepEqual(requests, []);
   assert.deepEqual(blocked, []);
   assert.deepEqual(errors, []);
-  console.log('Offline Chromium selected Quick Review questions: literal numbered prompts, no answers/hints, optional keyboard disclosure, invalid/swap/replace/close/start/lock guards and no extra file/network/storage calls.');
+  console.log('Offline Chromium selected Quick Review questions: literal numbered prompts, no answers/hints, optional keyboard/pointer disclosure, invalid/swap/replace/close/start/lock guards with same-task closed-state proof and no extra file/network/storage calls.');
 } finally {
   await browser.close();
 }
