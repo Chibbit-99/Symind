@@ -6514,7 +6514,9 @@ try {
     // Swap applies at the file's explicit Start, not when choosing or downloading a file.
     const swap = panel.getByRole('checkbox', { name: 'Swap prompts and answers', exact: true });
     await swap.check();
-    await revealTools();
+    // Clearing the preceding file does not close the native disclosure.
+    assert.equal(await tools.evaluate(details => details.open), true);
+    await tools.getByText(/A download contains the authored prompts, answers and hints as plaintext/).waitFor();
     await choose(reviewFileBytes);
     await ready();
     await start.press('Enter');
