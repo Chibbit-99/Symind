@@ -375,6 +375,10 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
   .desk-workspace-card { gap: 7px; padding: 11px; }
   .desk-action-row { padding: 11px; gap: 8px; }
   .desk-action-row .desk-icon-block { inline-size: 33px; block-size: 33px; }
+  .desk-action-row > .desk-mini-link[href="#draft-form"] {
+    /* Keep the queue copy visible when enlarged text would fill the final grid track. */
+    min-inline-size: 0; max-inline-size: 116px; justify-content: center; text-align: center;
+  }
   .desk-action-row > #study-tool-jumps { grid-column: 2 / -1; justify-content: flex-start; }
   #study-tool-jumps > a { padding-inline: 7px; }
   #next-study-action { grid-template-columns: minmax(0, 1fr); gap: 5px; }

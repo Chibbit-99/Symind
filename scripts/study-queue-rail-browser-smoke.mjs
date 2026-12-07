@@ -242,7 +242,28 @@ try {
     const planner = page.locator('#planner');
     await planner.waitFor();
     assert.equal(await planner.evaluate(element => element === document.activeElement), true);
-    await expectCount(3);
+    const addDeadline = page.getByRole('link', { name: 'Add deadline', exact: true });
+    for (const family of ['', 'DejaVu Sans']) {
+      await page.evaluate(font => { document.documentElement.style.fontFamily = font; }, family);
+      await expectCount(3);
+      const measure = await addDeadline.evaluate(action => {
+        const box = action.getBoundingClientRect();
+        const copy = document.getElementById('study-queue-summary').getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(action);
+        return {
+          copyWidth: copy.width, actionWidth: box.width, documentWidth: document.documentElement.scrollWidth,
+          fullLabel: [...range.getClientRects()].every(rect => rect.left >= box.left - .5 &&
+            rect.right <= box.right + .5 && rect.top >= box.top - .5 && rect.bottom <= box.bottom + .5),
+        };
+      });
+      assert(measure.copyWidth > 0 && measure.actionWidth <= 116 && measure.fullLabel);
+      assert.equal(measure.documentWidth, 320);
+      await addDeadline.focus();
+      assert.equal(await addDeadline.evaluate(action => action === document.activeElement && action.matches(':focus-visible')), true);
+      console.log('Enlarged Today Study queue', colorScheme, family || 'system', measure);
+    }
+    await page.evaluate(() => { document.documentElement.style.fontFamily = ''; });
     assert.equal(await title.inputValue(), 'Synthetic unsaved title');
     assert.equal(await filter.inputValue(), 'Maths');
     assert.equal(await page.getByLabel('Search manual deadlines').inputValue(), 'no matches');
