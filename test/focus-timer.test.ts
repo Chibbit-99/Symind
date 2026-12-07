@@ -103,3 +103,28 @@ test('reset during a break stops the timer and keeps or resets the selected focu
   timer.reset(DEFAULT_FOCUS_MINUTES);
   assert.deepEqual(timer.snapshot(), { phase: 'ready', remainingMs: 25 * 60_000, minutes: DEFAULT_FOCUS_MINUTES });
 });
+
+test('quick durations prepare without starting and cannot interrupt an active or paused timer', () => {
+  let now = 0;
+  const timer = createFocusTimer(() => now);
+  assert.equal(timer.chooseQuickDuration(15), true);
+  now += 60_000;
+  assert.deepEqual(timer.snapshot(), { phase: 'ready', remainingMs: 15 * 60_000, minutes: 15 });
+  for (const invalid of [0, 7, 25.5, 120, NaN]) assert.equal(timer.chooseQuickDuration(invalid), false);
+  timer.start();
+  now += 30_000;
+  assert.equal(timer.chooseQuickDuration(5), false);
+  assert.deepEqual(timer.snapshot(), { phase: 'running', remainingMs: 870_000, minutes: 15 });
+  timer.pause();
+  now += 900_000;
+  assert.equal(timer.chooseQuickDuration(25), false);
+  assert.deepEqual(timer.snapshot(), { phase: 'paused', remainingMs: 870_000, minutes: 15 });
+  timer.start();
+  now += 870_000;
+  assert.equal(timer.startBreak(1), true);
+  assert.equal(timer.chooseQuickDuration(5), false);
+  now += 60_000;
+  assert.equal(timer.chooseQuickDuration(5), true);
+  assert.equal(timer.kind(), 'focus');
+  assert.deepEqual(timer.snapshot(), { phase: 'ready', remainingMs: 300_000, minutes: 5 });
+});

@@ -3,6 +3,7 @@ export const MAX_FOCUS_MINUTES = 120;
 export const DEFAULT_BREAK_MINUTES = 5;
 export const MAX_BREAK_MINUTES = 30;
 const minuteMs = 60_000;
+const QUICK_FOCUS_DURATIONS = [5, 15, DEFAULT_FOCUS_MINUTES] as const;
 
 type FocusPhase = 'ready' | 'running' | 'paused' | 'complete';
 type TimerKind = 'focus' | 'break';
@@ -43,6 +44,13 @@ export function createFocusTimer(now: () => number) {
     snapshot: () => read(now()),
     kind: () => kind,
     reset,
+    chooseQuickDuration(nextMinutes: number) {
+      if (!QUICK_FOCUS_DURATIONS.some(duration => duration === nextMinutes)) return false;
+      const current = read(now());
+      if (current.phase === 'running' || current.phase === 'paused') return false;
+      reset(nextMinutes);
+      return true;
+    },
     startBreak(nextMinutes: number) {
       const at = now();
       if (kind !== 'focus' || read(at).phase !== 'complete') return false;
@@ -91,6 +99,34 @@ export function wireFocusTimer() {
   }
 
   const timer = createFocusTimer(() => performance.now());
+  const quickDurations = document.createElement('div');
+  quickDurations.className = 'draft-controls';
+  quickDurations.setAttribute('role', 'group');
+  quickDurations.setAttribute('aria-label', 'Quick focus durations');
+  const durationButtons = QUICK_FOCUS_DURATIONS.map(duration => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = `${duration} min`;
+    button.addEventListener('click', () => {
+      if (button.disabled || quickDurations.closest('[hidden], [inert]') ||
+          document.visibilityState !== 'visible' || !quickDurations.contains(button) ||
+          !timer.chooseQuickDuration(duration)) return;
+      minutes.value = String(duration);
+      draw();
+    });
+    quickDurations.append(button);
+    return { button, duration };
+  });
+  minutes.after(quickDurations);
+  const drawDurationButtons = (disabled: boolean) => {
+    const value = minutes.valueAsNumber;
+    const unavailable = panel.hidden || disabled;
+    for (const { button, duration } of durationButtons) {
+      if (button.disabled !== unavailable) button.disabled = unavailable;
+      const pressed = String(value === duration);
+      if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
+    }
+  };
   let tick: number | null = null;
   const cancelTick = () => {
     if (tick !== null) window.clearTimeout(tick);
@@ -109,6 +145,7 @@ export function wireFocusTimer() {
     const timerLabel = resting ? 'Break time remaining' : 'Time remaining';
     if (time.getAttribute('aria-label') !== timerLabel) time.setAttribute('aria-label', timerLabel);
     minutes.disabled = running || paused;
+    drawDurationButtons(minutes.disabled);
     start.disabled = running;
     start.textContent = paused
       ? (resting ? 'Resume break timer' : 'Resume focus timer')
@@ -134,7 +171,8 @@ export function wireFocusTimer() {
   };
 
   minutes.addEventListener('input', () => {
-    if (panel.hidden || minutes.disabled || !minutes.validity.valid) return;
+    if (panel.hidden || minutes.disabled) return;
+    if (!minutes.validity.valid) { drawDurationButtons(false); return; }
     timer.reset(minutes.valueAsNumber);
     draw();
   });
