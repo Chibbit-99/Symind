@@ -529,18 +529,30 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     });
   });
 
+  const blockDraftDirty = () => editing !== null || copySource !== null || title.value !== '' ||
+    day.value !== initialDay || start.value !== '' || end.value !== '' ||
+    [day, start, end].some(input => input.validity.badInput);
   return {
     saving: () => busy,
     refreshDateView,
     restoreReady: () => db !== null && !fieldset.disabled && !busy && !restoring,
-    dirty: () => editing !== null || copySource !== null || title.value !== '' || day.value !== initialDay || start.value !== '' ||
-      end.value !== '' || [day, start, end].some(input => input.validity.badInput),
+    dirty: blockDraftDirty,
     lockRestore(locked: boolean) {
       restoring = locked;
       fieldset.disabled = locked || !db || busy || copySource !== null;
       syncFilter();
     },
     acceptSavedBlocks(blocks: StudyBlock[]) { draw(blocks); receive(blocks); },
+    prepareDay(date: string) {
+      if (!db || busy || restoring || panel.hidden || fieldset.disabled || !isLocalDay(date)) {
+        return 'The manual study block form is unavailable. Nothing was changed.';
+      }
+      if (blockDraftDirty()) return 'Finish or clear your study block draft first. Nothing was changed.';
+      day.value = date;
+      status.textContent = 'Date copied. Add a title and times, then use Add study block when ready.';
+      title.focus();
+      return 'Date copied to the blank study block form. Nothing was added.';
+    },
     prepare(slot: Pick<StudyBlock, 'day' | 'start' | 'end'>): 'prepared' | 'dirty' | 'unavailable' {
       if (!db || busy || panel.hidden || fieldset.disabled) return 'unavailable';
       // Preserve all manual/prepared values, including partially typed native inputs.
@@ -1278,7 +1290,10 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       }
     }
   });
-  const agenda = wireWeeklyAgenda(panel, draft => findDisplayedDeadline(draft));
+  const agenda = wireWeeklyAgenda(panel, draft => findDisplayedDeadline(draft), date => {
+    if (opening || busy || !studyBlocks) return 'The manual study block form is unavailable. Nothing was changed.';
+    return studyBlocks.prepareDay(date);
+  });
   const nextAction = wireNextStudyAction(panel, draft => findDisplayedDeadline(draft));
   const updateDeadlineCalendar = wireManualDeadlineCalendar(panel);
   const deadlineActivity = wireManualDeadlineActivity();

@@ -604,11 +604,65 @@ try {
     await assertFocused(destination);
     assert.equal(await jumpStatus.textContent(), '');
     assert.equal(await draftTitle.inputValue(), 'Synthetic unsaved agenda navigation draft');
+
+    await context.setOffline(true);
+    await page.getByText('Browser offline', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => navigator.onLine), false);
+    const plannedDay = agendaFriday.getByRole('button', { name: 'Plan a study block for 2027-03-12', exact: true });
+    const emptyDay = agendaDay('2027-03-13');
+    await emptyDay.getByText('Nothing planned.', { exact: true }).waitFor();
+    const emptyDayPlan = emptyDay.getByRole('button', { name: 'Plan a study block for 2027-03-13', exact: true });
+    const blockForm = page.getByRole('form', { name: 'Add a study block', exact: true });
+    const blockName = blockForm.getByLabel('Block title', { exact: true });
+    const blockDay = blockForm.getByLabel('Block date', { exact: true });
+    const blockStart = blockForm.getByLabel('Block start', { exact: true });
+    const blockEnd = blockForm.getByLabel('Block end', { exact: true });
+    const blockValues = () => Promise.all([blockName.inputValue(), blockDay.inputValue(), blockStart.inputValue(), blockEnd.inputValue()]);
+    const savedRows = await page.locator('#study-block-list li').allTextContents();
+    const blankDay = await blockDay.inputValue();
+    assert.deepEqual(await blockValues(), ['', blankDay, '', '']);
+    await emptyDayPlan.press('Enter');
+    await assertFocused(blockName);
+    assert.deepEqual(await blockValues(), ['', '2027-03-13', '', '']);
+    await jumpStatus.getByText('Date copied to the blank study block form. Nothing was added.', { exact: true }).waitFor();
+    await blockName.fill('Synthetic unfinished study block');
+    await plannedDay.press('Enter');
+    await assertFocused(plannedDay);
+    assert.equal(await jumpStatus.textContent(), 'Finish or clear your study block draft first. Nothing was changed.');
+    assert.deepEqual(await blockValues(), ['Synthetic unfinished study block', '2027-03-13', '', '']);
+    await blockName.fill('');
+    await blockDay.fill(blankDay);
+    const currentClock = await page.evaluate(() => Date.now());
+    await page.clock.setFixedTime(new Date('2027-03-11T00:01:00Z'));
+    await plannedDay.press('Enter');
+    await assertFocused(plannedDay);
+    assert.equal(await jumpStatus.textContent(), 'The local date changed. Switch away and back to refresh the agenda.');
+    assert.deepEqual(await blockValues(), ['', blankDay, '', '']);
+    await page.clock.setFixedTime(new Date(currentClock));
+    const detachedDay = await plannedDay.elementHandle();
+    assert.ok(detachedDay);
+    await agendaSubject.selectOption({ label: 'Subject: ' + lookalikeSubject });
+    await agendaSubject.focus();
+    await detachedDay.evaluate(button => button.click());
+    await detachedDay.dispose();
+    await assertFocused(agendaSubject);
+    assert.equal(await jumpStatus.textContent(), '');
+    assert.deepEqual(await blockValues(), ['', blankDay, '', '']);
+    await agendaSubject.press('Home');
+    await plannedDay.press('Enter');
+    await assertFocused(blockName);
+    assert.deepEqual(await blockValues(), ['', '2027-03-12', '', '']);
+    const plannedBox = await plannedDay.boundingBox();
+    assert.ok(plannedBox && plannedBox.x >= 0 && plannedBox.x + plannedBox.width <= 320);
+    assert.deepEqual(await page.locator('#study-block-list li').allTextContents(), savedRows);
+    await blockDay.fill(blankDay);
+    assert.equal(await draftTitle.inputValue(), 'Synthetic unsaved agenda navigation draft');
     await draftTitle.fill('');
     assert.equal(await storageFilterProbe.evaluate(probe => probe.count()), 0);
     assert.deepEqual(agendaFilterRequests, []);
   } finally {
     page.off('request', observeAgendaFilter);
+    await context.setOffline(false);
     await storageFilterProbe.evaluate(probe => probe.restore());
     await storageFilterProbe.dispose();
     if (filterViewport) await page.setViewportSize(filterViewport);
@@ -617,7 +671,7 @@ try {
   page.once('dialog', dialog => dialog.accept());
   await duplicateAgendaRow.getByRole('button', { name: `Remove: ${namedTitle}`, exact: true }).press('Enter');
   await duplicateAgendaRow.waitFor({ state: 'detached' });
-  console.log('Browser weekly manual agenda: keyboard filter and exact-row navigation, stale and masked guard, no HTTP/IDB.');
+  console.log('Browser weekly manual agenda: exact-row navigation and offline keyboard date-only prefill, stale/dirty safeguards, no HTTP/IDB.');
 
   for (const title of [namedTitle, unassignedTitle]) {
     await page.getByRole('button', { name: 'Mark done: ' + title, exact: true }).press('Enter');
@@ -7621,6 +7675,12 @@ try {
     await lockAgendaEntry.waitFor();
     const staleAgendaEntry = await lockAgendaEntry.elementHandle();
     assert.ok(staleAgendaEntry);
+    const lockAgendaDay = locker.locator('#weekly-agenda').getByRole('button', {
+      name: 'Plan a study block for 2027-03-10', exact: true,
+    });
+    await lockAgendaDay.waitFor();
+    const staleAgendaDay = await lockAgendaDay.elementHandle();
+    assert.ok(staleAgendaDay);
     const lockTodayFind = locker.locator('#next-study-action').getByRole('button', { name: 'Find this deadline', exact: true });
     await lockTodayFind.waitFor();
     const staleTodayFind = await lockTodayFind.elementHandle();
@@ -7668,6 +7728,9 @@ try {
         await assertOwnerPresentationCleared(locker);
         await staleAgendaEntry.evaluate(button => button.click());
         await staleAgendaEntry.dispose();
+        await staleAgendaDay.evaluate(button => button.click());
+        await staleAgendaDay.dispose();
+        assert.equal(await locker.locator('#study-block-form [name=day]').inputValue(), '');
         await staleTodayFind.evaluate(button => button.click());
         await staleTodayFind.dispose();
         await assertFocused(input);
