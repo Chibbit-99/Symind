@@ -189,6 +189,39 @@ body:has(#desk-nav:not([hidden])) .desk-owner-jump { display: inline; }
   .desk-workspace-card p { line-height: 1.45; }
 }
 #weekly-agenda { margin-block-start: 27px; }
+
+/* Subjects uses the Lab's responsive deck grid with the existing manual groups/actions. */
+#subjects { margin-block: 27px; }
+.desk-subjects-intro h3 { font-size: clamp(1.35rem, 2.2vw, 1.65rem); }
+.desk-subjects-intro p { margin-block: 6px 10px; }
+#subjects-status:empty, #subjects-summary:empty { margin: 0; }
+#subjects label:has(> #subjects-active-only) {
+  display: flex; align-items: center; gap: 8px; min-block-size: 39px; margin: 0;
+}
+#subjects-active-only { flex: none; accent-color: var(--accent); }
+#subjects-summary {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px;
+  margin: 10px 0 0; padding: 0; list-style: none;
+}
+#subjects-summary > li {
+  display: grid; grid-template-rows: auto auto 1fr auto; gap: 7px; min-inline-size: 0; padding: 17px;
+  border: 1px solid var(--line); border-radius: var(--desk-radius-lg);
+  background: var(--surface); box-shadow: var(--desk-shadow); overflow-wrap: anywhere;
+}
+#subjects-summary h4 { margin: 0; font-size: 1.08rem; line-height: 1.25; }
+#subjects-summary p { margin: 0; font-size: .9rem; line-height: 1.45; }
+#subjects-summary time { font-weight: 650; }
+#subjects-summary button, #subjects-new-deadline {
+  justify-self: start; min-block-size: 39px; margin-block: 2px 0;
+  background: var(--surface); border-radius: var(--desk-radius-md); font-size: .85rem; font-weight: 700;
+}
+#subjects-summary button:hover:not(:disabled), #subjects-new-deadline:hover:not(:disabled) { border-color: var(--accent); }
+@media (max-width: 1080px) {
+  #subjects-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 650px) {
+  #subjects-summary { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+}
 #desk-recent-checks-items { list-style: none; margin: 0; padding: 0; }
 #desk-recent-checks-items > li { display: grid; gap: 3px; padding-block: 11px; }
 #desk-recent-checks-items > li + li { border-block-start: 1px solid var(--line); }

@@ -980,6 +980,32 @@ try {
       };
     });
     page.on('request', observeSubjects);
+    const showSubjectCards = () => subjectList.evaluate(list => {
+      const listBox = list.getBoundingClientRect(), style = getComputedStyle(list);
+      const cards = [...list.children].map(card => {
+        const box = card.getBoundingClientRect(), computed = getComputedStyle(card);
+        return { left: box.left - listBox.left, width: box.width, radius: computed.borderTopLeftRadius,
+          fill: computed.backgroundColor, fits: card.scrollWidth <= card.clientWidth };
+      });
+      return { listWidth: listBox.width, columns: style.gridTemplateColumns.split(' ').length, cards };
+    });
+    await page.setViewportSize({ width: 1360, height: 900 });
+    const desktopSubjects = await showSubjectCards();
+    assert.equal(desktopSubjects.columns, 3);
+    assert.deepEqual(desktopSubjects.cards.slice(0, 3).map(card => card.left), [0, 344, 688]);
+    assert.ok(desktopSubjects.cards.every(card => card.width === 330 && card.radius === '8px' && card.fits));
+    await page.setViewportSize({ width: 320, height: 780 });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    const mobileSubjects = await showSubjectCards();
+    assert.equal(mobileSubjects.columns, 1);
+    assert.ok(mobileSubjects.cards.every(card => card.left === 0 && card.width === mobileSubjects.listWidth &&
+      card.radius === '8px' && card.fill === 'rgb(27, 32, 41)' && card.fits));
+    await assertNarrowOwnerReflow(page, [subjects, subjectList]);
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.getByRole('link', { name: 'Subjects', exact: true }).press('Enter');
+    await assertFocused(subjects);
+    await page.keyboard.press('Tab');
+    await assertFocused(subjectsActiveOnly);
     assert.equal(await subjectsActiveOnly.isChecked(), false);
     const oldUnassigned = await withoutSubject.getByRole('button', { name: 'Show unassigned deadlines', exact: true }).elementHandle();
     assert.ok(oldUnassigned);
@@ -1046,6 +1072,7 @@ try {
     assert.equal(await readScopedTransactions.evaluate(probe => probe.count()), 0);
     assert.deepEqual(subjectsRequests, [], 'Subjects selection, active filter, and search must not make network requests.');
   } finally {
+    await page.emulateMedia({ colorScheme: 'light' });
     page.off('request', observeSubjects);
     if (readScopedTransactions) {
       await readScopedTransactions.evaluate(probe => probe.restore());
@@ -1142,6 +1169,25 @@ try {
     assert.equal(await heading.textContent(), 'Subject: ' + longestSubject);
     assert.equal(await row.textContent(), manualLine);
     await assertNarrowOwnerReflow(page, [page.locator('#planner'), subjects, heading, agenda, row]);
+    const baseFont = await page.evaluate(() => {
+      const style = document.documentElement.style;
+      const previous = style.fontSize;
+      style.fontSize = '200%';
+      return previous;
+    });
+    try {
+      const card = subjectRow('Subject: ' + longestSubject);
+      assert.equal(await card.getByRole('heading').textContent(), 'Subject: ' + longestSubject);
+      assert.equal(await card.locator('time').getAttribute('datetime'), '2027-03-12');
+      assert.equal(await card.getByRole('button', { name: 'Show deadlines for subject: ' + longestSubject, exact: true }).isVisible(), true);
+      assert.equal(await card.evaluate(element => {
+        const bounds = element.getBoundingClientRect(), style = getComputedStyle(element);
+        return bounds.left >= 0 && bounds.right <= innerWidth && element.scrollWidth <= element.clientWidth &&
+          style.overflowX === 'visible';
+      }), true, 'The full maximum-length Subject card must wrap at 200% instead of clipping.');
+    } finally {
+      await page.evaluate(value => { document.documentElement.style.fontSize = value; }, baseFont);
+    }
   } finally {
     await page.setViewportSize(desktopViewport);
   }
@@ -4898,7 +4944,10 @@ try {
       await renamePage.getByRole('button', { name: 'Unsnooze: ' + snoozed, exact: true }).waitFor();
       const before = await readFromSecondTab();
 
-      await filter.selectOption(from);
+      const subjectCard = renamePage.getByRole('region', { name: 'Subjects', exact: true });
+      await subjectCard.getByRole('button', { name: 'Show deadlines for subject: ' + from, exact: true }).press('Enter');
+      await assertFocused(filter);
+      assert.equal(await filter.inputValue(), from);
       await title.fill(unsaved);
       await newName.fill(unrelated);
       await prepare.press('Enter');
