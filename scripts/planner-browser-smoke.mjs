@@ -17,6 +17,8 @@ async function assertFocused(locator) {
 }
 
 async function assertOwnerPresentationCleared(page) {
+  assert.equal(await page.locator('.desk-layout').evaluate(layout => getComputedStyle(layout).display), 'block',
+    'An owner lock must remove the desktop rail and its content column.');
   for (const panel of ['desk-nav', 'planner', 'subjects', 'focus-timer', 'practice-target', 'quick-review', 'byok-setup-preview',
     'canvas-connection', 'canvas-today', 'school-goal', 'calendar-preview', 'saved-calendar-agenda', 'inbox', 'activity']) {
     assert.equal(await page.locator('#' + panel).isVisible(), false, 'Owner panel must be hidden: ' + panel);
@@ -90,6 +92,7 @@ try {
   await page.goto(origin);
   await page.getByText('Sign in with your deployment’s access token.').waitFor();
   assert.equal(await page.getByRole('navigation', { name: 'Study desk' }).count(), 0);
+  assert.equal(await page.locator('.desk-layout').evaluate(layout => getComputedStyle(layout).display), 'block');
   assert.equal(await page.locator('#planner').isVisible(), false);
   assert.equal(await page.locator('#next-study-action').isVisible(), false);
   assert.equal(await page.locator('#canvas-connection').isVisible(), false);
@@ -248,8 +251,45 @@ try {
   const desk = page.getByRole('navigation', { name: 'Study desk' });
   const navigationRequests = [];
   const observeNavigation = request => navigationRequests.push(request.method());
+  const navStorage = await page.evaluateHandle(() => {
+    const open = IDBFactory.prototype.open, transaction = IDBDatabase.prototype.transaction;
+    let count = 0;
+    IDBFactory.prototype.open = function (...args) { count++; return open.apply(this, args); };
+    IDBDatabase.prototype.transaction = function (...args) { count++; return transaction.apply(this, args); };
+    return { count: () => count, restore() {
+      IDBFactory.prototype.open = open;
+      IDBDatabase.prototype.transaction = transaction;
+    } };
+  });
   page.on('request', observeNavigation);
   try {
+    const layout = () => desk.evaluate(nav => {
+      const content = document.querySelector('.desk-content').getBoundingClientRect();
+      const intro = document.querySelector('.desk-intro').getBoundingClientRect();
+      const rail = nav.getBoundingClientRect();
+      const links = [...nav.querySelectorAll('a')].map(link => link.getBoundingClientRect());
+      return {
+        position: getComputedStyle(nav).position, width: rail.width, top: rail.top, bottom: rail.bottom,
+        right: rail.right, contentLeft: content.left, contentTop: content.top, introLeft: intro.left,
+        linkColumns: new Set(links.map(link => link.left)).size, linkRows: new Set(links.map(link => link.top)).size,
+        linksFit: links.every(link => link.left >= 0 && link.right <= innerWidth),
+        viewportHeight: innerHeight, viewportWidth: innerWidth,
+      };
+    });
+    const selected = async name => {
+      const current = desk.getByRole('link', { name, exact: true });
+      assert.equal(await current.evaluate(link => getComputedStyle(link).backgroundColor), 'rgb(230, 238, 252)');
+      assert.equal(await desk.getByRole('link').evaluateAll(links =>
+        links.filter(link => getComputedStyle(link).backgroundColor === 'rgb(230, 238, 252)').length), 1);
+    };
+    const desktop = await layout();
+    assert.equal(desktop.viewportWidth, 1280);
+    assert.equal(desktop.position, 'sticky');
+    assert.equal(desktop.width, 234);
+    assert.ok(desktop.right < desktop.contentLeft && desktop.right < desktop.introLeft);
+    assert.equal(desktop.linkColumns, 1);
+    assert.equal(desktop.linkRows, 7);
+
     const links = await desk.getByRole('link').evaluateAll(links => links.map(link => {
       const href = link.getAttribute('href');
       return [href, document.getElementById(href?.slice(1))?.getAttribute('tabindex')];
@@ -261,6 +301,7 @@ try {
     await page.waitForURL(url => url.hash === '#planner');
     assert.equal(await page.getByRole('region', { name: 'Today and upcoming' }).evaluate(element =>
       document.activeElement === element), true);
+    await selected('Today');
 
     await desk.getByRole('link', { name: 'Inbox', exact: true }).focus();
     await page.keyboard.press('Enter');
@@ -270,11 +311,42 @@ try {
     await page.keyboard.press('Tab');
     assert.equal(await inboxRegion.getByRole('button', { name: 'Refresh inbox' }).evaluate(element =>
       document.activeElement === element), true);
+    await selected('Inbox');
+    await desk.getByRole('link', { name: 'Activity', exact: true }).press('Enter');
+    await page.waitForURL(url => url.hash === '#activity');
+    await assertFocused(page.getByRole('region', { name: 'Activity', exact: true }));
+    await selected('Activity');
+    const lower = await layout();
+    assert.ok(lower.top >= 0 && lower.bottom <= lower.viewportHeight, 'Keep the rail visible beside a distant section.');
+    await page.goBack();
+    await page.waitForURL(url => url.hash === '#inbox');
+    await selected('Inbox');
+
+    await page.setViewportSize({ width: 320, height: 720 });
+    const compact = await layout();
+    assert.equal(compact.position, 'static');
+    assert.ok(compact.bottom <= compact.contentTop && compact.linkRows > 1 && compact.linkColumns > 1 &&
+      compact.linksFit, 'At 320px the visible links wrap above, not beside, the content.');
+    await assertNarrowOwnerReflow(page, [desk]);
+    await desk.getByRole('link', { name: 'Subjects', exact: true }).press('Enter');
+    await page.waitForURL(url => url.hash === '#subjects');
+    await assertFocused(page.getByRole('region', { name: 'Subjects', exact: true }));
+    await selected('Subjects');
+    await desk.getByRole('link', { name: 'Today', exact: true }).press('Enter');
+    await page.locator('#study-tool-jumps').getByRole('link', { name: 'Practice target', exact: true }).press('Enter');
+    await page.waitForURL(url => url.hash === '#practice-target');
+    await selected('Today');
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await desk.getByRole('link', { name: 'Inbox', exact: true }).press('Enter');
+    assert.equal(await navStorage.evaluate(probe => probe.count()), 0);
     assert.deepEqual(navigationRequests, [], 'Study desk fragment navigation must not make requests.');
   } finally {
     page.off('request', observeNavigation);
+    await navStorage.evaluate(probe => probe.restore());
+    await navStorage.dispose();
+    await page.setViewportSize({ width: 1280, height: 720 });
   }
-  console.log('Browser Study desk: keyboard jumps focus labeled sections without adding tab stops or requests.');
+  console.log('Browser Study desk: desktop sticky rail, wrapped 320px navigation, native focus/history, visual current location, and zero I/O.');
 
   const calendar = page.locator('#calendar-preview');
   const calendarFile = calendar.getByLabel('Choose a calendar export');

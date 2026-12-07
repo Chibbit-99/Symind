@@ -17,6 +17,8 @@
         <span id="service-status" role="status" tabindex="-1">Checking the Worker…</span>
         <button id="service-recheck" type="button" aria-describedby="service-status" hidden>Recheck Worker status</button>
       </header>
+      <div class="desk-layout">
+        <div class="desk-intro">
       <p id="offline-local-help" hidden>If your manual planner has already opened, keep this tab open to continue working
         with local drafts. Reloading while offline won't reopen private views. Connected data may be out of date.</p>
       <section class="welcome" aria-labelledby="welcome">
@@ -38,7 +40,9 @@
         <button id="owner-lock" type="button" aria-describedby="owner-lock-help" hidden>Lock this tab</button>
         <button id="owner-logout" type="button" hidden>Sign out</button>
       </section>
+        </div>
       <nav id="desk-nav" aria-label="Study desk" hidden>
+        <span class="desk-nav-label" aria-hidden="true">Study desk</span>
         <a href="#planner">Today</a>
         <a href="#subjects">Subjects</a>
         <a href="#inbox">Inbox</a>
@@ -47,6 +51,7 @@
         <a href="#canvas-connection">Connections</a>
         <a href="#calendar-preview">Calendar files</a>
       </nav>
+        <div class="desk-content">
       <section id="inbox" tabindex="-1" class="owner" aria-labelledby="inbox-heading" hidden>
         <div class="section-heading">
           <h2 id="inbox-heading">Inbox</h2>
@@ -750,6 +755,8 @@
           <ol id="manual-deadline-activity-items"></ol>
         </section>
       </section>
+        </div>
+      </div>
     </main>
   </body>
 </html>
