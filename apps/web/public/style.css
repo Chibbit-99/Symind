@@ -326,7 +326,11 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
 @media (max-width: 580px) {
   .desk-topbar { flex-wrap: nowrap; padding-inline: 14px; }
   .desk-topbar .brand { min-inline-size: 0; }
+  .desk-topbar .brand > :last-child { min-inline-size: 0; overflow-wrap: anywhere; }
   .desk-topbar-controls { max-inline-size: 44vw; flex-direction: column; align-items: flex-end; }
+  .desk-topbar-controls > :is(#service-status, #service-recheck, .desk-header-actions) {
+    max-inline-size: 100%; overflow-wrap: anywhere;
+  }
   #service-status { padding: .2rem .6rem; text-wrap: balance; }
   .desk-header-actions { gap: 6px; }
   .desk-theme-label { display: none; }
@@ -342,10 +346,14 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
   .desk-next-actions { grid-area: auto; }
 }
 @media (max-width: 420px) {
-  .desk-topbar .brand { gap: 8px; font-size: 1.08rem; line-height: 1.1; }
+  .desk-topbar { flex-wrap: wrap; }
+  .desk-topbar .brand {
+    flex: 1 1 0; min-inline-size: min(100%, 8.75rem); gap: 8px; font-size: 1.08rem; line-height: 1.1;
+  }
   .desk-topbar .brand-mark { flex: 0 0 34px; inline-size: 34px; block-size: 34px; }
   .desk-topbar .brand small { margin-block-start: 2px; font-size: .71rem; line-height: 1.05; }
-  .desk-topbar-controls { flex: none; }
+  /* Keep the compact frame at normal text size, and let the full controls move down as text grows. */
+  .desk-topbar-controls { flex: none; max-inline-size: min(100%, max(44vw, 8.8rem)); }
   #desk-nav:not([hidden]) {
     display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 0;
     padding: 6px 14px 9px;
