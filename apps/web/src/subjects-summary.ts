@@ -39,47 +39,77 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
   const status = section?.querySelector<HTMLElement>('#subjects-status');
   const content = section?.querySelector<HTMLElement>('#subjects-summary');
   const newDeadline = section?.querySelector<HTMLButtonElement>('#subjects-new-deadline');
-  if (!status || !content || !newDeadline) return null;
+  if (!section || !status || !content || !newDeadline) return null;
 
+  const filter = document.createElement('div');
+  const label = document.createElement('label');
+  const activeOnly = document.createElement('input');
+  activeOnly.id = 'subjects-active-only';
+  activeOnly.type = 'checkbox';
+  activeOnly.setAttribute('aria-controls', content.id);
+  label.append(activeOnly, ' Only show subjects with active deadlines');
+  filter.append(label);
+  filter.hidden = true;
+  content.before(filter);
+
+  let rows: SubjectSummary[] = [];
+  const visible = () => !panel.hidden && !section.hidden;
   newDeadline.addEventListener('click', () => {
-    if (!panel.hidden && !newDeadline.hidden) focusNewDeadline();
+    if (visible() && !newDeadline.hidden) focusNewDeadline();
+  });
+
+  const render = () => {
+    const selected = activeOnly.checked;
+    const shown = selected ? rows.filter(row => row.due > 0 || row.later > 0) : rows;
+    status.textContent = !rows.length ? 'No manual deadlines saved in this browser.' : !selected ? '' : shown.length ?
+      `Showing ${shown.length} of ${rows.length} subject groups with active deadlines.` :
+      'No subjects have active deadlines in this browser.';
+    filter.hidden = rows.length === 0;
+    newDeadline.hidden = rows.length !== 0;
+    const nodes = document.createDocumentFragment();
+    for (const row of shown) {
+      const item = document.createElement('li');
+      const heading = document.createElement('h4');
+      heading.textContent = row.subject === null ? 'No subject assigned' : 'Subject: ' + row.subject;
+      const counts = document.createElement('p');
+      counts.textContent = 'Due today or overdue: ' + row.due + ' · Upcoming: ' + row.later +
+        ' · Snoozed: ' + row.snoozed + ' · Completed: ' + row.completed;
+      const earliest = document.createElement('p');
+      if (row.earliest) {
+        const date = document.createElement('time');
+        date.dateTime = row.earliest;
+        date.textContent = row.earliest;
+        earliest.append('Earliest active deadline: ', date);
+      } else earliest.textContent = 'No active deadlines.';
+      const action = document.createElement('button');
+      action.type = 'button';
+      action.textContent = row.subject === null ? 'Show unassigned deadlines' : 'Show subject deadlines';
+      if (row.subject !== null) action.setAttribute('aria-label', 'Show deadlines for subject: ' + row.subject);
+      action.addEventListener('click', () => {
+        if (visible() && content.contains(action)) openLocalList(row.subject);
+      });
+      item.append(heading, counts, earliest, action);
+      nodes.append(item);
+    }
+    content.replaceChildren(nodes);
+  };
+  activeOnly.addEventListener('change', () => {
+    if (visible() && !filter.hidden) render();
   });
 
   return {
     clear(message = '') {
+      rows = [];
+      activeOnly.checked = false;
+      filter.hidden = true;
       status.textContent = message;
       newDeadline.hidden = true;
       content.replaceChildren();
     },
-    draw(rows: SubjectSummary[]) {
-      status.textContent = rows.length ? '' : 'No manual deadlines saved in this browser.';
-      newDeadline.hidden = rows.length !== 0;
-      const nodes = document.createDocumentFragment();
-      for (const row of rows) {
-        const item = document.createElement('li');
-        const heading = document.createElement('h4');
-        heading.textContent = row.subject === null ? 'No subject assigned' : 'Subject: ' + row.subject;
-        const counts = document.createElement('p');
-        counts.textContent = 'Due today or overdue: ' + row.due + ' · Upcoming: ' + row.later +
-          ' · Snoozed: ' + row.snoozed + ' · Completed: ' + row.completed;
-        const earliest = document.createElement('p');
-        if (row.earliest) {
-          const date = document.createElement('time');
-          date.dateTime = row.earliest;
-          date.textContent = row.earliest;
-          earliest.append('Earliest active deadline: ', date);
-        } else earliest.textContent = 'No active deadlines.';
-        const action = document.createElement('button');
-        action.type = 'button';
-        action.textContent = row.subject === null ? 'Show unassigned deadlines' : 'Show subject deadlines';
-        if (row.subject !== null) action.setAttribute('aria-label', 'Show deadlines for subject: ' + row.subject);
-        action.addEventListener('click', () => {
-          if (content.contains(action)) openLocalList(row.subject);
-        });
-        item.append(heading, counts, earliest, action);
-        nodes.append(item);
-      }
-      content.replaceChildren(nodes);
+    draw(summary: SubjectSummary[]) {
+      rows = summary;
+      if (!rows.length) activeOnly.checked = false;
+      render();
     },
   };
 }
