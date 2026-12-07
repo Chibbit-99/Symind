@@ -4014,6 +4014,16 @@ try {
     assert.equal(await weekPage.locator('#study-block-list li').count(), 3);
     assert.equal(await skipDate.inputValue(), '', 'Reload does not keep the reviewed exclusion.');
     assert.deepEqual(await efforts.evaluateAll(inputs => inputs.map(input => input.value)), ['', '']);
+    // Preserve the all-same-date tests above. Give only the kept-subset fixture
+    // distinct due dates, so its exact order cannot depend on generated UUIDs.
+    await weekPage.getByRole('button', { name: 'Edit: Synthetic third weekly deadline', exact: true }).press('Enter');
+    const laterDeadline = weekPage.getByRole('form', { name: 'Edit a manual deadline', exact: true });
+    await laterDeadline.getByLabel('Due date', { exact: true }).fill('2027-03-12');
+    await laterDeadline.getByRole('button', { name: 'Save changes', exact: true }).press('Enter');
+    await weekPage.getByText('Deadline updated in this browser.', { exact: true }).waitFor();
+    await laterDeadline.waitFor({ state: 'hidden' });
+    await weekPage.locator('#draft-groups').getByText('Synthetic third weekly deadline · Due 2027-03-12', { exact: true }).waitFor();
+    await chooseAll();
     await weekContext.setOffline(true);
     await weekPage.getByText('Browser offline', { exact: true }).waitFor();
     assert.equal(await weekPage.evaluate(() => navigator.onLine), false);
@@ -4044,7 +4054,7 @@ try {
       await assertFocused(kept.first());
       const promised = [
         'Synthetic second weekly deadline · Due 2027-03-11 · 2027-03-10 · 09:15–09:25 local time',
-        'Synthetic third weekly deadline · Due 2027-03-11 · 2027-03-10 · 10:15–10:25 local time',
+        'Synthetic third weekly deadline · Due 2027-03-12 · 2027-03-10 · 10:15–10:25 local time',
       ];
       assert.deepEqual(await rows.allTextContents(), promised);
       assert.deepEqual(await kept.evaluateAll(inputs => inputs.map(input => input.checked)), [true, true]);
