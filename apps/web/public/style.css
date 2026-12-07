@@ -413,6 +413,7 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
 /* UI Lab interior headings, cards and divided feed rows (real owner data only). */
 .owner.desk-feed { margin-block: 27px; padding: 0; border: 0; background: transparent; }
 .desk-feed-heading { margin-block-end: 23px; }
+#inbox > .desk-feed-heading { margin-block-end: 0; }
 .desk-feed-heading h2 { font-size: clamp(1.9rem, 3.2vw, 2.65rem); }
 .desk-feed-heading p { margin: 6px 0 0; }
 .desk-feed-card {
