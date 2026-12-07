@@ -53,6 +53,7 @@ jobs:
           curl -fsS -b /tmp/symind-cookies -H "Origin: $base" -X POST "$base/api/owner/logout" | grep -F '"authenticated":false'
           test "$(curl -s -b /tmp/symind-cookies -o /dev/null -w '%{http_code}' "$base/api/owner/settings")" = 401
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/planner-browser-smoke.mjs
+          SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/weekly-agenda-day-filter-browser-smoke.mjs
       - name: Verify real local Cron and Workflow dispatch
         env:
           WRANGLER_SEND_METRICS: 'false'

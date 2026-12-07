@@ -68,6 +68,74 @@ export function agendaDeadlinesForSubject(day: AgendaDay, subject: string): Draf
   return subject === 'all' ? day.deadlines : day.deadlines.filter(draft => deadlineSubjectKey(draft.subject) === subject);
 }
 
+type AgendaDayDisplay = { date: string; section: HTMLElement; hasManualItems: boolean };
+
+export function agendaDayIsEmpty(
+  date: string, hasManualItems: boolean, fileScope: SavedFileDeadlineScope,
+): boolean {
+  return !hasManualItems && (typeof fileScope !== 'object' || (fileScope.get(date) ?? 0) <= 0);
+}
+
+function wireAgendaDayFilter(content: HTMLElement) {
+  const controls = document.createElement('div');
+  controls.hidden = true;
+  const label = document.createElement('label');
+  const toggle = document.createElement('input');
+  toggle.type = 'checkbox';
+  toggle.id = 'weekly-agenda-hide-empty';
+  toggle.setAttribute('aria-controls', content.id);
+  label.append(toggle, ' Hide days with no visible items');
+  const status = document.createElement('p');
+  status.id = 'weekly-agenda-hide-empty-status';
+  status.setAttribute('role', 'status');
+  controls.append(label, status);
+  content.before(controls);
+
+  let hideEmpty = false;
+  let rows: readonly AgendaDayDisplay[] = [];
+  const render = (scope: SavedFileDeadlineScope) => {
+    let visible = 0;
+    for (const { date, section, hasManualItems } of rows) {
+      if (!content.contains(section)) continue;
+      const hidden = hideEmpty && agendaDayIsEmpty(date, hasManualItems, scope);
+      if (hidden && section.contains(document.activeElement)) toggle.focus({ preventScroll: true });
+      section.hidden = hidden;
+      if (!hidden) visible++;
+    }
+    const summary = !hideEmpty ? '' : visible === 0 ? 'No days have visible agenda items.' :
+      `Showing ${visible} of ${rows.length} days. Clear the filter to see all dates.`;
+    if (status.textContent !== summary) status.textContent = summary;
+  };
+  let scope: SavedFileDeadlineScope = 'hidden';
+  toggle.addEventListener('change', () => {
+    if (controls.closest('[hidden], [inert]') || !rows.length) {
+      toggle.checked = hideEmpty;
+      return;
+    }
+    hideEmpty = toggle.checked;
+    render(scope);
+  });
+
+  return {
+    updateRows(next: readonly AgendaDayDisplay[]) {
+      rows = next;
+      controls.hidden = rows.length === 0;
+      render(scope);
+    },
+    updateFileScope(next: SavedFileDeadlineScope) {
+      scope = next;
+      render(scope);
+    },
+    clear() {
+      rows = [];
+      hideEmpty = false;
+      toggle.checked = false;
+      controls.hidden = true;
+      status.textContent = '';
+    },
+  };
+}
+
 export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft: DraftTask) => string,
   prepareBlockDay: (day: string) => string) {
   const content = panel.querySelector<HTMLElement>('#weekly-agenda-days');
@@ -78,6 +146,7 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
   const subjectStatus = panel.querySelector<HTMLElement>('#weekly-agenda-subject-status');
   const navigationStatus = panel.querySelector<HTMLElement>('#weekly-agenda-navigation-status');
   if (!content || !refresh || !status || !fileStatus || !subject || !subjectStatus || !navigationStatus) return null;
+  const dayFilter = wireAgendaDayFilter(content);
   let fileScope: SavedFileDeadlineScope = 'hidden';
   let loaded: AgendaSnapshot | undefined;
   const showCount = (row: HTMLElement) => {
@@ -105,6 +174,7 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
 
   const clearChoices = () => {
     loaded = undefined;
+    dayFilter.clear();
     setChoices([]);
     subjectStatus.textContent = '';
     navigationStatus.textContent = '';
@@ -116,6 +186,7 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
     const key = subject.value || 'all';
     let matches = 0;
     const nodes = document.createDocumentFragment();
+    const sections: AgendaDayDisplay[] = [];
     for (const day of days) {
       const section = document.createElement('section');
       const heading = document.createElement('h4');
@@ -143,7 +214,9 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
 
       const deadlines = agendaDeadlinesForSubject(day, key);
       matches += deadlines.length;
-      if (!deadlines.length && !day.blocks.length) {
+      const hasManualItems = deadlines.length > 0 || day.blocks.length > 0;
+      sections.push({ date: day.date, section, hasManualItems });
+      if (!hasManualItems) {
         const empty = document.createElement('p');
         empty.textContent = key === 'all' ? 'Nothing planned.' : 'No matching manual deadlines or study blocks.';
         section.append(empty);
@@ -156,7 +229,9 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
           target.textContent = `Manual deadline: ${draft.title}${draft.subject ? ` · ${draft.subject}` : ''}`;
           target.setAttribute('aria-label', `${target.textContent} · Find in manual planner`);
           target.addEventListener('click', () => {
-            if (loaded && !panel.hidden && content.contains(target)) navigationStatus.textContent = findManualDeadline(draft);
+            if (loaded === snapshot && !panel.hidden && content.contains(target) && !target.closest('[hidden], [inert]')) {
+              navigationStatus.textContent = findManualDeadline(draft);
+            }
           });
           row.append(target);
           items.append(row);
@@ -175,6 +250,7 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
       nodes.append(section);
     }
     content.replaceChildren(nodes);
+    dayFilter.updateRows(sections);
     subjectStatus.textContent = key === 'all' ? '' :
       `Showing ${matches} matching manual deadline${matches === 1 ? '' : 's'} in the next 7 days.`;
   };
@@ -186,6 +262,7 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
     refresh,
     showSavedFileDeadlineCounts(scope: SavedFileDeadlineScope) {
       fileScope = scope;
+      dayFilter.updateFileScope(scope);
       fileStatus.textContent = typeof scope === 'object' ? 'Saved-file counts use the last-loaded copy in this tab.' :
         {
           hidden: '',
