@@ -3,7 +3,9 @@ import type { DraftTask, ReviewedStudyWeek, StudyBlock, StudyHours } from './pla
 
 type ProposedSlot = { kind: 'slot'; day: string; start: string; end: string };
 type PrepareSlot = (slot: ProposedSlot) => 'prepared' | 'dirty' | 'unavailable';
-type SlotResult = ProposedSlot | { kind: 'no-fit' | 'invalid-date' | 'invalid-duration' | 'invalid-range' };
+type SlotFailure = { kind: 'no-fit' | 'invalid-date' | 'invalid-duration' | 'invalid-range' };
+type SlotResult = ProposedSlot | SlotFailure;
+type SlotChoices = { kind: 'choices'; slots: ProposedSlot[] } | SlotFailure;
 
 const minutesOf = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
 const wallTime = (minutes: number) =>
@@ -39,9 +41,10 @@ function firstValidGap(
   return null;
 }
 
-export function findStudySlot(
-  hours: StudyHours, blocks: readonly StudyBlock[], duration: number, byDate: string, now: Date, skipDay = '', fromDate = '',
-): SlotResult {
+function scanStudySlots(
+  hours: StudyHours, blocks: readonly StudyBlock[], duration: number, byDate: string, now: Date,
+  skipDay: string, fromDate: string, limit: 1 | 3,
+): SlotChoices {
   if (!Number.isInteger(duration) || duration < 5 || duration > 120) return { kind: 'invalid-duration' };
   if (byDate !== '' && !isLocalDay(byDate)) return { kind: 'invalid-date' };
   if (fromDate !== '' && (!isLocalDay(fromDate) || fromDate < localDay(now) ||
@@ -49,6 +52,17 @@ export function findStudySlot(
   const opens = minutesOf(hours.start);
   const closes = minutesOf(hours.end);
   const ordered = orderedStudyBlocks(blocks);
+  const slots: ProposedSlot[] = [];
+  const fillGap = (day: string, start: number, end: number, nextDayOffset: number) => {
+    // Advance by a full session, not one minute, so options offer distinct time windows.
+    while (slots.length < limit) {
+      const slot = firstValidGap(day, start, end, duration, nextDayOffset);
+      if (!slot) return false;
+      slots.push(slot);
+      start = minutesOf(slot.end);
+    }
+    return true;
+  };
   // Compare manual blocks in local wall time. Never start in a partially elapsed minute.
   const currentMinute = now.getHours() * 60 + now.getMinutes() +
     (now.getSeconds() !== 0 || now.getMilliseconds() !== 0 ? 1 : 0);
@@ -64,15 +78,26 @@ export function findStudySlot(
       const end = minutesOf(block.end);
       if (end <= cursor) continue;
       // Half-open intervals: a suggestion may end exactly as a saved block begins.
-      const before = firstValidGap(day, cursor, Math.min(closes, minutesOf(block.start)), duration, nextDayOffset);
-      if (before) return before;
+      if (fillGap(day, cursor, Math.min(closes, minutesOf(block.start)), nextDayOffset)) return { kind: 'choices', slots };
       cursor = end;
       if (cursor >= closes) break;
     }
-    const remaining = firstValidGap(day, cursor, closes, duration, nextDayOffset);
-    if (remaining) return remaining;
+    if (fillGap(day, cursor, closes, nextDayOffset)) return { kind: 'choices', slots };
   }
-  return { kind: 'no-fit' };
+  return slots.length ? { kind: 'choices', slots } : { kind: 'no-fit' };
+}
+
+export function findStudySlot(
+  hours: StudyHours, blocks: readonly StudyBlock[], duration: number, byDate: string, now: Date, skipDay = '', fromDate = '',
+): SlotResult {
+  const result = scanStudySlots(hours, blocks, duration, byDate, now, skipDay, fromDate, 1);
+  return result.kind === 'choices' ? result.slots[0] ?? { kind: 'no-fit' } : result;
+}
+
+export function compareStudySlots(
+  hours: StudyHours, blocks: readonly StudyBlock[], duration: number, byDate: string, now: Date, fromDate = '',
+): SlotChoices {
+  return scanStudySlots(hours, blocks, duration, byDate, now, '', fromDate, 3);
 }
 
 export function previewPrepSessions(
@@ -718,17 +743,43 @@ export function wireStudySlot(panel: HTMLElement, prepare: PrepareSlot) {
   const status = panel.querySelector<HTMLElement>('#study-slot-status');
   const details = panel.querySelector<HTMLAnchorElement>('#study-slot-details');
   const use = panel.querySelector<HTMLButtonElement>('#study-slot-use');
-  if (!form || !fieldset || !duration || !from || !by || !status || !details || !use) return null;
+  const choices = panel.querySelector<HTMLFieldSetElement>('#study-slot-choices');
+  const options = choices?.querySelector<HTMLElement>('#study-slot-options');
+  if (!form || !fieldset || !duration || !from || !by || !status || !details || !use || !choices || !options) return null;
   let hours: StudyHours | null | undefined;
   let blocks: StudyBlock[] | undefined;
   let unavailable = false;
-  let shownSlot: { slot: ProposedSlot; from: string; by: string } | null = null;
-
-  const message = (text: string, proposal: ProposedSlot | null = null, showDetails = proposal !== null) => {
-    shownSlot = proposal ? { slot: proposal, from: from.value, by: by.value } : null;
+  let shown: { slots: ProposedSlot[]; from: string; by: string; duration: number; selected: number; at: Date } | null = null;
+  const describe = (slot: ProposedSlot) => `${slot.day} · ${slot.start}–${slot.end} local time`;
+  const canAct = (control: HTMLElement) => panel.isConnected && !panel.hidden && !fieldset.disabled &&
+    panel.contains(control) && !control.closest('[hidden], [inert]') && document.visibilityState === 'visible';
+  const message = (text: string, showDetails = false) => {
+    shown = null;
     status.textContent = text;
     details.hidden = !showDetails;
-    use.hidden = proposal === null;
+    use.hidden = true;
+    choices.hidden = true;
+    options.replaceChildren();
+  };
+  const stale = () => {
+    const restoreFocus = document.activeElement === use || choices.contains(document.activeElement);
+    message('This suggestion is no longer current. Find a slot again. Nothing was added.', true);
+    if (restoreFocus) details.focus();
+  };
+  const getCurrent = (review: NonNullable<typeof shown>, index: number) => {
+    if (!hours || blocks === undefined || from.validity.badInput || by.validity.badInput ||
+        review.from !== from.value || review.by !== by.value || review.duration !== duration.valueAsNumber) return null;
+    const earlier = review.slots[index];
+    const current = compareStudySlots(hours, blocks, review.duration, review.by, new Date(), review.from);
+    const slot = current.kind === 'choices' ? current.slots[index] : null;
+    return slot && slot.day === earlier?.day && slot.start === earlier.start && slot.end === earlier.end ? slot : null;
+  };
+  const describeSelection = (review: NonNullable<typeof shown>) => {
+    const { at } = review;
+    const slot = review.slots[review.selected];
+    if (!slot) return;
+    const checked = wallTime(at.getHours() * 60 + at.getMinutes());
+    status.textContent = `${describe(slot)}. Checked ${localDay(at)} at ${checked}. Nothing was added.`;
   };
   const clearResult = () => {
     fieldset.disabled = unavailable || !hours || blocks === undefined;
@@ -743,13 +794,34 @@ export function wireStudySlot(panel: HTMLElement, prepare: PrepareSlot) {
   });
   form.addEventListener('submit', event => {
     event.preventDefault();
-    if (panel.hidden || fieldset.disabled || !hours || blocks === undefined) return;
+    if (!canAct(form) || !hours || blocks === undefined) return;
     const now = new Date();
-    const result: SlotResult = from.validity.badInput || (from.value !== '' && by.validity.badInput)
-      ? { kind: 'invalid-range' } : findStudySlot(hours, blocks, duration.valueAsNumber, by.value, now, '', from.value);
-    if (result.kind === 'slot') {
-      const checked = wallTime(now.getHours() * 60 + now.getMinutes());
-      message(`${result.day} · ${result.start}–${result.end} local time. Checked ${localDay(now)} at ${checked}. Nothing was added.`, result);
+    const result: SlotChoices = from.validity.badInput || (from.value !== '' && by.validity.badInput)
+      ? { kind: 'invalid-range' } : compareStudySlots(hours, blocks, duration.valueAsNumber, by.value, now, from.value);
+    if (result.kind === 'choices') {
+      const review = { slots: result.slots, from: from.value, by: by.value, duration: duration.valueAsNumber, selected: 0, at: now };
+      shown = review;
+      describeSelection(review);
+      details.hidden = false;
+      use.hidden = false;
+      choices.hidden = result.slots.length < 2;
+      options.replaceChildren(...(choices.hidden ? [] : result.slots.map((slot, index) => {
+        const row = document.createElement('div');
+        const label = document.createElement('label');
+        const radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = 'study-slot-option';
+        radio.checked = index === 0;
+        radio.addEventListener('change', () => {
+          if (shown !== review || !canAct(radio) || !options.contains(radio) || !radio.checked) return;
+          if (!getCurrent(review, index)) { stale(); return; }
+          review.selected = index;
+          describeSelection(review);
+        });
+        label.append(radio, ' ', describe(slot));
+        row.append(label);
+        return row;
+      })));
     } else if (result.kind === 'no-fit') {
       message('No slot fits your saved hours, study blocks and selected dates in the next seven days.');
     } else if (result.kind === 'invalid-date') {
@@ -762,28 +834,23 @@ export function wireStudySlot(panel: HTMLElement, prepare: PrepareSlot) {
   });
 
   use.addEventListener('click', () => {
-    if (!shownSlot || panel.hidden || fieldset.disabled || !hours || blocks === undefined) return;
-    const current = findStudySlot(hours, blocks, duration.valueAsNumber, by.value, new Date(), '', from.value);
-    const { slot, from: reviewedFrom, by: reviewedBy } = shownSlot;
-    if (from.validity.badInput || reviewedFrom !== from.value ||
-        (reviewedFrom !== '' && (by.validity.badInput || reviewedBy !== by.value)) ||
-        current.kind !== 'slot' || current.day !== slot.day ||
-        current.start !== slot.start || current.end !== slot.end) {
-      // Keep the jump link and move focus before hiding the now-stale action.
-      details.focus();
-      message('This suggestion is no longer current. Find a slot again. Nothing was added.', null, true);
-      return;
-    }
+    if (!shown || !canAct(use)) return;
+    const current = getCurrent(shown, shown.selected);
+    if (!current) { stale(); return; }
     const outcome = prepare(current);
     if (outcome === 'prepared') {
-      message('Times copied to the manual form. Nothing was added.', null, true);
+      message('Times copied to the manual form. Nothing was added.', true);
     } else if (outcome === 'dirty') {
-      message('Your manual form already has unsaved changes. Nothing was changed. Finish or clear it, then find a slot again.',
-        null, true);
+      message('Your manual form already has unsaved changes. Nothing was changed. Finish or clear it, then find a slot again.', true);
     } else {
-      message('The manual study block form is unavailable. Nothing was changed.', current);
+      status.textContent = 'The manual study block form is unavailable. Nothing was changed.';
     }
   });
+
+  document.addEventListener('visibilitychange', () => {
+    if (shown && document.visibilityState !== 'visible') message('');
+  });
+  window.addEventListener('pagehide', () => { if (shown) message(''); });
 
   return {
     reset(visible: boolean) {
