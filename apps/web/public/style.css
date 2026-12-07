@@ -312,7 +312,11 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
     min-block-size: calc(100dvh - var(--desk-header) - 50px);
   }
 }
-@media (min-width: 1081px) { body { --desk-rail-width: 234px; } }
+@media (min-width: 1081px) {
+  body { --desk-rail-width: 234px; }
+  .desk-topbar .brand { padding-inline: 8px; gap: 11px; letter-spacing: -.034em; line-height: 1.16; }
+  .desk-topbar .brand small { margin-block-start: 4px; letter-spacing: 0; }
+}
 @media (max-width: 850px) {
   .desk-topbar { min-block-size: 58px; padding-inline: 16px; gap: 8px; }
   .desk-layout:has(#desk-nav:not([hidden])) { display: flex; flex-direction: column; }
