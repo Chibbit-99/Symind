@@ -265,6 +265,7 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
   min-block-size: calc(100dvh - var(--desk-header, 58px)); background: var(--surface);
 }
 .desk-main { max-inline-size: 1160px; margin-inline: auto; }
+#desk-study-progress { display: none; }
 .desk-layout:has(#desk-nav:not([hidden])) .desk-main { padding: 23px clamp(14px, 4vw, 54px) 48px; }
 @media (min-width: 851px) {
   body { --desk-header: 67px; --desk-rail-width: 192px; }
@@ -288,6 +289,23 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
   .desk-rail:has(> #desk-nav:not([hidden])) .desk-owner {
     margin: auto 0 0; padding: 13px; border-radius: var(--desk-radius-lg); background: var(--surface-soft);
   }
+  #desk-study-progress:not([hidden]) {
+    display: block; flex: none; min-inline-size: 0; margin-block-start: auto; padding: 13px;
+    background: var(--surface-soft); border-radius: var(--desk-radius-lg); overflow-wrap: anywhere;
+  }
+  .desk-rail #desk-study-progress:not([hidden]) + .desk-owner { flex: none; margin-block-start: 9px; }
+  #desk-study-progress-heading {
+    display: flex; align-items: center; gap: 7px; font-size: .83rem; font-weight: 750; letter-spacing: normal;
+  }
+  #desk-study-progress-heading .desk-icon { inline-size: 17px; block-size: 17px; color: var(--accent); }
+  #desk-study-meter:not([hidden]) {
+    display: block; inline-size: 100%; block-size: 7px; margin-block-start: 9px;
+    border: 0; border-radius: 4px; background: var(--line); accent-color: var(--accent);
+  }
+  #desk-study-meter::-webkit-progress-bar { background: var(--line); border-radius: 4px; }
+  #desk-study-meter::-webkit-progress-value { background: var(--accent); border-radius: 4px; }
+  #desk-study-meter::-moz-progress-bar { background: var(--accent); border-radius: 4px; }
+  #desk-study-completion { margin: 7px 0 0; font-size: .76rem; }
   .desk-rail:has(> #desk-nav:not([hidden])) .desk-owner h2 { font-size: .88rem; }
   .desk-rail:has(> #desk-nav:not([hidden])) .desk-owner p { margin: 7px 0; font-size: .76rem; }
   .desk-rail:has(> #desk-nav:not([hidden])) .desk-owner button { padding: 6px 8px; font-size: .8rem; }
