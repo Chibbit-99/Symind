@@ -164,6 +164,11 @@ body:has(#desk-nav:not([hidden])) .desk-owner-jump { display: inline; }
 .desk-quiet-link:hover { text-decoration: underline; }
 .desk-workspace-card .desk-quiet-link { justify-self: start; }
 #weekly-agenda { margin-block-start: 27px; }
+#desk-recent-checks-items { list-style: none; margin: 0; padding: 0; }
+#desk-recent-checks-items > li { display: grid; gap: 3px; padding-block: 11px; }
+#desk-recent-checks-items > li + li { border-block-start: 1px solid var(--line); }
+#desk-recent-checks-items strong { font-size: .95rem; line-height: 1.3; }
+#desk-recent-checks-items time { color: var(--muted); font-size: .85rem; line-height: 1.45; }
 
 body { --desk-group: 'Study'; --desk-location: 'Today'; }
 body:has(#subjects:target, #subjects :target) { --desk-location: 'Subjects'; }
