@@ -8737,22 +8737,38 @@ try {
       return route.continue();
     });
     await todayPage.goto(origin);
+    await todayPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    await todayPage.getByText('Worker connected', { exact: true }).waitFor();
+    assert.deepEqual(requests.toSorted(), [['GET', '/api/health'], ['GET', '/api/owner/session']].toSorted());
+    const waitForRead = async (path, status) => {
+      const reply = await todayPage.waitForResponse(result =>
+        result.url() === origin + path && result.request().method() === 'GET');
+      assert.equal(reply.status(), status);
+      assert.equal(await reply.finished(), null);
+    };
     const signIn = async () => {
       await todayPage.getByLabel('Owner access token').fill(token);
-      await todayPage.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+      const before = requests.length;
+      const paths = [canvasApi, goalApi, inboxApi, activityApi, todayApi];
+      await Promise.all([
+        ...paths.map(path => waitForRead(path, path === todayApi ? 503 : 200)),
+        todayPage.getByRole('button', { name: 'Sign in', exact: true }).press('Enter'),
+      ]);
       await todayPage.getByText(noSnapshot, { exact: true }).waitFor();
+      assert.deepEqual(requests.slice(before).toSorted(),
+        [['POST', '/api/owner/login'], ...paths.map(path => ['GET', path])].toSorted());
     };
     const region = todayPage.getByRole('region', { name: 'Canvas deadlines', exact: true });
     const freshness = todayPage.locator('#today-canvas-freshness');
     const list = todayPage.locator('#today-canvas-deadlines');
     const refresh = region.getByRole('button', { name: 'Refresh from Symind', exact: true });
     const waitStatus = value => region.getByText(value, { exact: true }).waitFor();
-    const read = async (next, message, action = () => refresh.press('Enter')) => {
+    const read = async (next, message, action = () => refresh.press('Enter'), paths = [todayApi]) => {
       response = next;
       const before = requests.length;
       await action();
       await waitStatus(message);
-      assert.deepEqual(requests.slice(before), [['GET', todayApi]]);
+      assert.deepEqual(requests.slice(before).toSorted(), paths.map(path => ['GET', path]).toSorted());
     };
     await signIn();
     assert.equal(await freshness.textContent(), '');
@@ -8782,8 +8798,11 @@ try {
     assert.equal(await list.locator('strong').textContent(), title);
 
     await read(syncedWithoutDeadlines, noNearby);
-    await read(unavailable, noSnapshot, () =>
-      todayPage.evaluate(() => document.dispatchEvent(new Event('symind-canvas-settings'))));
+    // A connection reset refreshes both the goal settings and the Today projection.
+    await read(unavailable, noSnapshot, () => Promise.all([
+      waitForRead(goalApi, 200),
+      todayPage.evaluate(() => document.dispatchEvent(new Event('symind-canvas-settings'))),
+    ]), [goalApi, todayApi]);
     assert.equal(await freshness.textContent(), '');
     await read(syncedWithoutDeadlines, noNearby);
     await read({ status: 401, json: {} }, 'Your session has ended. Reload and sign in to see Canvas deadlines.');
