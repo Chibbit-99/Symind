@@ -358,18 +358,40 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
   .desk-layout:has(#desk-nav:not([hidden])) .desk-owner { order: 2; margin-inline: 14px; }
 }
 @media (max-width: 580px) {
-  .desk-topbar { flex-wrap: nowrap; padding-inline: 14px; }
-  .desk-topbar .brand { min-inline-size: 0; }
+  .desk-topbar { flex-wrap: wrap; padding: 2px 14px; }
+  .desk-topbar .brand {
+    flex: 1 1 0; min-inline-size: min(100%, 8.25rem); gap: 8px; font-size: 1.08rem; line-height: 1.1;
+  }
+  .desk-topbar .brand-mark { flex: 0 0 40px; inline-size: 40px; block-size: 40px; }
   .desk-topbar .brand > :last-child { min-inline-size: 0; overflow-wrap: anywhere; }
-  .desk-topbar-controls { max-inline-size: 44vw; flex-direction: column; align-items: flex-end; }
+  .desk-topbar .brand small { margin-block-start: 3px; font-size: .73rem; line-height: 1.1; }
+  /* Keep status separate from the two actions. Longer states and enlarged text can reflow. */
+  .desk-topbar-controls {
+    flex: none; max-inline-size: min(100%, max(47vw, 9.125rem)); flex-direction: column;
+    align-items: flex-end; gap: 2px;
+  }
   .desk-topbar-controls > :is(#service-status, #service-recheck, .desk-header-actions) {
     max-inline-size: 100%; overflow-wrap: anywhere;
   }
-  #service-status { padding: .2rem .6rem; text-wrap: balance; }
-  .desk-header-actions { gap: 6px; }
-  .desk-theme-label { display: none; }
-  .desk-theme-button { min-block-size: 26px; padding: 3px; }
-  .brand small { font-size: .73rem; }
+  .desk-topbar #service-status { padding: 0 3px; border: 0; color: var(--muted); text-align: end; }
+  .desk-topbar .desk-header-actions { flex-wrap: wrap; justify-content: flex-end; gap: 0; }
+  .desk-header-actions:has(#desk-appearance:not([hidden])) {
+    border: 1px solid var(--line); border-radius: var(--desk-radius-md); background: var(--surface);
+  }
+  body:has(#desk-nav:not([hidden])) .desk-topbar .desk-owner-jump {
+    display: flex; align-items: center; min-block-size: 32px; padding-inline: 2px;
+    border-inline-end: 1px solid var(--line); border-radius: var(--desk-radius-md) 0 0 var(--desk-radius-md);
+  }
+  .desk-topbar .desk-theme-label { display: none; }
+  .desk-topbar .desk-theme-button { justify-content: center; min-inline-size: 40px; min-block-size: 32px; padding: 3px; border: 0; }
+  .desk-topbar .desk-theme-button:hover, .desk-topbar .desk-owner-jump:hover { background: var(--surface-soft); }
+  /* Treat the two desktop groups as one continuous mobile navigation, in native order. */
+  #desk-nav:not([hidden]) { gap: 0 8px; padding: 6px 14px 9px; }
+  #desk-nav .desk-nav-group { display: contents; }
+  #desk-nav a {
+    flex: 0 1 auto; min-inline-size: 44px; justify-content: flex-start; gap: 4px;
+    padding: 3px 5px; font-size: .79rem; text-align: start;
+  }
   .desk-layout:has(#desk-nav:not([hidden])) .desk-main { padding-inline: 14px; }
   .desk-workspace-cards { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .desk-workspace-card { gap: 7px; padding: 11px; }
@@ -384,25 +406,12 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
   #next-study-action { grid-template-columns: minmax(0, 1fr); gap: 5px; }
   .desk-next-actions { grid-area: auto; }
 }
-@media (max-width: 420px) {
-  .desk-topbar { flex-wrap: wrap; }
-  .desk-topbar .brand {
-    flex: 1 1 0; min-inline-size: min(100%, 8.75rem); gap: 8px; font-size: 1.08rem; line-height: 1.1;
-  }
-  .desk-topbar .brand-mark { flex: 0 0 34px; inline-size: 34px; block-size: 34px; }
-  .desk-topbar .brand small { margin-block-start: 2px; font-size: .71rem; line-height: 1.05; }
-  /* Keep the compact frame at normal text size, and let the full controls move down as text grows. */
-  .desk-topbar-controls { flex: none; max-inline-size: min(100%, max(44vw, 8.8rem)); }
-  #desk-nav:not([hidden]) { gap: 0; padding: 6px 14px 9px; }
-  #desk-nav .desk-nav-group { display: contents; }
-  #desk-nav a {
-    flex: 0 1 auto; min-inline-size: 44px; justify-content: flex-start; gap: 4px;
-    padding: 3px 5px; font-size: .79rem; text-align: start;
-  }
-}
 @media (max-width: 360px) {
-  /* Preserve two rows at default text size; enlarged labels can wrap onto more rows. */
-  #desk-nav:not([hidden]) { justify-content: space-between; padding-inline: 12px; }
+  .desk-topbar { column-gap: 2px; }
+  .desk-topbar .brand { gap: 5px; }
+  .desk-topbar .brand-mark { flex-basis: 34px; inline-size: 34px; block-size: 34px; }
+  /* Leave room for the wider phone labels without switching to another navigation layout. */
+  #desk-nav:not([hidden]) { column-gap: 2px; padding-inline: 12px; }
   #desk-nav a { gap: 2px; padding-inline: 1px; }
 }
 .owner { margin: .9rem 0; padding: clamp(1rem, 3vw, 1.5rem); scroll-margin-top: 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: .5rem; overflow-wrap: anywhere; }
