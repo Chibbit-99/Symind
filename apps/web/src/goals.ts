@@ -1,4 +1,4 @@
-import { weekdaySchedule } from '../../../packages/shared/src/weekday-schedule.ts';
+import { nextWeekdayOccurrence, weekdaySchedule } from '../../../packages/shared/src/weekday-schedule.ts';
 
 const path = '/api/owner/goals/school-day';
 type Goal = { localTime: string; timeZone: string; status: 'active' | 'paused'; nextRunAt: number | null };
@@ -25,6 +25,11 @@ export function wireGoals() {
   const confirm = document.querySelector<HTMLButtonElement>('#goal-review-confirm');
   if (!panel || !form || !fields || !localTime || !timeZone || !status || !pause || !submit ||
     !reviewPanel || !reviewedSchedule || !reviewedDispatch || !cancel || !confirm) return (_show: boolean) => {};
+  const firstSlot = document.createElement('p');
+  firstSlot.id = 'goal-review-first-slot';
+  reviewedSchedule.after(firstSlot);
+  confirm.setAttribute('aria-describedby',
+    [confirm.getAttribute('aria-describedby'), firstSlot.id].filter(Boolean).join(' '));
   let version = 0;
   let pending = false;
   let last: State | null = null;
@@ -40,6 +45,7 @@ export function wireGoals() {
     review = null;
     reviewPanel.hidden = true;
     reviewedSchedule.textContent = '';
+    firstSlot.replaceChildren();
     reviewedDispatch.textContent = '';
     confirm.textContent = 'Confirm schedule';
     if (moveFocus && hadFocus && !panel.hidden) panel.focus();
@@ -103,6 +109,18 @@ export function wireGoals() {
     const zone = interpreted.timeZone === change.timeZone ? interpreted.timeZone :
       `${interpreted.timeZone} (entered as ${change.timeZone})`;
     reviewedSchedule.textContent = `Monday to Friday at ${interpreted.localTime} in ${zone}. School holidays are not skipped.`;
+    const next = nextWeekdayOccurrence(Date.now(), interpreted);
+    if (next === null) {
+      firstSlot.textContent = 'A future weekday slot could not be calculated on this device.';
+    } else {
+      const time = document.createElement('time');
+      time.dateTime = new Date(next).toISOString();
+      time.textContent = new Intl.DateTimeFormat(undefined, {
+        dateStyle: 'full', timeStyle: 'short', timeZone: interpreted.timeZone,
+      }).format(next);
+      firstSlot.replaceChildren('First future weekday slot at review time: ', time,
+        ` (${interpreted.timeZone}). This preview does not schedule a check.`);
+    }
     reviewedDispatch.textContent = last.dispatchEnabled ?
       'This deployment allows automatic checks. Saving the schedule does not run a check now.' :
       'Automatic checks are currently disabled for this deployment. Saving only records the schedule.';
