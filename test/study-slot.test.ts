@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { explainManualWeekShortfalls, findStudySlot, manualWeekIsCurrent, previewManualStudyWeek, previewPrepSessions } from '../apps/web/src/study-slot.ts';
+import { compareStudySlots, explainManualWeekShortfalls, findStudySlot, manualWeekIsCurrent, previewManualStudyWeek, previewPrepSessions } from '../apps/web/src/study-slot.ts';
 import type { DraftTask, StudyBlock, StudyHours } from '../apps/web/src/planner-store.ts';
 
 const hours = { start: '09:00', end: '11:00' };
@@ -70,6 +70,26 @@ test('uses From as an inclusive lower bound without moving the seven-date horizo
   }
 });
 
+test('compares at most three distinct non-overlapping starts without widening the range or moving the first result', () => {
+  const now = at('2027-03-13', '09:08:10');
+  const occupied = [block('09:34', '10:21', '2027-03-13')];
+  const slot = (date: string, start: string, end: string) => ({ kind: 'slot', day: date, start, end });
+  assert.deepEqual(compareStudySlots(hours, occupied, 25, '', now), { kind: 'choices', slots: [
+    findStudySlot(hours, occupied, 25, '', now),
+    slot('2027-03-13', '10:21', '10:46'),
+    slot('2027-03-14', '09:00', '09:25'),
+  ] });
+  assert.deepEqual(compareStudySlots(hours, occupied, 60, '2027-03-13', now), { kind: 'no-fit' });
+  assert.deepEqual(compareStudySlots(hours, occupied, 25, '2027-03-13', now, '2027-03-13'), { kind: 'choices', slots: [
+    slot('2027-03-13', '09:09', '09:34'), slot('2027-03-13', '10:21', '10:46'),
+  ] });
+  assert.deepEqual(compareStudySlots(hours, occupied, 120, '2027-03-15', now, '2027-03-15'), {
+    kind: 'choices', slots: [slot('2027-03-15', '09:00', '11:00')],
+  });
+  assert.deepEqual(compareStudySlots(hours, occupied, 25, '', now, '2027-03-20'), { kind: 'invalid-range' });
+  assert.equal(occupied[0]?.end, '10:21');
+});
+
 test('rejects invalid date/duration inputs without coercion or side effects', () => {
   for (const minutes of [4, 121, 8.5, Number.NaN]) {
     assert.deepEqual(findStudySlot(hours, [], minutes, day, at(day)), { kind: 'invalid-duration' });
@@ -87,7 +107,7 @@ test('skips missing, unequal-elapsed and ambiguous repeated wall times in named 
   for (const { zone, spring, autumn, repeatStart, repeatEnd } of cases) {
     const script = `
       import assert from 'node:assert/strict';
-      import { explainManualWeekShortfalls, findStudySlot, previewManualStudyWeek, previewPrepSessions }
+      import { compareStudySlots, explainManualWeekShortfalls, findStudySlot, previewManualStudyWeek, previewPrepSessions }
         from ${JSON.stringify(moduleUrl)};
       assert.equal(Intl.DateTimeFormat().resolvedOptions().timeZone, ${JSON.stringify(zone)});
       const spring = ${JSON.stringify(spring)}, autumn = ${JSON.stringify(autumn)};
@@ -96,6 +116,13 @@ test('skips missing, unequal-elapsed and ambiguous repeated wall times in named 
       assert.deepEqual(on(spring, '02:00', '02:45', 20), { kind: 'no-fit' });
       assert.deepEqual(on(spring, '01:30', '03:30', 120), { kind: 'no-fit' });
       assert.deepEqual(on(spring, '01:45', '04:00', 30), { kind: 'slot', day: spring, start: '03:00', end: '03:30' });
+      // Sydney skips 02:00; New York skips 02:00. Only the two elapsed-safe half hours after the jump fit.
+      assert.deepEqual(compareStudySlots({ start: '01:45', end: '04:00' }, [], 30, spring, new Date(spring + 'T00:00:00')), {
+        kind: 'choices', slots: [
+          { kind: 'slot', day: spring, start: '03:00', end: '03:30' },
+          { kind: 'slot', day: spring, start: '03:30', end: '04:00' },
+        ],
+      });
       const block = { id: 'synthetic', title: 'Synthetic', day: spring, start: '03:05', end: '03:25' };
       assert.deepEqual(on(spring, '01:45', '04:00', 30, [block]),
         { kind: 'slot', day: spring, start: '03:25', end: '03:55' });
