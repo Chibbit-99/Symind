@@ -1788,6 +1788,44 @@ try {
   });
   page.on('request', observeHistory);
   try {
+    const connection = page.getByRole('region', { name: 'Canvas calendar', exact: true });
+    const settingsNav = page.getByRole('navigation', { name: 'Study desk', exact: true });
+    const settings = [[goalsPanel, 'Goals'], [connection, 'Connections']];
+    const sampleSettings = async (width, colorScheme, surface) => {
+      await page.setViewportSize({ width, height: 840 });
+      await page.emulateMedia({ colorScheme });
+      for (const [region, heading] of settings) {
+        assert.equal(await region.getByRole('heading', { name: heading, exact: true }).isVisible(), true);
+        const card = region.locator('.desk-settings-card');
+        assert.equal(await card.count(), 1);
+        const sample = await card.evaluate(element => {
+          const grid = element.parentElement.getBoundingClientRect();
+          const card = element.getBoundingClientRect();
+          const style = getComputedStyle(element);
+          return { gridWidth: grid.width, cardWidth: card.width, inset: card.left - grid.left,
+            borderRadius: style.borderTopLeftRadius, surface: style.backgroundColor };
+        });
+        assert.equal(sample.inset, 0);
+        assert.equal(sample.borderRadius, '8px');
+        assert.equal(sample.surface, surface);
+        assert.equal(sample.cardWidth, width === 320 ? sample.gridWidth : (sample.gridWidth - 14) / 2);
+        if (width === 320) await assertNarrowOwnerReflow(page, [region, card]);
+      }
+    };
+    await sampleSettings(1360, 'light', 'rgb(255, 255, 255)');
+    await sampleSettings(320, 'dark', 'rgb(27, 32, 41)');
+    await followCanvasLink(settingsNav.getByRole('link', { name: 'Connections', exact: true }), '#canvas-connection', connection);
+    await page.keyboard.press('Tab');
+    await assertFocused(feedInput);
+    assert.equal(await feedInput.getAttribute('aria-describedby'), 'canvas-help');
+    assert.equal(await feedInput.inputValue(), '');
+    assert.equal(await connection.getByText('Private feed saved. Manage automatic checks in Goals.', { exact: true }).isVisible(), true);
+    await followCanvasLink(settingsNav.getByRole('link', { name: 'Goals', exact: true }), '#school-goal', goalsPanel);
+    await page.keyboard.press('Tab');
+    await assertFocused(canvasHistoryLink);
+    assert.equal(await goalReview.isVisible(), true);
+    assert.deepEqual([await goalTime.inputValue(), await goalZone.inputValue()], [create.localTime, create.timeZone]);
+    await page.emulateMedia({ colorScheme: 'light' });
     await page.setViewportSize({ width: 320, height: 780 });
     await followCanvasLink(canvasHistoryLink, '#activity', activity);
     await page.keyboard.press('Tab');
@@ -1810,7 +1848,9 @@ try {
     assert.equal(await historyProbe.evaluate(probe => probe.count()), 0);
     assert.deepEqual(historyRequests, []);
     assert.deepEqual(scheduleWrites, []);
+    console.log('Browser Lab settings: one real Canvas card per view; desktop/light, narrow/dark, keyboard and no added I/O.');
   } finally {
+    await page.emulateMedia({ colorScheme: 'light' });
     page.off('request', observeHistory);
     await historyProbe.evaluate(probe => probe.restore());
     await historyProbe.dispose();
