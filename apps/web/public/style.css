@@ -367,21 +367,17 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
   .desk-topbar .brand small { margin-block-start: 2px; font-size: .71rem; line-height: 1.05; }
   /* Keep the compact frame at normal text size, and let the full controls move down as text grows. */
   .desk-topbar-controls { flex: none; max-inline-size: min(100%, max(44vw, 8.8rem)); }
-  #desk-nav:not([hidden]) {
-    display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 0;
-    padding: 6px 14px 9px;
-  }
+  #desk-nav:not([hidden]) { gap: 0; padding: 6px 14px 9px; }
   #desk-nav .desk-nav-group { display: contents; }
   #desk-nav a {
-    grid-column: span 4; justify-content: center; flex-direction: column; gap: 2px;
-    padding: 3px 0; font-size: .79rem; text-align: center;
+    flex: 0 1 auto; min-inline-size: 44px; justify-content: flex-start; gap: 4px;
+    padding: 3px 5px; font-size: .79rem; text-align: start;
   }
-  #desk-nav .desk-nav-group:first-child a:nth-of-type(-n + 4) { grid-column: span 3; }
 }
 @media (max-width: 360px) {
-  /* Give the longer Calendar files label room without preventing zoomed text from wrapping. */
-  #desk-nav a[href="#school-goal"] { grid-column: span 3; }
-  #desk-nav a[href="#calendar-preview"] { grid-column: span 5; }
+  /* Preserve two rows at default text size; enlarged labels can wrap onto more rows. */
+  #desk-nav:not([hidden]) { justify-content: space-between; padding-inline: 12px; }
+  #desk-nav a { gap: 2px; padding-inline: 1px; }
 }
 .owner { margin: .9rem 0; padding: clamp(1rem, 3vw, 1.5rem); scroll-margin-top: 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: .5rem; overflow-wrap: anywhere; }
 .owner label { display: block; margin-bottom: .5rem; font-weight: 650; }
