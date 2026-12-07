@@ -50,6 +50,26 @@ test('uses seven inclusive local dates, including across an offset change and a 
     { kind: 'slot', day: '2028-01-01', start: '09:00', end: '09:25' });
 });
 
+test('uses From as an inclusive lower bound without moving the seven-date horizon or elapsed minute', () => {
+  const now = at('2027-03-13', '09:08:10');
+  const occupied = [block('09:00', '11:00', '2027-03-15'), block('09:00', '09:30', '2027-03-16')];
+  const today = { kind: 'slot', day: '2027-03-13', start: '09:09', end: '09:34' };
+  const later = { kind: 'slot', day: '2027-03-16', start: '09:30', end: '09:55' };
+  assert.deepEqual(findStudySlot(hours, occupied, 25, '2027-03-20', now, '', ''), today);
+  assert.deepEqual(findStudySlot(hours, occupied, 25, '2027-03-12', now), { kind: 'no-fit' });
+  assert.deepEqual(findStudySlot(hours, occupied, 25, '2027-03-13', now, '', '2027-03-13'), today);
+  assert.deepEqual(findStudySlot(hours, occupied, 25, '2027-03-15', now, '', '2027-03-15'), { kind: 'no-fit' });
+  assert.deepEqual(findStudySlot(hours, occupied, 25, '2027-03-16', now, '', '2027-03-15'), later);
+  assert.deepEqual(findStudySlot(hours, occupied, 25, '2027-03-16', now, '', '2027-03-16'), later);
+  assert.deepEqual(findStudySlot(hours, occupied, 25, '2027-03-20', now, '', '2027-03-19'),
+    { kind: 'slot', day: '2027-03-19', start: '09:00', end: '09:25' });
+  assert.deepEqual(findStudySlot(hours, [...occupied, block('09:00', '11:00', '2027-03-19')], 25,
+    '2027-03-20', now, '', '2027-03-19'), { kind: 'no-fit' });
+  for (const from of ['2027-03-12', '2027-03-20', '2027-02-30', '2027-3-15', '2027-03-17']) {
+    assert.deepEqual(findStudySlot(hours, occupied, 25, '2027-03-16', now, '', from), { kind: 'invalid-range' });
+  }
+});
+
 test('rejects invalid date/duration inputs without coercion or side effects', () => {
   for (const minutes of [4, 121, 8.5, Number.NaN]) {
     assert.deepEqual(findStudySlot(hours, [], minutes, day, at(day)), { kind: 'invalid-duration' });
