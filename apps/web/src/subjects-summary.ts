@@ -1,6 +1,10 @@
 import { tasksForView } from './planner-store.ts';
 import type { DraftTask } from './planner-store.ts';
 
+const MAX_SUBJECT_SEARCH = 60;
+const unassignedLabel = 'No subject assigned';
+const comparable = (value: string) => value.normalize('NFC').toLowerCase().normalize('NFC');
+
 type SubjectSummary = {
   subject: string | null;
   due: number;
@@ -48,7 +52,22 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
   activeOnly.type = 'checkbox';
   activeOnly.setAttribute('aria-controls', content.id);
   label.append(activeOnly, ' Only show subjects with active deadlines');
-  filter.append(label);
+  const searchLabel = document.createElement('label');
+  searchLabel.htmlFor = 'subjects-search';
+  searchLabel.textContent = 'Find a subject';
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.id = searchLabel.htmlFor;
+  search.maxLength = MAX_SUBJECT_SEARCH;
+  search.autocomplete = 'off';
+  search.spellcheck = false;
+  search.setAttribute('aria-controls', content.id);
+  const clearSearch = document.createElement('button');
+  clearSearch.type = 'button';
+  clearSearch.textContent = 'Clear subject search';
+  clearSearch.disabled = true;
+  status.setAttribute('role', 'status');
+  filter.append(label, searchLabel, search, ' ', clearSearch);
   filter.hidden = true;
   content.before(filter);
 
@@ -60,8 +79,19 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
 
   const render = () => {
     const selected = activeOnly.checked;
-    const shown = selected ? rows.filter(row => row.due > 0 || row.later > 0) : rows;
-    status.textContent = !rows.length ? 'No manual deadlines saved in this browser.' : !selected ? '' : shown.length ?
+    const value = search.value;
+    const query = value.length <= MAX_SUBJECT_SEARCH && !/\p{Cc}/u.test(value) ? comparable(value.trim()) : null;
+    const scoped = selected ? rows.filter(row => row.due > 0 || row.later > 0) : rows;
+    const shown = query === null ? [] : query ? scoped.filter(row =>
+      comparable(row.subject ?? unassignedLabel).includes(query)) : scoped;
+    clearSearch.disabled = !value;
+    if (!rows.length) status.textContent = 'No manual deadlines saved in this browser.';
+    else if (query === null) status.textContent = 'Use up to 60 plain-text characters to find a subject.';
+    else if (query) {
+      const scope = selected ? 'active subject groups' : 'subject groups';
+      status.textContent = shown.length ? `Showing ${shown.length} of ${scoped.length} ${scope} that match your search.` :
+        `No ${scope} match your search.`;
+    } else status.textContent = !selected ? '' : shown.length ?
       `Showing ${shown.length} of ${rows.length} subject groups with active deadlines.` :
       'No subjects have active deadlines in this browser.';
     filter.hidden = rows.length === 0;
@@ -70,7 +100,7 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
     for (const row of shown) {
       const item = document.createElement('li');
       const heading = document.createElement('h4');
-      heading.textContent = row.subject === null ? 'No subject assigned' : 'Subject: ' + row.subject;
+      heading.textContent = row.subject === null ? unassignedLabel : 'Subject: ' + row.subject;
       const counts = document.createElement('p');
       counts.textContent = 'Due today or overdue: ' + row.due + ' · Upcoming: ' + row.later +
         ' · Snoozed: ' + row.snoozed + ' · Completed: ' + row.completed;
@@ -97,10 +127,25 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
     if (visible() && !filter.hidden) render();
   });
 
+  search.addEventListener('input', () => {
+    if (visible() && !filter.hidden) render();
+  });
+  clearSearch.addEventListener('click', () => {
+    if (!visible() || filter.hidden || clearSearch.disabled) return;
+    search.value = '';
+    render();
+    search.focus();
+  });
+
+  const resetFilters = () => {
+    activeOnly.checked = false;
+    search.value = '';
+    clearSearch.disabled = true;
+  };
   return {
     clear(message = '') {
       rows = [];
-      activeOnly.checked = false;
+      resetFilters();
       filter.hidden = true;
       status.textContent = message;
       newDeadline.hidden = true;
@@ -108,7 +153,7 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
     },
     draw(summary: SubjectSummary[]) {
       rows = summary;
-      if (!rows.length) activeOnly.checked = false;
+      if (!rows.length) resetFilters();
       render();
     },
   };
