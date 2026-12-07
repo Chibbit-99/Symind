@@ -8678,6 +8678,162 @@ try {
   } finally {
     await deniedStorage.close();
   }
+  const canvasTodayContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  try {
+    const todayPage = await canvasTodayContext.newPage();
+    todayPage.setDefaultTimeout(8_000);
+    await todayPage.addInitScript(path => {
+      const open = IDBFactory.prototype.open;
+      const transaction = IDBDatabase.prototype.transaction;
+      const fetchOriginal = window.fetch;
+      const fixture = { storage: 0, hold: false, release: null, released: false };
+      window.canvasTodayFixture = fixture;
+      IDBFactory.prototype.open = function (...args) {
+        fixture.storage++;
+        return open.apply(this, args);
+      };
+      IDBDatabase.prototype.transaction = function (...args) {
+        fixture.storage++;
+        return transaction.apply(this, args);
+      };
+      window.fetch = async (...args) => {
+        const response = await fetchOriginal(...args);
+        if (args[0] === path && fixture.hold) {
+          fixture.hold = false;
+          // Let a response body already received by Chrome finish after the tab locks.
+          const originalJSON = response.json.bind(response);
+          response.json = async () => {
+            const value = await originalJSON();
+            await new Promise(resolve => { fixture.release = resolve; });
+            fixture.released = true;
+            return value;
+          };
+        }
+        return response;
+      };
+    }, todayApi);
+    const noSnapshot = 'Could not load Canvas deadlines.';
+    const noNearby = 'No nearby Canvas deadlines in the latest sync.';
+    const staleEmpty = 'Could not refresh Canvas deadlines. The last successful sync had no nearby deadlines; that may have changed.';
+    const staleRows = 'Could not refresh Canvas deadlines. The list may be out of date.';
+    const lastSuccess = Date.parse('2027-03-12T12:00:00Z');
+    const empty = { state: 'current', timeZone: 'UTC', lastSuccess, nextCheckAt: null, deadlines: [] };
+    const title = 'Synthetic recovered Canvas deadline';
+    const populated = { ...empty, deadlines: [{ title, due: { kind: 'date', value: '2027-03-13' }, sourceUrl: null }] };
+    let response = { status: 503, json: {} };
+    const requests = [];
+    const blockedRequests = [];
+    await canvasTodayContext.route('**/*', route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const method = request.method();
+      if (url.origin !== origin || (url.pathname.startsWith('/api/') && !allowed.has(url.pathname)) ||
+        (method !== 'GET' && !(method === 'POST' && url.pathname === '/api/owner/login'))) {
+        blockedRequests.push([method, url.pathname]);
+        return route.abort();
+      }
+      if (url.pathname.startsWith('/api/')) requests.push([method, url.pathname]);
+      if (url.pathname === todayApi) return route.fulfill(response);
+      return route.continue();
+    });
+    await todayPage.goto(origin);
+    await todayPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    await todayPage.getByText('Worker connected', { exact: true }).waitFor();
+    assert.deepEqual(requests.toSorted(), [['GET', '/api/health'], ['GET', '/api/owner/session']].toSorted());
+    const waitForRead = async (path, status) => {
+      const reply = await todayPage.waitForResponse(result =>
+        result.url() === origin + path && result.request().method() === 'GET');
+      assert.equal(reply.status(), status);
+      assert.equal(await reply.finished(), null);
+    };
+    const signIn = async () => {
+      await todayPage.getByLabel('Owner access token').fill(token);
+      const before = requests.length;
+      const paths = [canvasApi, goalApi, inboxApi, activityApi, todayApi];
+      await Promise.all([
+        ...paths.map(path => waitForRead(path, path === todayApi ? 503 : 200)),
+        todayPage.getByRole('button', { name: 'Sign in', exact: true }).press('Enter'),
+      ]);
+      await todayPage.getByText(noSnapshot, { exact: true }).waitFor();
+      assert.deepEqual(requests.slice(before).toSorted(),
+        [['POST', '/api/owner/login'], ...paths.map(path => ['GET', path])].toSorted());
+    };
+    const region = todayPage.getByRole('region', { name: 'Canvas deadlines', exact: true });
+    const freshness = todayPage.locator('#today-canvas-freshness');
+    const list = todayPage.locator('#today-canvas-deadlines');
+    const refresh = region.getByRole('button', { name: 'Refresh from Symind', exact: true });
+    const waitStatus = value => region.getByText(value, { exact: true }).waitFor();
+    const read = async (next, message, action = () => refresh.press('Enter'), paths = [todayApi]) => {
+      response = next;
+      const before = requests.length;
+      await action();
+      await waitStatus(message);
+      assert.deepEqual(requests.slice(before).toSorted(), paths.map(path => ['GET', path]).toSorted());
+    };
+    await signIn();
+    assert.equal(await freshness.textContent(), '');
+    assert.equal(await list.locator('li').count(), 0);
+    await todayPage.getByText('Manual deadlines in this browser: 0 of 200 saved, including completed and snoozed. Last loaded count.',
+      { exact: true }).waitFor();
+    await todayPage.getByText('Manual study blocks in this browser: 0 of 100 saved. Last loaded count.',
+      { exact: true }).waitFor();
+    await todayPage.locator('#study-hours-form fieldset:enabled').waitFor();
+    const getStorage = () => todayPage.evaluate(() => window.canvasTodayFixture.storage);
+    const storage = await getStorage();
+    const unavailable = { status: 503, json: {} };
+    const syncedWithoutDeadlines = { status: 200, json: empty };
+    const syncWithDeadline = { status: 200, json: populated };
+    await read({ status: 200, json: { ...empty, state: 'waiting', lastSuccess: null } },
+      'No Canvas check is scheduled. Nothing has synced yet.');
+    await read(unavailable, noSnapshot);
+    await read(syncedWithoutDeadlines, noNearby);
+    const lastSync = await freshness.textContent();
+    assert.match(lastSync, /^Last synced /);
+    await read(unavailable, staleEmpty);
+    assert.equal(await freshness.textContent(), lastSync);
+    assert.equal(await list.locator('li').count(), 0);
+    await read(syncWithDeadline, 'Deadlines from the last successful Canvas sync.');
+    assert.equal(await list.locator('strong').textContent(), title);
+    await read(unavailable, staleRows);
+    assert.equal(await list.locator('strong').textContent(), title);
+
+    await read(syncedWithoutDeadlines, noNearby);
+    // A connection reset refreshes both the goal settings and the Today projection.
+    await read(unavailable, noSnapshot, () => Promise.all([
+      waitForRead(goalApi, 200),
+      todayPage.evaluate(() => document.dispatchEvent(new Event('symind-canvas-settings'))),
+    ]), [goalApi, todayApi]);
+    assert.equal(await freshness.textContent(), '');
+    await read(syncedWithoutDeadlines, noNearby);
+    await read({ status: 401, json: {} }, 'Your session has ended. Reload and sign in to see Canvas deadlines.');
+    assert.equal(await freshness.textContent(), '');
+    await read(unavailable, noSnapshot);
+
+    await read(syncedWithoutDeadlines, noNearby);
+    await todayPage.evaluate(() => { window.canvasTodayFixture.hold = true; });
+    response = syncWithDeadline;
+    const beforeHold = requests.length;
+    await refresh.press('Enter');
+    await todayPage.waitForFunction(() => typeof window.canvasTodayFixture.release === 'function');
+    assert.deepEqual(requests.slice(beforeHold), [['GET', todayApi]]);
+    assert.equal(await getStorage(), storage);
+    const beforeLock = requests.length;
+    await todayPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await todayPage.locator('#canvas-today').waitFor({ state: 'hidden' });
+    await todayPage.evaluate(() => window.canvasTodayFixture.release());
+    await todayPage.waitForFunction(() => window.canvasTodayFixture.released);
+    await assertOwnerPresentationCleared(todayPage);
+    assert.equal(await todayPage.locator('#today-canvas-status').textContent(), '');
+    assert.equal(await freshness.textContent(), '');
+    assert.deepEqual(requests.slice(beforeLock), []);
+    response = unavailable;
+    await signIn();
+    assert.equal(await freshness.textContent(), '');
+    assert.deepEqual(blockedRequests, []);
+    console.log('Browser Canvas Today: empty last sync differs from never loaded; failed refresh, recovery and lifecycle clear passed.');
+  } finally {
+    await canvasTodayContext.close();
+  }
   const activityContext = await browser.newContext({
     serviceWorkers: 'block', timezoneId: 'UTC', viewport: { width: 320, height: 720 },
   });
