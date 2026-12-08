@@ -188,9 +188,168 @@ async function witness(colorScheme) {
   assert.deepEqual(errors, []);
   await context.close();
 }
+async function witnessElapsed(colorScheme) {
+  const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC', colorScheme,
+    viewport: { width: 320, height: 800 } });
+  try {
+    const path = '/api/owner/goals/school-day';
+    const planned = Date.parse('2027-03-16T12:00:00Z');
+    const start = planned - 20_000;
+    const status = { localTime: '08:00', timeZone: 'America/New_York', status: 'active', nextRunAt: planned };
+    const armed = { sourceReady: true, dispatchEnabled: true, goal: status };
+    let response = armed;
+    const forbidden = [];
+    const reads = [];
+    await context.route('**/*', async route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin !== origin.origin || (request.method() !== 'GET' &&
+          !(request.method() === 'POST' && url.pathname === '/api/owner/login'))) {
+        forbidden.push(request.method());
+        return route.abort();
+      }
+      if (url.pathname !== path) return route.continue();
+      // Keep actual owner authorization. This fixture simulates the existing
+      // response of an armed scheduler without enabling one in the Worker.
+      const actual = await route.fetch();
+      assert.equal(actual.status(), 200);
+      reads.push(request.method());
+      return response === null ? route.fulfill({ status: 503, json: {} }) : route.fulfill({ json: response });
+    });
+    const page = await context.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.name));
+    page.setDefaultTimeout(8_000);
+    await page.clock.install({ time: new Date(start - 60_000) });
+    await page.clock.pauseAt(new Date(start));
+    await page.goto(origin.href);
+    const notice = page.locator('#goal-planned-elapsed');
+    const unavailable = page.getByText(/^Goal settings are unavailable\./);
+    const elapsed = notice.getByText('The last reported planned time has passed on this device. This does not show whether ' +
+      'the check ran. See Canvas check history for recorded outcomes.', { exact: true });
+    assert.equal(await notice.textContent(), '');
+    const paths = ['/api/owner/connections/canvas', '/api/owner/goals/school-day', '/api/owner/inbox',
+      '/api/owner/activity', '/api/owner/today/canvas'];
+    const authorized = Promise.all(paths.map(route => page.waitForResponse(origin.origin + route)));
+    await page.getByLabel('Owner access token').evaluate((input, synthetic) => { input.value = synthetic; }, token);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+    await authorized;
+    const goals = page.getByRole('region', { name: 'School-day deadline check', exact: true });
+    const activity = page.getByRole('region', { name: 'Activity', exact: true });
+    const history = goals.getByRole('link', { name: 'View Canvas check history', exact: true });
+    const scheduled = goals.getByText(/^Schedule armed\. Next planned check:/);
+    await scheduled.waitFor();
+    assert.equal(await notice.textContent(), '');
+    const time = goals.getByLabel('Check time', { exact: true });
+    const zone = goals.getByLabel('Time zone (for example, Australia/Sydney)', { exact: true });
+    await time.fill('08:30');
+    await zone.fill('Pacific/Auckland');
+    await goals.getByRole('button', { name: 'Review weekday schedule', exact: true }).press('Enter');
+    const review = goals.getByRole('region', { name: 'Review weekday schedule', exact: true });
+    const draft = await review.textContent();
+    const requests = [];
+    page.on('request', req => requests.push(`${req.method()} ${new URL(req.url()).pathname}`));
+    await page.evaluate(() => {
+      globalThis.elapsedIO = [];
+      for (const [proto, methods] of [[IDBFactory.prototype, ['open', 'deleteDatabase']],
+        [IDBDatabase.prototype, ['transaction']], [Storage.prototype, ['getItem', 'setItem', 'removeItem', 'clear']]]) {
+        for (const method of methods) {
+          const original = proto[method];
+          proto[method] = function (...args) { globalThis.elapsedIO.push(method); return original.apply(this, args); };
+        }
+      }
+    });
+    await context.setOffline(true);
+    await page.clock.runFor(19_999);
+    assert.equal(await notice.textContent(), '');
+    await page.clock.runFor(1);
+    await elapsed.waitFor();
+    assert.equal(await review.textContent(), draft);
+    const focused = node => node === document.activeElement;
+    assert.equal(await review.getByRole('button', { name: 'Cancel review', exact: true }).evaluate(focused), true);
+    await page.clock.setSystemTime(new Date(start));
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    assert.equal(await notice.textContent(), '');
+    await page.clock.runFor(20_000);
+    await elapsed.waitFor();
+    // Deterministic visibility signal on the actual owner document.
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    assert.equal(await notice.textContent(), '');
+    await page.evaluate(() => {
+      Reflect.deleteProperty(document, 'hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await elapsed.waitFor();
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    assert.equal(await notice.evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return [...range.getClientRects()].every(line => line.left >= 0 && line.right <= innerWidth);
+    }), true);
+    await history.press('Enter');
+    await page.waitForURL(url => url.hash === '#activity');
+    assert.equal(await activity.evaluate(focused), true);
+    await activity.getByRole('link', { name: 'Back to Canvas schedule', exact: true }).press('Enter');
+    await page.waitForURL(url => url.hash === '#school-goal');
+    assert.equal(await goals.evaluate(focused), true);
+    assert.equal(await review.textContent(), draft);
+    assert.deepEqual([await time.inputValue(), await zone.inputValue()], ['08:30', 'Pacific/Auckland']);
+    assert.deepEqual(reads, ['GET']);
+    assert.deepEqual(requests, []);
+
+    await context.setOffline(false);
+    const observeProjection = async next => {
+      response = next;
+      // Existing source-change event already refreshes Goals and Today.
+      // Require precisely those two reads; the elapsed notice never fetches.
+      const before = requests.length;
+      const receipts = [path, '/api/owner/today/canvas'].map(url => page.waitForResponse(origin.origin + url));
+      await page.evaluate(() => document.dispatchEvent(new Event('symind-canvas-settings')));
+      await Promise.all(receipts);
+      assert.deepEqual(requests.slice(before).sort(), [`GET ${path}`, 'GET /api/owner/today/canvas']);
+    };
+    const states = [
+      [{ ...armed, dispatchEnabled: false }, /Weekday schedule saved/],
+      [{ ...armed, goal: { ...status, status: 'paused', nextRunAt: null } }, /^Schedule paused\./],
+      [{ ...armed, goal: { ...status, nextRunAt: null } }, /No next check is scheduled/],
+      [{ ...armed, sourceReady: false }, /^Save an approved Canvas feed first/],
+      [{ ...armed, goal: null }, /No weekday schedule is saved/],
+    ];
+    for (const [next, expected] of states) {
+      await observeProjection(next);
+      await goals.getByText(expected).waitFor();
+      assert.equal(await notice.textContent(), '');
+    }
+    await observeProjection(armed);
+    await elapsed.waitFor();
+    await observeProjection(null);
+    await unavailable.waitFor();
+    assert.equal(await notice.textContent(), '');
+    await observeProjection({ ...armed, goal: { ...status, nextRunAt: planned + 1_000 } });
+    await scheduled.waitFor();
+    assert.equal(await notice.textContent(), '');
+    await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await page.clock.runFor(2_000);
+    assert.equal(await notice.textContent(), '');
+    assert.equal(await goals.isVisible(), false);
+    assert.deepEqual(reads, Array(1 + states.length + 3).fill('GET'));
+    assert.equal(requests.length, 2 * (states.length + 3));
+    assert.deepEqual(await page.evaluate(() => globalThis.elapsedIO), []);
+    assert.deepEqual(forbidden, []);
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+}
 try {
   await witness('light');
   await witness('dark');
+  await witnessElapsed('light');
+  await witnessElapsed('dark');
+  console.log('Offline planned-time notice: exact boundary, moved clock, hidden/Lock and replacement projections, existing keyboard Activity link, 320px/200% both palettes and zero additional I/O.');
   console.log('Offline Chromium goal review: first weekday and device-local views of one instant, cross-day/DST, same-zone aliases, 320px/200% both themes, cancel/edit/stale/Lock and zero schedule/network/storage writes.');
 } finally {
   await browser.close();
