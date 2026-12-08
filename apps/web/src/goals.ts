@@ -16,6 +16,8 @@ export function wireGoals() {
   const localTime = form?.querySelector<HTMLInputElement>('#goal-time');
   const timeZone = form?.querySelector<HTMLInputElement>('#goal-zone');
   const status = document.getElementById('goal-status');
+  const sourceAction = document.getElementById('goal-source-action');
+  const sourceLink = sourceAction?.querySelector('a');
   const pause = document.querySelector<HTMLButtonElement>('#goal-pause');
   const submit = form?.querySelector<HTMLButtonElement>('button[type=submit]');
   const reviewPanel = document.getElementById('goal-review');
@@ -23,8 +25,10 @@ export function wireGoals() {
   const reviewedDispatch = document.getElementById('goal-review-dispatch');
   const cancel = document.querySelector<HTMLButtonElement>('#goal-review-cancel');
   const confirm = document.querySelector<HTMLButtonElement>('#goal-review-confirm');
-  if (!panel || !form || !fields || !localTime || !timeZone || !status || !pause || !submit ||
-    !reviewPanel || !reviewedSchedule || !reviewedDispatch || !cancel || !confirm) return (_show: boolean) => {};
+  if (!panel || !form || !fields || !localTime || !timeZone || !status || !sourceAction || !sourceLink ||
+    !pause || !submit || !reviewPanel || !reviewedSchedule || !reviewedDispatch || !cancel || !confirm) {
+    return (_show: boolean) => {};
+  }
   const firstSlot = document.createElement('p');
   firstSlot.id = 'goal-review-first-slot';
   const deviceSlot = document.createElement('p');
@@ -80,6 +84,10 @@ export function wireGoals() {
     fields.disabled = pending || !readyForReview || !last?.sourceReady;
     pause.disabled = pending;
     pause.hidden = last?.goal?.status !== 'active';
+    const showSourceAction = !panel.hidden && !pending && readyForReview && last?.sourceReady === false;
+    sourceAction.hidden = !showSourceAction;
+    if (showSourceAction) sourceLink.setAttribute('href', '#canvas-connection');
+    else sourceLink.removeAttribute('href');
   };
   const clearReview = (moveFocus: boolean) => {
     const hadFocus = reviewPanel.contains(document.activeElement);

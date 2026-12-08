@@ -224,6 +224,12 @@ async function witnessElapsed(colorScheme) {
     await page.clock.pauseAt(new Date(start));
     await page.goto(origin.href);
     const notice = page.locator('#goal-planned-elapsed');
+    const sourceAction = page.locator('#goal-source-action a');
+    const noSourceAction = async () => {
+      assert.equal(await sourceAction.isVisible(), false);
+      assert.equal(await sourceAction.getAttribute('href'), null);
+    };
+    await noSourceAction();
     const unavailable = page.getByText(/^Goal settings are unavailable\./);
     const elapsed = notice.getByText('The last reported planned time has passed on this device. This does not show whether ' +
       'the check ran. See Canvas check history for recorded outcomes.', { exact: true });
@@ -239,6 +245,7 @@ async function witnessElapsed(colorScheme) {
     const history = goals.getByRole('link', { name: 'View Canvas check history', exact: true });
     const scheduled = goals.getByText(/^Schedule armed\. Next planned check:/);
     await scheduled.waitFor();
+    await noSourceAction();
     assert.equal(await notice.textContent(), '');
     const time = goals.getByLabel('Check time', { exact: true });
     const zone = goals.getByLabel('Time zone (for example, Australia/Sydney)', { exact: true });
@@ -301,13 +308,21 @@ async function witnessElapsed(colorScheme) {
     assert.deepEqual(requests, []);
 
     await context.setOffline(false);
-    const observeProjection = async next => {
+    const observeProjection = async (next, wasMissing = false) => {
       response = next;
       // Existing source-change event already refreshes Goals and Today.
       // Require precisely those two reads; the elapsed notice never fetches.
       const before = requests.length;
       const receipts = [path, '/api/owner/today/canvas'].map(url => page.waitForResponse(origin.origin + url));
-      await page.evaluate(() => document.dispatchEvent(new Event('symind-canvas-settings')));
+      await page.evaluate(wasMissing => {
+        document.dispatchEvent(new Event('symind-canvas-settings'));
+        if (wasMissing) {
+          const link = document.querySelector('#goal-source-action a');
+          if (!link.closest('[hidden]') || link.hasAttribute('href')) {
+            throw new Error('A stale source action remained active during review refresh.');
+          }
+        }
+      }, wasMissing);
       await Promise.all(receipts);
       assert.deepEqual(requests.slice(before).sort(), [`GET ${path}`, 'GET /api/owner/today/canvas']);
     };
@@ -318,25 +333,55 @@ async function witnessElapsed(colorScheme) {
       [{ ...armed, sourceReady: false }, /^Save an approved Canvas feed first/],
       [{ ...armed, goal: null }, /No weekday schedule is saved/],
     ];
+    let wasMissing = false;
     for (const [next, expected] of states) {
-      await observeProjection(next);
+      await observeProjection(next, wasMissing);
       await goals.getByText(expected).waitFor();
       assert.equal(await notice.textContent(), '');
+      wasMissing = !next.sourceReady;
+      if (!wasMissing) {
+        await noSourceAction();
+        continue;
+      }
+      const link = goals.getByRole('link', { name: 'Open Canvas connection settings', exact: true });
+      const connection = page.getByRole('region', { name: 'Canvas calendar', exact: true });
+      await link.waitFor();
+      assert.equal(await link.getAttribute('href'), '#canvas-connection');
+      assert.equal(await time.isDisabled(), true);
+      assert.equal(await link.evaluate(node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return [...range.getClientRects()].every(rect => rect.left >= 0 && rect.right <= innerWidth);
+      }), true);
+      const before = requests.length;
+      await context.setOffline(true);
+      await link.press('Enter');
+      await page.waitForURL(url => url.hash === '#canvas-connection');
+      assert.equal(await connection.evaluate(focused), true);
+      await connection.getByRole('link', { name: 'Review weekday schedule in Goals' }).press('Enter');
+      await page.waitForURL(url => url.hash === '#school-goal');
+      assert.equal(await goals.evaluate(focused), true);
+      assert.equal(requests.length, before);
+      await context.setOffline(false);
     }
     await observeProjection(armed);
     await elapsed.waitFor();
     await observeProjection(null);
     await unavailable.waitFor();
+    await noSourceAction();
     assert.equal(await notice.textContent(), '');
     await observeProjection({ ...armed, goal: { ...status, nextRunAt: planned + 1_000 } });
     await scheduled.waitFor();
     assert.equal(await notice.textContent(), '');
+    await observeProjection({ ...armed, sourceReady: false });
+    await sourceAction.waitFor();
     await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
     await page.clock.runFor(2_000);
     assert.equal(await notice.textContent(), '');
     assert.equal(await goals.isVisible(), false);
-    assert.deepEqual(reads, Array(1 + states.length + 3).fill('GET'));
-    assert.equal(requests.length, 2 * (states.length + 3));
+    await noSourceAction();
+    assert.deepEqual(reads, Array(1 + states.length + 4).fill('GET'));
+    assert.equal(requests.length, 2 * (states.length + 4));
     assert.deepEqual(await page.evaluate(() => globalThis.elapsedIO), []);
     assert.deepEqual(forbidden, []);
     assert.deepEqual(errors, []);
