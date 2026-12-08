@@ -1417,6 +1417,18 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   }, () => {
     if (panel.hidden || !agendaTasksReady || !store || opening || busy || fieldset.disabled || tasks.length !== 0) return;
     titleInput.focus();
+  }, subject => {
+    if (panel.hidden || document.visibilityState !== 'visible' || !store || opening || busy ||
+        !agendaTasksReady || fieldset.disabled ||
+        !tasks.some(task => task.subject === subject)) return 'The manual deadline form or subject is not available in this tab.';
+    if (editing || snoozing !== null || cleanupReview || renameReview || content.inert || renameName.value !== '' ||
+        titleInput.value !== '' || subjectInput.value !== '' || due.value !== defaultDraftDay || due.validity.badInput) {
+      return 'Finish or clear the open planner draft or review before starting a new deadline here.';
+    }
+    subjectInput.value = subject;
+    status.textContent = 'Subject filled in. Enter a title and review the due date. Use Add draft to save.';
+    titleInput.focus();
+    return '';
   });
   const slot = wireStudySlot(panel, proposal => studyBlocks?.prepare(proposal) ?? 'unavailable');
   const prep = wireDeadlinePrepPlan(panel, proposal => {
