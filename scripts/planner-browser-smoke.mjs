@@ -1790,9 +1790,9 @@ try {
   const canvasToday = page.getByRole('region', { name: 'Canvas deadlines', exact: true });
   const goalsPanel = page.getByRole('region', { name: 'School-day deadline check', exact: true });
   const disabledSchedule = 'Weekday schedule saved. Automatic Canvas checks are disabled for this deployment.';
-  const unscheduledFirstSync = 'No Canvas check is scheduled. Nothing has synced yet.';
+  const unscheduledFirstSync = 'Nothing has synced yet.';
   await canvasToday.getByText(unscheduledFirstSync, { exact: true }).waitFor();
-  assert.equal(await canvasToday.locator('#today-canvas-freshness').textContent(), '');
+  await canvasToday.getByText('No next Canvas check is scheduled.', { exact: true }).waitFor();
   const metadata = await context.request.get(origin + canvasApi);
   assert.equal(metadata.headers()['cache-control'], 'no-store');
   assert.deepEqual(await metadata.json(), { available: true, saved: true, ready: true });
@@ -1981,7 +1981,7 @@ try {
   await goalsPanel.getByText(disabledSchedule, { exact: true }).waitFor();
   assert.equal(await goalsPanel.getByText('Next planned check:', { exact: false }).count(), 0);
   await canvasToday.getByText('No Canvas snapshot has synced yet.', { exact: true }).waitFor();
-  await canvasToday.getByText('See Goals for schedule and automatic-check status.', { exact: true }).waitFor();
+  await canvasToday.getByText('Canvas schedule saved. Automatic checks are disabled here.', { exact: true }).waitFor();
   const active = await goal();
   assert.equal(active.dispatchEnabled, false);
   assert.equal(active.goal.status, 'active');
@@ -1996,7 +1996,7 @@ try {
   await pause.click();
   await goalsPanel.getByText('Schedule paused.', { exact: false }).waitFor();
   await canvasToday.getByText(unscheduledFirstSync, { exact: true }).waitFor();
-  assert.equal(await canvasToday.locator('#today-canvas-freshness').textContent(), '');
+  await canvasToday.getByText('Canvas schedule paused. No new automatic checks will start.', { exact: true }).waitFor();
   const paused = await goal();
   assert.equal(paused.goal.status, 'paused');
   assert.equal(paused.goal.nextRunAt, null);
@@ -2005,11 +2005,11 @@ try {
   // A saved snapshot is independent from the schedule. Use one synthetic
   // response to exercise its display; the goal's real local state is unchanged.
   await page.route(origin + todayApi, route => route.fulfill({ json: {
-    state: 'paused', timeZone: 'UTC', nextCheckAt: null, lastSuccess: Date.parse('2027-03-12T12:00:00Z'),
+    state: 'paused', schedule: 'paused', timeZone: 'UTC', nextCheckAt: null, lastSuccess: Date.parse('2027-03-12T12:00:00Z'),
     deadlines: [{ title: 'Synthetic paused snapshot', due: { kind: 'date', value: '2027-03-13' }, sourceUrl: null }],
   } }), { times: 1 });
   await canvasToday.getByRole('button', { name: 'Refresh from Symind' }).click();
-  await canvasToday.getByText('No Canvas check is scheduled. Showing the last successful snapshot.', { exact: true }).waitFor();
+  await canvasToday.getByText('Showing the last successful snapshot.', { exact: true }).waitFor();
   assert.equal(await canvasToday.getByText('Synthetic paused snapshot', { exact: true }).count(), 1);
   assert.match(await canvasToday.locator('#today-canvas-freshness').textContent(), /^Last synced /);
 
@@ -9582,7 +9582,7 @@ try {
     const staleEmpty = 'Could not refresh Canvas deadlines. The last successful sync had no nearby deadlines; that may have changed.';
     const staleRows = 'Could not refresh Canvas deadlines. The list may be out of date.';
     const lastSuccess = Date.parse('2027-03-12T12:00:00Z');
-    const empty = { state: 'current', timeZone: 'UTC', lastSuccess, nextCheckAt: null, deadlines: [] };
+    const empty = { state: 'current', schedule: 'armed', timeZone: 'UTC', lastSuccess, nextCheckAt: null, deadlines: [] };
     const title = 'Synthetic recovered Canvas deadline';
     const populated = { ...empty, deadlines: [{ title, due: { kind: 'date', value: '2027-03-13' }, sourceUrl: null }] };
     let response = { status: 503, json: {} };
@@ -9648,8 +9648,9 @@ try {
     const unavailable = { status: 503, json: {} };
     const syncedWithoutDeadlines = { status: 200, json: empty };
     const syncWithDeadline = { status: 200, json: populated };
-    await read({ status: 200, json: { ...empty, state: 'waiting', lastSuccess: null } },
-      'No Canvas check is scheduled. Nothing has synced yet.');
+    await read({ status: 200, json: { ...empty, state: 'waiting', schedule: 'unscheduled', lastSuccess: null } },
+      'Nothing has synced yet.');
+    await region.getByText('No next Canvas check is scheduled.', { exact: true }).waitFor();
     await read(unavailable, noSnapshot);
     await read(syncedWithoutDeadlines, noNearby);
     const lastSync = await freshness.textContent();

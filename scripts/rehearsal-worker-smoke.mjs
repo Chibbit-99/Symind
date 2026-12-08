@@ -346,11 +346,13 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
     await page.getByLabel('Owner access token').evaluate((input, testToken) => { input.value = testToken; }, token);
     const loaded = page.waitForResponse(response => response.url() === origin + inboxPath &&
       response.request().method() === 'GET');
+    const snapshots = [];
     const startup = ['/api/owner/connections/canvas', goalPath, activityPath, todayPath].map(async path => {
       const result = await page.waitForResponse(reply => reply.url() === origin + path &&
         reply.request().method() === 'GET');
       assert.equal(result.status(), 200);
       assert.equal(await result.finished(), null);
+      if (path === todayPath) snapshots.push(await result.json());
     });
     await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
     const response = await loaded;
@@ -368,6 +370,12 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
       has: page.getByText(movedDeadline.title, { exact: true }),
     });
     await deadline.waitFor();
+    const [snapshot] = snapshots;
+    assert.equal(snapshot.schedule, 'armed');
+    const freshness = today.locator('#today-canvas-freshness');
+    const synced = new Date(snapshot.lastSuccess).toISOString();
+    await freshness.getByText('See Goals for the planned check and Activity for actual results.', { exact: false }).waitFor();
+    assert.equal(await freshness.locator('time').getAttribute('datetime'), synced);
     assert.equal(await deadline.count(), 1);
     const due = deadline.locator('time');
     assert.equal(await due.getAttribute('datetime'), movedDeadline.due.value);
@@ -404,6 +412,35 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
       await refreshToday.press('Enter');
       await response;
     };
+    // Re-render the same real successful snapshot under synthetic held/paused
+    // schedule responses. The SQLite test covers the authoritative projection.
+    const scheduleRead = async (data, label) => {
+      const before = requests.length;
+      await page.route(origin + todayPath, async route => {
+        const sent = route.request();
+        requests.push([sent.method(), new URL(sent.url()).pathname, new URL(sent.url()).search]);
+        await route.fulfill({ json: data });
+      }, { times: 1 });
+      await refreshSnapshot(200);
+      await freshness.getByText(label, { exact: false }).waitFor();
+      assert.deepEqual(requests.slice(before), [['GET', todayPath, '']]);
+    };
+    await scheduleRead({ ...snapshot, schedule: 'held' }, 'Canvas schedule saved. Automatic checks are disabled here.');
+    assert.equal(await freshness.locator('time').getAttribute('datetime'), synced);
+    assert.equal(await todayLink.getAttribute('href'), entry.sourceUrl);
+    await scheduleRead({ ...snapshot, schedule: 'paused', state: 'paused', nextCheckAt: null },
+      'Canvas schedule paused. No new automatic checks will start.');
+    assert.equal(await freshness.locator('time').getAttribute('datetime'), synced);
+    assert.equal(await todayLink.getAttribute('href'), entry.sourceUrl);
+    assert.equal(await copy.count(), 0);
+    await scheduleRead({ ...snapshot, schedule: 'unscheduled', state: 'paused', nextCheckAt: null },
+      'No next Canvas check is scheduled.');
+    assert.equal(await freshness.locator('time').getAttribute('datetime'), synced);
+    assert.equal(await todayLink.getAttribute('href'), entry.sourceUrl);
+    assert.equal(await copy.count(), 0);
+    await refreshSnapshot(200);
+    await freshness.getByText('See Goals for the planned check and Activity for actual results.', { exact: false }).waitFor();
+
     await reviewTimed.press('Enter');
     assert.equal(await focused(timedCancel), true);
     const staleConfirm = await timedConfirm.elementHandle();
