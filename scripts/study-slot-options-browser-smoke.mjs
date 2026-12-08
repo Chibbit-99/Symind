@@ -141,11 +141,19 @@ try {
       'BEGIN:VCALENDAR', 'VERSION:2.0',
       'BEGIN:VEVENT', 'UID:avoid-study-synthetic', 'DTSTART:20270316T163500Z',
       'DTEND:20270316T172000Z', 'SUMMARY:Fixture appointment', 'END:VEVENT',
+      'BEGIN:VEVENT', 'UID:avoid-overnight', 'DTSTART:20270316T060000Z',
+      'DTEND:20270316T172000Z', 'SUMMARY:Overnight fixture appointment', 'END:VEVENT',
+      'BEGIN:VEVENT', 'UID:avoid-offset-change', 'DTSTART:20270314T070000Z',
+      'DTEND:20270314T110000Z', 'SUMMARY:Overnight with a clock change', 'END:VEVENT',
+      'BEGIN:VEVENT', 'UID:avoid-multiple-days', 'DTSTART:20270316T060000Z',
+      'DTEND:20270318T172000Z', 'SUMMARY:Multiple local dates', 'END:VEVENT',
       'BEGIN:VEVENT', 'UID:not-timed-enough', 'DTSTART:20270316T182500Z',
       'SUMMARY:No explicit end', 'END:VEVENT', 'END:VCALENDAR', '',
     ].join('\r\n');
     await file.setInputFiles({ name: 'synthetic-calendar.ics', mimeType: 'text/calendar', buffer: Buffer.from(ics) });
     const avoid = page.getByRole('button', { name: 'Avoid in study slots: Fixture appointment', exact: true });
+    const avoidOvernight = page.getByRole('button', { name: 'Avoid in study slots: Overnight fixture appointment', exact: true });
+    const overnightTime = 'Temporarily avoiding 2027-03-15 23:00 through 2027-03-16 10:20 local time.';
     const avoided = slot.locator('#study-slot-avoidance');
     const undo = avoided.getByRole('button', { name: 'Stop avoiding this time', exact: true });
     await avoid.press('Enter');
@@ -166,9 +174,28 @@ try {
     assert.equal(await focused(duration), true);
     await find.press('Enter');
     await status(receipt(labels[0]));
-    await avoid.press('Enter');
-    await avoided.getByText(temporaryTime, { exact: true }).waitFor();
-    const oldEvent = await avoid.elementHandle();
+    await avoidOvernight.press('Enter');
+    assert.equal(await focused(duration), true);
+    const description = avoided.getByText(overnightTime, { exact: true });
+    await description.waitFor();
+    assert.equal(await description.evaluate(element => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return [...range.getClientRects()].every(box => box.left >= 0 && box.right <= innerWidth);
+    }), true);
+    for (const ineligible of ['Overnight with a clock change', 'Multiple local dates']) {
+      await page.locator('#calendar-items').getByText(ineligible, { exact: false }).waitFor();
+      assert.equal(await page.getByRole('button', { name: 'Avoid in study slots: ' + ineligible, exact: true }).count(), 0);
+    }
+    await find.press('Enter');
+    await status(receipt('2027-03-16 · 10:20–10:45 local time'));
+    await undo.press('Enter');
+    assert.equal(await focused(duration), true);
+    await find.press('Enter');
+    await status(receipt(labels[0]));
+    await avoidOvernight.press('Enter');
+    await description.waitFor();
+    const oldEvent = await avoidOvernight.elementHandle();
     assert.ok(oldEvent);
     await page.locator('#calendar-clear-preview').press('Enter');
     await avoided.waitFor({ state: 'hidden' });
@@ -252,8 +279,8 @@ try {
     const retained = await options.first().elementHandle();
     assert.ok(retained);
     await file.setInputFiles({ name: 'synthetic-calendar.ics', mimeType: 'text/calendar', buffer: Buffer.from(ics) });
-    await avoid.press('Enter');
-    await avoided.getByText(temporaryTime, { exact: true }).waitFor();
+    await avoidOvernight.press('Enter');
+    await avoided.getByText(overnightTime, { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
     assert.equal(await page.locator('#study-slot-avoided-time').textContent(), '');
     assert.equal(await slot.isVisible(), false);
@@ -269,4 +296,4 @@ try {
 } finally {
   await browser.close();
 }
-console.log('Verified three distinct real offline slot choices, native 320px keyboard and 200% reflow in both themes, stale/draft/lock refusal, temporary calendar avoidance without I/O, and one chosen block saved only by Add.');
+console.log('Verified three distinct real offline slot choices, native 320px keyboard and 200% reflow in both themes, stale/draft/lock refusal, same-day and exact overnight calendar avoidance without I/O, and one chosen block saved only by Add.');
