@@ -18,7 +18,7 @@ function label(time: CalendarTime): string {
 }
 
 function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd' | 'allDayLastDate'>)[],
-  use?: (control: HTMLButtonElement, title: string, date: string) => void, showPreviewEnd = false,
+  use?: (control: HTMLButtonElement, item: ImportedItem) => void, showPreviewEnd = false,
   avoid?: (control: HTMLButtonElement, item: typeof items[number]) => void): DocumentFragment {
   const rows = document.createDocumentFragment();
   for (const item of items) {
@@ -43,13 +43,16 @@ function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd
         li.append(' · ', link);
       }
     }
-    if (use && item.kind === 'deadline' && item.when.kind === 'date' && item.title.trim() && item.title.length <= 160) {
-      const date = item.when.value;
+    if (use && item.kind === 'deadline' && item.when.kind !== 'floating' && item.title.trim() && item.title.length <= 160) {
+      const timed = item.when.kind === 'instant';
       const action = document.createElement('button');
       action.type = 'button';
-      action.textContent = 'Use in manual planner';
-      action.setAttribute('aria-label', 'Use in manual planner: ' + item.title);
-      action.addEventListener('click', () => use(action, item.title, date));
+      action.textContent = timed ? 'Review date-only calendar draft' : 'Use in manual planner';
+      action.setAttribute('aria-label', action.textContent + ': ' + item.title);
+      if (timed) action.setAttribute('aria-expanded', 'false');
+      action.addEventListener('click', event => {
+        if (!timed || event.isTrusted) use(action, item);
+      });
       li.append(' · ', action);
     }
     if (avoid && temporaryCalendarConflict(item, new Date())) {
@@ -249,6 +252,22 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   let staleSource = false;
   let savedRows: Element[] = [];
   let revealedRow: HTMLLIElement | null = null;
+  let timedReview: { trigger: HTMLButtonElement; region: HTMLElement; confirm: HTMLButtonElement } | null = null;
+  const closeTimedReview = (restoreFocus = false) => {
+    if (!timedReview) return;
+    const { trigger, region, confirm } = timedReview;
+    timedReview = null;
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.removeAttribute('aria-controls');
+    region.remove();
+    if (confirm.getAttribute('aria-disabled') === 'true' &&
+        storageStatus.textContent === 'Checking the saved calendar on this browser…') {
+      storageStatus.textContent = 'Timed deadline review closed. Nothing was copied.';
+    }
+    if (restoreFocus && savedItems.contains(trigger)) trigger.focus();
+  };
+  window.addEventListener('pagehide', () => closeTimedReview());
+  document.addEventListener('visibilitychange', () => { if (document.hidden) closeTimedReview(); });
   const resetFind = () => {
     findInput.value = '';
     revealedRow = null;
@@ -283,11 +302,13 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   };
   findInput.addEventListener('input', () => {
     if (findTools.hidden || findInput.disabled || section.hidden) return;
+    closeTimedReview();
     revealedRow = null;
     drawFind();
   });
   clearFind.addEventListener('click', () => {
     if (findTools.hidden || clearFind.disabled || section.hidden) return;
+    closeTimedReview();
     resetFind();
     drawFind();
     findInput.focus();
@@ -322,9 +343,11 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   };
   const visibleSavedAction = (control: HTMLButtonElement) =>
     savedItems.contains(control) && !control.closest('li[hidden]');
-  const useSavedDeadline = async (control: HTMLButtonElement, source: SavedCalendar, title: string, date: string) => {
+  const useSavedDeadline = async (control: HTMLButtonElement, source: SavedCalendar, title: string, date: string,
+    reviewStillCurrent = () => true) => {
     if (section.hidden || document.visibilityState !== 'visible' || !visibleSavedAction(control) ||
-      busy || staleSource || reviewedRemoval || saved !== source || source.items.length > MAX_CALENDAR_ITEMS) return;
+      busy || staleSource || reviewedRemoval || saved !== source || source.items.length > MAX_CALENDAR_ITEMS ||
+        !reviewStillCurrent()) return;
     const session = access;
     let focusReview = false;
     busy = true;
@@ -336,9 +359,14 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
       const current = await calendarStorage(window.indexedDB).read();
       if (session !== access || section.hidden || document.visibilityState !== 'visible' ||
         !visibleSavedAction(control) || saved !== source) return;
+      if (!reviewStillCurrent()) {
+        storageStatus.textContent = 'Timed deadline review is no longer current. Nothing was copied.';
+        return;
+      }
       if (!current || current.items.length > MAX_CALENDAR_ITEMS || JSON.stringify(current) !== JSON.stringify(source)) {
         staleSource = true;
         focusReview = document.activeElement === control;
+        closeTimedReview();
         savedMeta.textContent = 'The last-loaded calendar is out of date.';
         savedItems.replaceChildren();
         resetFind();
@@ -350,6 +378,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
       storageStatus.textContent = outcome === 'prepared' ? 'Title and date copied. No draft has been saved.' :
         outcome === 'dirty' ? 'Your manual planner already has unfinished input. Nothing was changed.' :
           'The manual planner is not ready to accept this deadline. Nothing was changed.';
+      return outcome;
     } catch {
       if (session === access) {
         agenda?.unavailable();
@@ -363,8 +392,78 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
       }
     }
   };
+  const reviewSavedInstant = (trigger: HTMLButtonElement, source: SavedCalendar, item: ImportedItem) => {
+    if (section.hidden || busy || staleSource || reviewedRemoval || saved !== source ||
+        document.visibilityState !== 'visible' || !visibleSavedAction(trigger) ||
+        item.kind !== 'deadline' || item.when.kind !== 'instant') return;
+    if (timedReview?.trigger === trigger) { closeTimedReview(true); return; }
+    const instant = item.when.value;
+    const day = deadlineLocalTime(item)?.day;
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (!day || !isLocalDay(day) || !zone) return;
+    closeTimedReview();
+
+    const region = document.createElement('section');
+    region.id = 'saved-calendar-timed-review';
+    region.className = 'desk-feed-card';
+    const heading = document.createElement('h4');
+    heading.id = 'saved-calendar-timed-title';
+    heading.textContent = 'Review date-only calendar draft';
+    region.setAttribute('aria-labelledby', heading.id);
+    const due = document.createElement('p');
+    const exact = document.createElement('time');
+    exact.dateTime = instant;
+    exact.textContent = instant;
+    due.append('Exact due time (UTC): ', exact);
+    const conversion = document.createElement('p');
+    conversion.id = 'saved-calendar-timed-date';
+    conversion.textContent = `Use ${day} (this browser: ${zone}) as the manual due date. ` +
+      'The due time, time zone and source link will not be copied. Nothing is saved until you choose Add draft.';
+    const actions = document.createElement('div');
+    actions.className = 'draft-controls';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.textContent = 'Cancel calendar draft review';
+    const confirm = document.createElement('button');
+    confirm.type = 'button';
+    confirm.textContent = 'Copy date-only calendar draft';
+    confirm.setAttribute('aria-describedby', conversion.id);
+    actions.append(cancel, confirm);
+    region.append(heading, due, conversion, actions);
+    const current = { trigger, region, confirm };
+    timedReview = current;
+    trigger.setAttribute('aria-expanded', 'true');
+    trigger.setAttribute('aria-controls', region.id);
+    trigger.parentElement?.append(region);
+    cancel.focus();
+    const sameDay = () => Intl.DateTimeFormat().resolvedOptions().timeZone === zone && deadlineLocalTime(item)?.day === day;
+    const currentReview = () => timedReview === current && saved === source && sameDay();
+    cancel.addEventListener('click', () => { if (timedReview === current) closeTimedReview(true); });
+    confirm.addEventListener('click', async event => {
+      if (!event.isTrusted || timedReview !== current || section.hidden || busy || staleSource || reviewedRemoval ||
+          document.visibilityState !== 'visible' || !visibleSavedAction(confirm) || !visibleSavedAction(trigger)) return;
+      if (!currentReview()) {
+        closeTimedReview(true);
+        storageStatus.textContent = 'The browser time zone changed. Review this deadline again. Nothing was copied.';
+        return;
+      }
+      confirm.setAttribute('aria-disabled', 'true');
+      const outcome = await useSavedDeadline(confirm, source, item.title, day, currentReview);
+      if (timedReview !== current) return;
+      if (outcome === 'prepared') closeTimedReview();
+      else confirm.removeAttribute('aria-disabled');
+    });
+  };
+
   const showSaved = (value: SavedCalendar | null) => {
-    const rows = value ? render(value.items, (control, title, date) => { void useSavedDeadline(control, value, title, date); }) : null;
+    closeTimedReview();
+    const rows = value ? render(value.items, (control, item) => {
+      if (item.when.kind === 'date') {
+        if (busy) return;
+        closeTimedReview();
+        void useSavedDeadline(control, value, item.title, item.when.value);
+      } else reviewSavedInstant(control, value, item);
+    }) : null;
     saved = value;
     staleSource = false;
     reviewedRemoval = null;
@@ -420,6 +519,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
 
   input.addEventListener('change', async () => {
     const attempt = ++change;
+    closeTimedReview();
     const file = input.files?.[0];
     clearAvoidance();
     list.replaceChildren();
@@ -454,6 +554,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
 
   clear.addEventListener('click', () => {
     if (section.hidden || busy || !input.files?.length) return;
+    closeTimedReview();
     change++;
     clearAvoidance();
     preview = undefined;
@@ -518,6 +619,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   });
   remove.addEventListener('click', () => {
     if (section.hidden || !saved || remove.disabled) return;
+    closeTimedReview();
     reviewedRemoval = saved;
     controls();
     cancelRemoval.focus();
@@ -544,6 +646,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
 
   return (visible: boolean) => {
     section.hidden = !visible;
+    closeTimedReview();
     agenda?.show(visible);
     access++;
     change++;
