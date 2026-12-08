@@ -111,6 +111,18 @@ body:has(#desk-nav:not([hidden])) .desk-owner-jump { display: inline; }
   color: var(--desk-nav-ink, var(--muted)); font-weight: var(--desk-nav-weight, 620);
 }
 #desk-nav a:hover { background-color: var(--desk-nav-fill, var(--surface-soft)); color: var(--desk-nav-ink, var(--text)); }
+.desk-nav-inbox-icon { display: inline-flex; position: relative; flex: none; }
+#desk-nav-inbox-unread:not([hidden]) {
+  margin-inline-start: auto; min-inline-size: 1.25em; padding: 1px 4px; border-radius: 99px;
+  color: var(--accent-ink); background: var(--accent-soft); text-align: center; font-size: .76em; font-weight: 750;
+}
+@media (max-width: 850px) {
+  #desk-nav-inbox-unread:not([hidden]) { display: none; }
+  #desk-nav-inbox:has(#desk-nav-inbox-unread:not([hidden])) .desk-nav-inbox-icon::after {
+    content: ''; position: absolute; inset: -2px -2px auto auto; inline-size: 8px; block-size: 8px;
+    border: 1px solid var(--surface); border-radius: 50%; background: var(--accent); pointer-events: none;
+  }
+}
 #planner:not([hidden]) { margin: 0; padding: 0; border: 0; background: transparent; }
 .desk-overview-heading { display: block; padding: 0; border: 0; }
 .desk-overview-heading h1 { font-size: clamp(1.9rem, 3.2vw, 2.65rem); }
