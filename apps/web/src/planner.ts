@@ -1167,7 +1167,12 @@ function wireManualPlannerRestore(
   const check = panel.querySelector<HTMLButtonElement>('#manual-planner-restore-check');
   const checkStatus = panel.querySelector<HTMLElement>('#manual-planner-restore-check-status');
   const details = wirePlannerCopyDetails(panel, 'manual-planner-restore');
-  if (!chooser || !review || !cancel || !confirm || !status || !details || !check || !checkStatus) return () => {};
+  const links = panel.querySelector<HTMLElement>('#manual-planner-restore-links');
+  const deadlinesLink = links?.querySelector<HTMLAnchorElement>('[href="#draft-groups"]');
+  const blocksLink = links?.querySelector<HTMLAnchorElement>('[href="#study-blocks"]');
+  const hoursLink = links?.querySelector<HTMLAnchorElement>('[href="#study-hours-form"]');
+  if (!chooser || !review || !cancel || !confirm || !status || !details || !check || !checkStatus ||
+      !links || !deadlinesLink || !blocksLink || !hoursLink) return () => {};
 
   let generation = 0;
   let reviewed: { bytes: Uint8Array; copy: ManualPlannerInspection } | undefined;
@@ -1178,8 +1183,13 @@ function wireManualPlannerRestore(
     check.removeAttribute('aria-disabled');
     checkStatus.textContent = '';
   };
+  links.addEventListener('click', event => {
+    const link = event.target instanceof Element ? event.target.closest('a') : null;
+    if (panel.hidden || links.hidden || !link || link.hidden) event.preventDefault();
+  });
   const clear = () => {
     generation++;
+    links.hidden = deadlinesLink.hidden = blocksLink.hidden = hoursLink.hidden = true;
     reviewed = undefined;
     clearCheck();
     sending = false;
@@ -1253,12 +1263,14 @@ function wireManualPlannerRestore(
     if (!reviewed || review.hidden || panel.hidden || sending) return;
     const snapshot = reviewed;
     const attempt = generation;
+    const handoff = document.activeElement === confirm;
     sending = true;
     clearCheck();
     chooser.disabled = true;
     review.hidden = true;
     details.clear();
     status.textContent = 'Checking that this browser planner is empty…';
+    if (handoff) status.focus();
     const outcome = await restore(snapshot.bytes);
     if (panel.hidden || attempt !== generation) return;
     if (outcome === 'blocked') {
@@ -1267,12 +1279,17 @@ function wireManualPlannerRestore(
       details.draw(snapshot.copy);
       review.hidden = false;
       status.textContent = 'Finish or cancel open planner edits, or wait for pending work, then confirm again. Nothing was restored.';
-      cancel.focus();
+      if (document.activeElement === status) cancel.focus();
       return;
     }
     clear();
-    if (outcome === 'restored') status.textContent = 'Reviewed manual planner copy restored in this browser only.';
-    else if (outcome === 'occupied') status.textContent = 'This browser planner already has saved data. Nothing was restored.';
+    if (outcome === 'restored') {
+      status.textContent = 'Reviewed manual planner copy restored in this browser only.';
+      deadlinesLink.hidden = !snapshot.copy.deadlineCount;
+      blocksLink.hidden = !snapshot.copy.blockCount;
+      hoursLink.hidden = !snapshot.copy.preferredStudyHours;
+      links.hidden = deadlinesLink.hidden && blocksLink.hidden && hoursLink.hidden;
+    } else if (outcome === 'occupied') status.textContent = 'This browser planner already has saved data. Nothing was restored.';
     else if (outcome === 'failed') status.textContent = 'Could not finish local restore. Nothing was restored.';
   });
   window.addEventListener('pagehide', clear);

@@ -502,7 +502,7 @@
             <button id="draft-cleanup-confirm" type="button" aria-describedby="draft-cleanup-help">Permanently remove listed deadlines</button>
           </div>
         </section>
-        <div id="draft-groups"></div>
+        <div id="draft-groups" role="region" aria-label="Saved manual deadlines" tabindex="-1"></div>
         <section id="manual-deadline-ics" aria-labelledby="manual-deadline-ics-heading">
           <h3 id="manual-deadline-ics-heading">Export selected manual deadlines</h3>
           <p id="manual-deadline-ics-help">Choose up to ten saved manual deadlines last loaded in this tab. The file
@@ -578,7 +578,15 @@
             already exists here, even an empty saved list. It never merges or overwrites data. Nothing is uploaded.</p>
           <label for="manual-planner-restore-file">Choose a manual planner copy to restore</label>
           <input id="manual-planner-restore-file" type="file" accept="application/json,.json" aria-describedby="manual-planner-restore-help">
-          <p id="manual-planner-restore-status" role="status"></p>
+          <p id="manual-planner-restore-status" role="status" tabindex="-1"></p>
+          <nav id="manual-planner-restore-links" aria-label="Restored planner sections" hidden>
+            <div class="draft-controls">
+              <a class="desk-quiet-link" href="#draft-groups" hidden>View restored deadlines</a>
+              <a class="desk-quiet-link" href="#study-blocks" hidden>View restored study blocks</a>
+              <a class="desk-quiet-link" href="#study-hours-form" hidden>View restored preferred hours</a>
+            </div>
+            <p>Existing list filters still apply.</p>
+          </nav>
           <div id="manual-planner-restore-review" hidden>
             <h4>Contents of the selected copy</h4>
             <p>Showing up to ten deadlines and ten study blocks. If you confirm, all records in this copy will be restored.</p>
@@ -598,7 +606,7 @@
             </div>
           </div>
         </section>
-        <form id="study-hours-form" aria-label="Preferred study hours" aria-describedby="study-hours-help">
+        <form id="study-hours-form" tabindex="-1" aria-label="Preferred study hours" aria-describedby="study-hours-help">
           <fieldset disabled>
             <legend>Preferred study hours</legend>
             <p id="study-hours-help">Save one same-day window in local time. It stays in this browser profile
@@ -745,7 +753,7 @@
             </div>
           </section>
         </section>
-        <section id="study-blocks" aria-labelledby="study-blocks-heading">
+        <section id="study-blocks" tabindex="-1" aria-labelledby="study-blocks-heading">
           <h3 id="study-blocks-heading">Study blocks on this browser</h3>
           <p id="study-block-help">Plan a same-day block in local time. Overlap warnings compare only these blocks,
             not deadlines, calendar entries or preferred study hours. Nothing syncs or sends reminders.</p>
