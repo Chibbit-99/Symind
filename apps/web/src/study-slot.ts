@@ -25,7 +25,7 @@ function checkedInstant(day: string, minute: number, nextDayOffset: number): num
   return instant;
 }
 
-export type TemporaryCalendarConflict = StudyHours & { day: string };
+export type TemporaryCalendarConflict = StudyHours & { day: string; endDay?: string };
 
 // Keep only local clock coordinates from the current, explicitly timed preview.
 // Never carry file data, labels, UIDs or source links into the slot finder.
@@ -40,17 +40,26 @@ export function temporaryCalendarConflict(
   if (![start, end].every(value => Number.isFinite(value.getTime()) && value.getSeconds() === 0 &&
       value.getMilliseconds() === 0) || end <= now || start >= end) return null;
   const day = localDay(start);
-  if (!isLocalDay(day) || day !== localDay(end) || day < localDay(now) || day > localDay(now, 6)) return null;
+  const endDay = localDay(end);
+  const overnight = day !== endDay;
+  if (!isLocalDay(day) || !isLocalDay(endDay) || day < localDay(now) || endDay > localDay(now, 6) ||
+      (overnight && endDay !== localDay(start, 1))) return null;
   const first = start.getHours() * 60 + start.getMinutes();
   const last = end.getHours() * 60 + end.getMinutes();
-  const next = new Date(start);
-  next.setDate(next.getDate() + 1);
-  next.setHours(12, 0, 0, 0);
-  const nextOffset = next.getTimezoneOffset();
-  if (checkedInstant(day, first, nextOffset) !== start.getTime() ||
-      checkedInstant(day, last, nextOffset) !== end.getTime() ||
-      last <= first || end.getTime() - start.getTime() !== (last - first) * 60_000) return null;
-  return { day, start: wallTime(first), end: wallTime(last) };
+  const nextOffset = (date: Date) => new Date(`${localDay(date, 1)}T12:00:00`).getTimezoneOffset();
+  const elapsedMinutes = last - first + (overnight ? 1440 : 0);
+  if (checkedInstant(day, first, nextOffset(start)) !== start.getTime() ||
+      checkedInstant(endDay, last, nextOffset(end)) !== end.getTime() ||
+      elapsedMinutes <= 0 || elapsedMinutes > 1440 ||
+      end.getTime() - start.getTime() !== elapsedMinutes * 60_000) return null;
+  if (overnight) {
+    // Both halves must join at one real local midnight, without rounding
+    // through a missing/repeated time or spanning a clock change.
+    const midnight = checkedInstant(endDay, 0, nextOffset(end));
+    if (midnight !== start.getTime() + (1440 - first) * 60_000 ||
+        midnight !== end.getTime() - last * 60_000) return null;
+  }
+  return { day, start: wallTime(first), end: wallTime(last), ...(overnight ? { endDay } : {}) };
 }
 
 function firstValidGap(
@@ -104,10 +113,12 @@ function scanStudySlots(
     const closes = minutesOf(daily.end);
     const nextDayOffset = new Date(`${localDay(now, offset + 1)}T12:00:00`).getTimezoneOffset();
     let cursor = offset === 0 ? Math.max(opens, currentMinute) : opens;
-    const intervals = conflict?.day === day
-      ? [...ordered.filter(block => block.day === day), conflict]
-        .sort((one, two) => minutesOf(one.start) - minutesOf(two.start))
-      : ordered;
+    // 24:00 is only an internal end boundary for the first half of
+    // an overnight event. It is never a writable study block time.
+    const avoided = conflict?.day === day ? { day, start: conflict.start, end: conflict.endDay ? '24:00' : conflict.end } :
+      conflict?.endDay === day ? { day, start: '00:00', end: conflict.end } : null;
+    const intervals = avoided ? [...ordered.filter(block => block.day === day), avoided]
+      .sort((one, two) => minutesOf(one.start) - minutesOf(two.start)) : ordered;
     for (const block of intervals) {
       if (block.day !== day) continue;
       const end = minutesOf(block.end);
@@ -986,7 +997,9 @@ export function wireStudySlot(panel: HTMLElement, prepare: PrepareSlot) {
       if (!canAct(duration)) return false;
       conflict = interval;
       avoidance.hidden = false;
-      avoidedTime.textContent = `Temporarily avoiding ${interval.day} · ${interval.start}–${interval.end} local time.`;
+      avoidedTime.textContent = interval.endDay
+        ? `Temporarily avoiding ${interval.day} ${interval.start} through ${interval.endDay} ${interval.end} local time.`
+        : `Temporarily avoiding ${interval.day} · ${interval.start}–${interval.end} local time.`;
       clearResult();
       duration.focus();
       return true;

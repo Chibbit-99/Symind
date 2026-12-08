@@ -441,7 +441,40 @@ test('temporary calendar conflict rejects DST gaps and either copy of a repeated
     const autumn = new Date('2027-11-07T00:00:00');
     assert.equal(conflict(event('2027-11-07T08:20:00Z', '2027-11-07T08:40:00Z'), autumn), null);
     assert.equal(conflict(event('2027-11-07T09:20:00Z', '2027-11-07T09:40:00Z'), autumn), null);
-    assert.equal(conflict(event('2027-11-08T07:50:00Z', '2027-11-08T08:10:00Z'), autumn), null);
+    assert.equal(conflict(event('2027-11-07T06:50:00Z', '2027-11-07T10:10:00Z'), autumn), null);
+    assert.equal(conflict(event('2027-03-14T07:50:00Z', '2027-03-14T10:10:00Z'), new Date('2027-03-13T00:00:00')), null);
+  `;
+  execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, TZ: 'America/Los_Angeles' }, timeout: 5000,
+  });
+});
+
+test('splits one exact overnight UTC event into two half-open busy dates without changing saved blocks', () => {
+  const script = `
+    import assert from 'node:assert/strict';
+    import { compareStudySlots, temporaryCalendarConflict } from './apps/web/src/study-slot.ts';
+    const instant = value => ({kind: 'instant', value, timeZone: 'UTC'});
+    const event = (start, end) => ({kind: 'event', when: instant(start), explicitUtcEnd: instant(end)});
+    const now = new Date('2027-12-31T20:00:00');
+    const entry = event('2028-01-01T07:30:00Z', '2028-01-01T08:45:00Z');
+    const avoid = temporaryCalendarConflict(entry, now);
+    assert.deepEqual(avoid, { day: '2027-12-31', start: '23:30', end: '00:45', endDay: '2028-01-01' });
+    const busy = Object.freeze([Object.freeze({ day: '2028-01-01', title: 'Synthetic saved', id: 'saved', start: '00:30', end: '00:50' })]);
+    const slot = (day, start, end) => ({ kind: 'slot', day, start, end });
+    assert.deepEqual(compareStudySlots({ start: '23:00', end: '23:59' }, busy, 30, '2027-12-31', now, '', avoid),
+      { kind: 'choices', slots: [slot('2027-12-31', '23:00', '23:30')] });
+    assert.deepEqual(compareStudySlots({ start: '00:00', end: '01:30' }, busy, 30, '2028-01-01', now, '2028-01-01', avoid),
+      { kind: 'choices', slots: [slot('2028-01-01', '00:50', '01:20')] });
+    const midnight = temporaryCalendarConflict(event('2028-01-01T07:30:00Z', '2028-01-01T08:00:00Z'), now);
+    assert.deepEqual(compareStudySlots({ start: '00:00', end: '00:30' }, [], 30, '2028-01-01', now, '2028-01-01', midnight),
+      { kind: 'choices', slots: [slot('2028-01-01', '00:00', '00:30')] });
+    for (const item of [
+      event('2028-01-01T07:30:00Z', '2028-01-02T09:00:00Z'),
+      event('2027-12-31T10:00:00Z', '2028-01-01T11:00:00Z'),
+      event('2028-01-07T07:30:00Z', '2028-01-07T08:45:00Z'),
+      { ...entry, when: { kind: 'floating', value: '2027-12-31T23:30:00' } },
+      { ...entry, explicitUtcEnd: { ...entry.explicitUtcEnd, timeZone: 'America/Los_Angeles' } },
+    ]) assert.equal(temporaryCalendarConflict(item, now), null);
   `;
   execFileSync(process.execPath, ['--input-type=module', '-e', script], {
     env: { ...process.env, TZ: 'America/Los_Angeles' }, timeout: 5000,
