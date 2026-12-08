@@ -205,14 +205,21 @@ try {
     notes.on('pageerror', error => errors.push(error.message));
     const noteCalls = [];
     let heldRead;
+    let heldSearch;
     await notes.exposeFunction('testNotesInvocation', async request => {
-      assert.ok(['browse', 'read'].includes(request.operation), 'Hiding must not request a write.');
+      assert.ok(['browse', 'read', 'search'].includes(request.operation), 'Clearing or hiding must not request a write.');
       noteCalls.push(request.operation);
       const result = runLocalNotes(input, request);
       if (heldRead && request.operation === 'read') {
         const hold = heldRead;
         heldRead = undefined;
         hold.arrived.resolve();
+        await hold.release.promise;
+      }
+      if (heldSearch && request.operation === 'search') {
+        const hold = heldSearch;
+        heldSearch = undefined;
+        hold.arrived.resolve(result);
         await hold.release.promise;
       }
       return result;
@@ -296,6 +303,74 @@ try {
     assert.equal(await notes.locator('#notes-results li').count(), 0);
     assert.equal(await notes.locator('#note-detail').isVisible(), false);
     assert.deepEqual(noteCalls, ['browse', 'read', 'browse', 'read']);
+
+    const searchBox = notes.getByRole('searchbox', { name: 'Search titles and note text', exact: true });
+    const noteDate = notes.locator('#note-day');
+    const onlyThatDate = notes.locator('#note-search-in-day');
+    const results = notes.locator('#notes-results');
+    const archiveNotice = notes.locator('#notes-status');
+    const chosenDate = await notes.evaluate(ms => new Intl.DateTimeFormat('sv-SE').format(ms), note.updatedAt);
+    await noteDate.fill(chosenDate);
+    await onlyThatDate.check();
+    await searchBox.fill('geography');
+    await searchBox.press('Enter');
+    await listed().press('Enter');
+    await account('Edit trial note').press('Enter');
+    const draftFields = ['note-edit-title', 'note-edit-body', 'note-title', 'note-body'].map(id => notes.locator('#' + id));
+    const drafts = ['Synthetic private edit title', 'Synthetic private edit text', 'Synthetic new title', 'Synthetic new text'];
+    for (const [i, draftField] of draftFields.entries()) await draftField.fill(drafts[i]);
+    const clearSearch = async () => {
+      const before = [...noteCalls];
+      await searchBox.press('Escape');
+      assert.equal(await searchBox.inputValue(), '');
+      assert.equal(await searchBox.evaluate(el => el === document.activeElement), true);
+      assert.equal(await results.locator('li').count(), 0);
+      assert.equal(await notes.locator('#note-search-steps').isVisible(), false);
+      assert.equal(await archiveNotice.textContent(), 'Search cleared.');
+      assert.equal(await noteDate.inputValue(), chosenDate);
+      assert.equal(await onlyThatDate.isChecked(), true);
+      assert.deepEqual(noteCalls, before, 'Clearing visible search must not invoke IPC.');
+    };
+    await clearSearch();
+    assert.equal(await notes.locator('#note-edit-form').isVisible(), true);
+    assert.deepEqual(await Promise.all(draftFields.map(field => field.inputValue())), drafts);
+    assert.equal(await notes.locator('#note-detail-title').textContent(), note.title);
+
+    const delayed = { arrived: Promise.withResolvers(), release: Promise.withResolvers() };
+    try {
+      heldSearch = delayed;
+      await searchBox.fill('geography');
+      await searchBox.press('Enter');
+      const result = await delayed.arrived.promise;
+      assert.deepEqual(result.notes.map(row => row.id), [note.id], 'The original SQLite search actually found the note.');
+      await clearSearch();
+      await searchBox.fill('geography'); // Same text does not revive the cleared request.
+    } finally { delayed.release.resolve(); }
+    await notes.locator('#notes-preview:not([aria-busy])').waitFor();
+    assert.equal(await results.locator('li').count(), 0);
+    assert.equal(await archiveNotice.textContent(), 'Search cleared.');
+    assert.deepEqual(await Promise.all(draftFields.map(field => field.inputValue())), drafts);
+    await account('Discard draft').press('Enter');
+    await searchBox.press('Enter'); // New explicit search can recreate the list.
+    await listed().waitFor();
+    const lateNote = { arrived: Promise.withResolvers(), release: Promise.withResolvers() };
+    try {
+      heldRead = lateNote;
+      await listed().press('Enter');
+      await lateNote.arrived.promise;
+      await clearSearch();
+    } finally { lateNote.release.resolve(); }
+    await notes.locator('#notes-preview:not([aria-busy])').waitFor();
+    assert.equal(await notes.locator('#note-detail').isVisible(), false);
+    assert.equal(await searchBox.evaluate(el => el === document.activeElement), true);
+    assert.deepEqual(await Promise.all(draftFields.slice(2).map(field => field.inputValue())), drafts.slice(2));
+    await notes.locator('#note-day-submit').press('Enter');
+    await listed().waitFor();
+    await searchBox.fill('not a submitted search');
+    await searchBox.press('Escape');
+    assert.equal(await searchBox.inputValue(), '');
+    assert.equal(await results.locator('li').count(), 1, 'Clearing the input does not clear a separate date browse.');
+    assert.deepEqual(noteCalls, ['browse', 'read', 'browse', 'read', 'search', 'read', 'search', 'search', 'read', 'browse']);
     assert.deepEqual(await readFile(input), beforeHideBytes);
     assert.deepEqual(outside, []);
     assert.deepEqual(errors, []);
@@ -305,4 +380,4 @@ try {
 } finally {
   await browser.close();
 }
-console.log('Desktop archive renderer: offline; real button operations, cancelled dialog, focus, recovery, redacted errors, and safe note hiding during a pending read passed.');
+console.log('Desktop archive renderer: offline; real button operations, cancelled dialog, focus, recovery, redacted errors, and safe note hiding and search clearing during pending SQLite reads passed.');
