@@ -1,9 +1,11 @@
 import type { CanvasToday } from '../../../packages/shared/src/contracts.ts';
+import type { PrepareCalendarDeadline } from './planner.ts';
+import { isLocalDay } from './planner-store.ts';
 
 const path = '/api/owner/today/canvas';
 const dayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
 
-export function wireCanvasToday() {
+export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline) {
   const panel = document.getElementById('canvas-today');
   const status = document.getElementById('today-canvas-status');
   const metadata = document.getElementById('today-canvas-freshness');
@@ -14,7 +16,14 @@ export function wireCanvasToday() {
   let signedIn = false;
   let active: AbortController | null = null;
   let hasDisplayedSync = false;
+  let reviewableSnapshot: CanvasToday | null = null;
+  const invalidateDraftActions = () => {
+    reviewableSnapshot = null;
+    for (const button of list.querySelectorAll<HTMLButtonElement>('[data-canvas-draft]')) button.disabled = true;
+    for (const receipt of list.querySelectorAll('[data-canvas-draft-status]')) receipt.textContent = '';
+  };
   const clearDisplay = () => {
+    reviewableSnapshot = null;
     hasDisplayedSync = false;
     list.replaceChildren();
     metadata.textContent = '';
@@ -42,6 +51,9 @@ export function wireCanvasToday() {
       paused: unscheduled,
     };
     status.textContent = states[snapshot.state];
+    const checkedAt = snapshot.lastSuccess;
+    reviewableSnapshot = snapshot.state === 'current' && checkedAt !== null &&
+      Number.isSafeInteger(checkedAt) && checkedAt > 0 ? snapshot : null;
     list.replaceChildren(...snapshot.deadlines.map(entry => {
       const item = document.createElement('li');
       const title = document.createElement('strong');
@@ -59,6 +71,28 @@ export function wireCanvasToday() {
         source.rel = 'noopener noreferrer';
         item.append(document.createTextNode(' · '), source);
       }
+      const date = entry.due.kind === 'date' ? entry.due.value : null;
+      if (reviewableSnapshot && date && isLocalDay(date) && entry.title.trim() && entry.title.length <= 160) {
+        const actions = document.createElement('div');
+        actions.className = 'draft-controls';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = 'Copy to manual draft';
+        button.setAttribute('aria-label', `Copy to manual draft: ${entry.title}`);
+        button.dataset.canvasDraft = '';
+        const receipt = document.createElement('span');
+        receipt.setAttribute('role', 'status');
+        receipt.setAttribute('data-canvas-draft-status', '');
+        button.addEventListener('click', () => {
+          if (!signedIn || panel.hidden || document.visibilityState !== 'visible' || button.disabled ||
+              reviewableSnapshot !== snapshot || !list.contains(button)) return;
+          const result = prepareDraft(entry.title, date);
+          receipt.textContent = result === 'dirty' ? 'The manual draft has unsaved changes. Nothing was copied.' :
+            result === 'unavailable' ? 'The manual planner is unavailable. Nothing was copied.' : '';
+        });
+        actions.append(button, receipt);
+        item.append(actions);
+      }
       return item;
     }));
   };
@@ -69,6 +103,7 @@ export function wireCanvasToday() {
     const task = new AbortController();
     active = task;
     if (clear) clearDisplay();
+    else invalidateDraftActions();
     refresh.disabled = true;
     status.textContent = 'Checking Canvas deadlines…';
     try {

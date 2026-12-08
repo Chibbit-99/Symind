@@ -302,6 +302,7 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
     assert.equal(allowed(new URL(origin + inboxPath), 'POST'), false);
     const requests = [];
     let blocked = 0;
+    let failToday = false;
     await context.route('**/*', route => {
       const request = route.request();
       const url = new URL(request.url());
@@ -311,6 +312,7 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
         return route.abort();
       }
       if (url.pathname.startsWith('/api/')) requests.push([method, url.pathname, url.search]);
+      if (failToday && method === 'GET' && url.pathname === todayPath) return route.fulfill({ status: 503 });
       return route.continue();
     });
     const page = await context.newPage();
@@ -376,6 +378,37 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
     assert.equal(await todayLink.getAttribute('href'), entry.sourceUrl);
     assert.equal(await todayLink.getAttribute('target'), '_blank');
     assert.equal(await todayLink.getAttribute('rel'), 'noopener noreferrer');
+    const copy = deadline.getByRole('button', { name: `Copy to manual draft: ${movedDeadline.title}`, exact: true });
+    await copy.waitFor();
+    assert.ok(await deadlines.locator('li:has(time[datetime*="T"])').count(), 'Fixture has a timed deadline.');
+    assert.equal(await deadlines.locator('li:has(time[datetime*="T"]) [data-canvas-draft]').count(), 0);
+    const draftForm = page.getByRole('form', { name: 'Add a manual deadline', exact: true });
+    const draftTitle = draftForm.getByLabel('Title', { exact: true });
+    const draftDate = draftForm.getByLabel('Due date', { exact: true });
+    const initialDraft = [await draftTitle.inputValue(), await draftDate.inputValue()];
+    assert.equal(initialDraft[0], '');
+    const previousCopy = await copy.elementHandle();
+    assert.ok(previousCopy);
+    const refreshToday = today.getByRole('button', { name: 'Refresh from Symind', exact: true });
+    const refreshSnapshot = async status => {
+      const response = page.waitForResponse(reply => reply.url() === origin + todayPath && reply.status() === status);
+      await refreshToday.press('Enter');
+      await response;
+    };
+    failToday = true;
+    await refreshSnapshot(503);
+    await today.getByText('Could not refresh Canvas deadlines. The list may be out of date.', { exact: true }).waitFor();
+    assert.equal(await copy.isDisabled(), true);
+    await previousCopy.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    assert.deepEqual([await draftTitle.inputValue(), await draftDate.inputValue()], initialDraft);
+    failToday = false;
+    await refreshSnapshot(200);
+    await today.getByText('Deadlines from the last successful Canvas sync.', { exact: true }).waitFor();
+    await previousCopy.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    assert.deepEqual([await draftTitle.inputValue(), await draftDate.inputValue()], initialDraft);
+    const activeCopy = await copy.elementHandle();
+    assert.ok(activeCopy);
+    await previousCopy.dispose();
 
     await nav.getByRole('link', { name: 'Inbox', exact: true }).press('Enter');
     assert.equal(new URL(page.url()).hash, '#inbox');
@@ -416,6 +449,30 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
         }
       }
     });
+    await nav.getByRole('link', { name: 'Today', exact: true }).press('Enter');
+    await hashIs('#planner');
+    await draftTitle.fill('Other unsaved synthetic work');
+    await draftDate.fill('2027-03-12');
+    await copy.press('Enter');
+    await today.getByText('The manual draft has unsaved changes. Nothing was copied.', { exact: true }).waitFor();
+    assert.deepEqual([await draftTitle.inputValue(), await draftDate.inputValue()], ['Other unsaved synthetic work', '2027-03-12']);
+    await draftTitle.fill('');
+    await draftDate.fill(initialDraft[1]);
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    await copy.evaluate(button => button.scrollIntoView({ block: 'center' }));
+    assert.equal(await copy.evaluate(button => {
+      const box = button.getBoundingClientRect();
+      return box.left >= 0 && box.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth &&
+        button.contains(document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2));
+    }), true);
+    await copy.press('Enter');
+    await page.getByText('Review the copied title and date. Use Add draft to save it manually.', { exact: true }).waitFor();
+    assert.equal(await focused(draftTitle), true);
+    assert.deepEqual([await draftTitle.inputValue(), await draftDate.inputValue()], [movedDeadline.title, movedDeadline.due.value]);
+    assert.equal(await draftForm.getByLabel('Subject (optional)', { exact: true }).inputValue(), '');
+    assert.deepEqual(await page.evaluate(() => globalThis.activityRouteIO), []);
+    assert.deepEqual(routeAttempts, []);
+    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
     await nav.getByRole('link', { name: 'Goals', exact: true }).press('Enter');
     await hashIs('#school-goal');
     assert.equal(await focused(goals), true);
@@ -482,6 +539,9 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
     assert.equal(await review.isVisible(), false);
     assert.equal(await today.isVisible(), false);
     assert.equal(await deadlines.textContent(), '');
+    await activeCopy.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await activeCopy.dispose();
+    assert.equal(await page.locator('#draft-form [name=title]').inputValue(), '');
     assert.equal(await today.locator('#today-canvas-freshness').textContent(), '');
     assert.equal(await history.textContent(), '');
     assert.deepEqual(await page.evaluate(() => globalThis.activityRouteIO), []);
@@ -557,6 +617,6 @@ try {
   assert.equal(receipt.read_at, null);
   await witnessScheduledPlanner(inbox, after);
   assert.deepEqual(inboxState.all(), [receipt]);
-  console.log('Real browser Today and Inbox showed the moved date and one linked unread receipt; locking cleared the display without changing the receipt.');
+  console.log('Real browser Today and Inbox showed the moved date and one linked unread receipt. Date-only review worked offline; stale and dirty copy attempts were refused, and locking cleared the draft without saving or changing the receipt.');
   console.log('Enabled synthetic rehearsal: real local Cron, Workflow and D1 produced exactly one linked deadline move.');
 } finally { db.close(); }
