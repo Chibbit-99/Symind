@@ -5,6 +5,25 @@ import { isLocalDay } from './planner-store.ts';
 const path = '/api/owner/today/canvas';
 const dayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
 
+// Canvas stores the exact UTC instant. Use the same review zone as Today
+// displays; never treat the UTC date or the browser time zone as the goal date.
+export function canvasTimedDraftDate(instant: string, timeZone: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(instant)) return null;
+  const ms = Date.parse(instant);
+  if (!Number.isFinite(ms)) return null;
+  const canonical = new Date(ms).toISOString();
+  if (instant !== canonical && instant !== canonical.replace(/\.000Z$/, 'Z')) return null;
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone, calendar: 'gregory', numberingSystem: 'latn', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).formatToParts(ms);
+    const value = ['year', 'month', 'day'].map(type => parts.find(part => part.type === type)?.value ?? '').join('-');
+    return isLocalDay(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline) {
   const panel = document.getElementById('canvas-today');
   const status = document.getElementById('today-canvas-status');
@@ -17,12 +36,24 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline) {
   let active: AbortController | null = null;
   let hasDisplayedSync = false;
   let reviewableSnapshot: CanvasToday | null = null;
+  let timedReview: { region: HTMLElement; trigger: HTMLButtonElement } | null = null;
+  const closeTimedReview = (restore = false) => {
+    if (!timedReview) return;
+    const { trigger, region } = timedReview;
+    timedReview = null;
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.removeAttribute('aria-controls');
+    region.remove();
+    if (restore && list.contains(trigger)) trigger.focus();
+  };
   const invalidateDraftActions = () => {
+    closeTimedReview();
     reviewableSnapshot = null;
     for (const button of list.querySelectorAll<HTMLButtonElement>('[data-canvas-draft]')) button.disabled = true;
     for (const receipt of list.querySelectorAll('[data-canvas-draft-status]')) receipt.textContent = '';
   };
   const clearDisplay = () => {
+    closeTimedReview();
     reviewableSnapshot = null;
     hasDisplayedSync = false;
     list.replaceChildren();
@@ -71,24 +102,81 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline) {
         source.rel = 'noopener noreferrer';
         item.append(document.createTextNode(' · '), source);
       }
-      const date = entry.due.kind === 'date' ? entry.due.value : null;
-      if (reviewableSnapshot && date && isLocalDay(date) && entry.title.trim() && entry.title.length <= 160) {
+      const timed = entry.due.kind === 'instant';
+      const date = reviewableSnapshot && entry.title.trim() && entry.title.length <= 160
+        ? timed ? canvasTimedDraftDate(entry.due.value, snapshot.timeZone) : entry.due.value : null;
+      if (date && isLocalDay(date)) {
         const actions = document.createElement('div');
         actions.className = 'draft-controls';
         const button = document.createElement('button');
         button.type = 'button';
-        button.textContent = 'Copy to manual draft';
-        button.setAttribute('aria-label', `Copy to manual draft: ${entry.title}`);
+        button.textContent = timed ? 'Review date-only draft' : 'Copy to manual draft';
+        button.setAttribute('aria-label', `${button.textContent}: ${entry.title}`);
+        if (timed) button.setAttribute('aria-expanded', 'false');
         button.dataset.canvasDraft = '';
         const receipt = document.createElement('span');
         receipt.setAttribute('role', 'status');
         receipt.setAttribute('data-canvas-draft-status', '');
-        button.addEventListener('click', () => {
-          if (!signedIn || panel.hidden || document.visibilityState !== 'visible' || button.disabled ||
-              reviewableSnapshot !== snapshot || !list.contains(button)) return;
+        const canReview = () => signedIn && !panel.hidden && document.visibilityState === 'visible' &&
+          !button.disabled && reviewableSnapshot === snapshot && list.contains(button);
+        const copyDraft = (feedback: HTMLElement) => {
           const result = prepareDraft(entry.title, date);
-          receipt.textContent = result === 'dirty' ? 'The manual draft has unsaved changes. Nothing was copied.' :
+          feedback.textContent = result === 'dirty' ? 'The manual draft has unsaved changes. Nothing was copied.' :
             result === 'unavailable' ? 'The manual planner is unavailable. Nothing was copied.' : '';
+          return result === 'prepared';
+        };
+        button.addEventListener('click', () => {
+          if (!canReview()) return;
+          if (!timed) {
+            copyDraft(receipt);
+            return;
+          }
+          if (timedReview?.trigger === button) {
+            closeTimedReview(true);
+            return;
+          }
+          closeTimedReview();
+          const region = document.createElement('section');
+          region.id = 'canvas-timed-draft-review';
+          region.className = 'desk-feed-card';
+          region.setAttribute('aria-labelledby', 'canvas-timed-draft-heading');
+          const heading = document.createElement('h4');
+          heading.id = 'canvas-timed-draft-heading';
+          heading.textContent = 'Review date-only draft';
+          const sourceTime = document.createElement('p');
+          const shownTime = document.createElement('span');
+          shownTime.textContent = `Canvas due time shown in ${snapshot.timeZone}: ${due.textContent}.`;
+          const exactTime = document.createElement('time');
+          exactTime.dateTime = entry.due.value;
+          exactTime.textContent = entry.due.value;
+          sourceTime.append(shownTime, ' Exact UTC time: ', exactTime);
+          const conversion = document.createElement('p');
+          conversion.id = 'canvas-timed-draft-date';
+          conversion.textContent = `Use ${date} as the manual due date. The due time, time zone and source link will not be copied. Nothing is saved until you choose Add draft.`;
+          const controls = document.createElement('div');
+          controls.className = 'draft-controls';
+          const cancel = document.createElement('button');
+          cancel.type = 'button';
+          cancel.textContent = 'Cancel review';
+          const confirm = document.createElement('button');
+          confirm.type = 'button';
+          confirm.textContent = 'Copy date-only to draft';
+          confirm.setAttribute('aria-describedby', conversion.id);
+          const feedback = document.createElement('p');
+          feedback.setAttribute('role', 'status');
+          controls.append(cancel, confirm);
+          region.append(heading, sourceTime, conversion, controls, feedback);
+          const review = { region, trigger: button };
+          timedReview = review;
+          button.setAttribute('aria-expanded', 'true');
+          button.setAttribute('aria-controls', region.id);
+          item.append(region);
+          const stillCurrent = () => timedReview === review && canReview() && item.contains(region);
+          cancel.addEventListener('click', () => { if (stillCurrent()) closeTimedReview(true); });
+          confirm.addEventListener('click', () => {
+            if (stillCurrent() && copyDraft(feedback)) closeTimedReview();
+          });
+          cancel.focus();
         });
         actions.append(button, receipt);
         item.append(actions);
