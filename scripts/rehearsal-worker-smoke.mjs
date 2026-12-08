@@ -49,7 +49,7 @@ function nextUtcNoon(after) {
 
 async function setupThroughOwnerUI(db) {
   const executablePath = process.env.SYMIND_SMOKE_CHROMIUM;
-  const browser = await chromium.launch({ ...(executablePath ? { executablePath } : { channel: 'chrome' }),
+  const browser = await chromium.launch({ ...(executablePath ? { executablePath, chromiumSandbox: true } : { channel: 'chrome' }),
     headless: true, timeout: 20_000 });
   try {
     const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC', viewport: { width: 320, height: 780 } });
@@ -711,6 +711,150 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
   } finally { await browser.close(); }
 }
 
+async function witnessDisconnectWithReceivedSnapshot(db, previous) {
+  const executablePath = process.env.SYMIND_SMOKE_CHROMIUM;
+  const browser = await chromium.launch({ ...(executablePath ? { executablePath, chromiumSandbox: true } : { channel: 'chrome' }),
+    headless: true, timeout: 20_000 });
+  const connection = '/api/owner/connections/canvas';
+  const login = '/api/owner/login';
+  const changes = [];
+  const denied = [];
+  const errors = [];
+  const graph = () => ({
+    connection: { ...db.prepare("SELECT enabled, config_revision, encrypted_config FROM connections WHERE id = 'canvas-pilot'").get() },
+    goal: { ...db.prepare("SELECT status, next_run_at, revision FROM goals WHERE id = 'canvas-school-day'").get() },
+    cache: db.prepare('SELECT count(*) AS n FROM canvas_working_cache').get().n,
+    inbox: db.prepare('SELECT * FROM inbox_items ORDER BY id').all(),
+    activity: db.prepare('SELECT * FROM run_history ORDER BY id').all(),
+  });
+  try {
+    const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC',
+      viewport: { width: 320, height: 780 } });
+    await context.route('**/*', route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin === origin && (request.method() === 'GET' ||
+          (request.method() === 'POST' && [login, connection].includes(url.pathname)))) return route.continue();
+      denied.push(request.method());
+      return route.abort();
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8_000);
+    page.on('pageerror', error => errors.push(error.name));
+    await page.addInitScript(path => {
+      const original = window.fetch;
+      const probe = { armed: false, release: null, returned: false, snapshot: null, storage: [] };
+      globalThis.disconnectProbe = probe;
+      window.fetch = async (...args) => {
+        const hold = args[0] === path && probe.armed;
+        if (hold) probe.armed = false;
+        const response = await original(...args);
+        if (hold) {
+          // Chrome has already fetched the genuine Worker body. Pause only
+          // its delivery to the old UI task, even if its controller is aborted.
+          const json = response.json.bind(response);
+          response.json = async () => {
+            const received = await json();
+            probe.snapshot = received;
+            await new Promise(resolve => { probe.release = resolve; });
+            probe.returned = true;
+            return received;
+          };
+        }
+        return response;
+      };
+    }, todayPath);
+    await page.goto(origin);
+    const bootstrap = [connection, goalPath, todayPath, inboxPath, activityPath].map(path => page.waitForResponse(origin + path));
+    await page.getByLabel('Owner access token').evaluate((input, synthetic) => { input.value = synthetic; }, token);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+    for (const response of await Promise.all(bootstrap)) {
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    }
+    await page.locator('#draft-form fieldset:enabled').waitFor();
+    const title = page.locator('#draft-form [name=title]');
+    await title.fill('Synthetic unsent draft survives Disconnect');
+    const today = page.getByRole('region', { name: 'Canvas deadlines', exact: true });
+    const pageBody = page.locator('#today-canvas-deadlines');
+    const original = pageBody.getByRole('link', { name: 'Open in Canvas', exact: true });
+    assert.ok((await original.evaluateAll(nodes => nodes.map(node => node.href))).includes(previous.sourceUrl));
+    const inbox = page.locator('#inbox-items');
+    const activity = page.locator('#activity-items');
+    const retained = [await inbox.innerHTML(), await activity.innerHTML()];
+    assert.ok(retained[0].includes('Deadline moved:') && retained[1].includes('No deadline changes'));
+    const before = graph();
+    assert.equal(before.cache, 1);
+    assert.equal(before.goal.status, 'active');
+    assert.equal(before.inbox[0].read_at, null);
+
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      changes.push(`${request.method()} ${path}`);
+      if (request.method() === 'POST') assert.deepEqual(request.postDataJSON(), { action: 'remove' });
+    });
+    await page.evaluate(() => {
+      const probe = globalThis.disconnectProbe;
+      const transaction = IDBDatabase.prototype.transaction;
+      const open = IDBFactory.prototype.open;
+      IDBDatabase.prototype.transaction = function (...args) {
+        probe.storage.push('transaction'); return transaction.apply(this, args);
+      };
+      IDBFactory.prototype.open = function (...args) {
+        probe.storage.push('open'); return open.apply(this, args);
+      };
+      probe.armed = true;
+    });
+    await today.getByRole('button', { name: 'Refresh from Symind', exact: true }).press('Enter');
+    await page.waitForFunction(() => typeof globalThis.disconnectProbe.release === 'function');
+    const response = await page.evaluate(() => globalThis.disconnectProbe.snapshot);
+    assert.deepEqual(response.deadlines.find(row => row.title === previous.title), previous);
+    assert.ok(response.lastSuccess > 0);
+    assert.deepEqual(changes, [`GET ${todayPath}`]);
+
+    const disconnected = page.waitForResponse(res => res.url() === origin + todayPath && res.request().method() === 'GET');
+    let prompt = '';
+    page.once('dialog', dialog => { prompt = dialog.message(); return dialog.accept(); });
+    await page.getByRole('button', { name: 'Disconnect Canvas', exact: true }).press('Enter');
+    assert.match(prompt, /Disconnect Canvas from Symind\?/);
+    const fresh = await disconnected;
+    assert.equal(fresh.status(), 200);
+    assert.equal(fresh.headers()['x-symind-mode'], 'synthetic-rehearsal');
+    const snapshot = await fresh.json();
+    assert.equal(snapshot.state, 'disconnected');
+    assert.equal(snapshot.lastSuccess, null);
+    assert.deepEqual(snapshot.deadlines, []);
+    const cleared = today.getByText('No Canvas feed connected. Add one in Connections.', { exact: true });
+    await cleared.waitFor();
+    await page.getByText(/^Canvas disconnected\. Synced deadlines were cleared from Today/).waitFor();
+    await page.evaluate(() => globalThis.disconnectProbe.release());
+    await page.waitForFunction(() => globalThis.disconnectProbe.returned);
+
+    // The stale result cannot add old affordances back to the still-signed-in tab.
+    assert.equal(await cleared.isVisible(), true);
+    assert.equal(await pageBody.textContent(), '');
+    assert.equal(await today.locator('#today-canvas-freshness').textContent(), '');
+    assert.equal(await today.locator('[data-canvas-draft]').count(), 0);
+    assert.equal(await today.getByRole('link').count(), 0);
+    assert.equal(await title.inputValue(), 'Synthetic unsent draft survives Disconnect');
+    assert.deepEqual([await inbox.innerHTML(), await activity.innerHTML()], retained);
+    assert.deepEqual(graph(), {
+      ...before,
+      connection: { enabled: 0, config_revision: before.connection.config_revision + 1, encrypted_config: null },
+      goal: { status: 'paused', next_run_at: null, revision: before.goal.revision + 1 },
+      cache: 0,
+    });
+    assert.deepEqual(changes.toSorted(), [`GET ${connection}`, `GET ${goalPath}`, `GET ${todayPath}`,
+      `GET ${todayPath}`, `POST ${connection}`].toSorted());
+    assert.deepEqual(await page.evaluate(() => globalThis.disconnectProbe.storage), []);
+    assert.deepEqual(denied, []);
+    assert.deepEqual(errors, []);
+    console.log('Local scheduled Canvas: actual old Today body released after explicit Disconnect did not resurrect deadlines, links or copy actions; history, Inbox and unsent draft stayed intact.');
+  } finally {
+    await browser.close();
+  }
+}
+
 const chemistryFrom = json => json.deadlines.find(row => row.title.startsWith('Synthetic chemistry notes'));
 try {
   await runAt(switchAt - quarter, 'baseline');
@@ -774,5 +918,7 @@ try {
   await witnessScheduledPlanner(inbox, after);
   assert.deepEqual(inboxState.all(), [receipt]);
   console.log('Real browser Today and Inbox showed the moved date and one linked unread receipt. Date-only and confirmed timed-to-date drafts worked offline; stale and dirty copy attempts were refused, and locking cleared the draft without saving or changing the receipt.');
+  await witnessDisconnectWithReceivedSnapshot(db, after);
+  assert.deepEqual(inboxState.all(), [receipt]);
   console.log('Enabled synthetic rehearsal: real local Cron, Workflow and D1 produced exactly one linked deadline move.');
 } finally { db.close(); }
