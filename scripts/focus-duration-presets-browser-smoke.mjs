@@ -12,8 +12,8 @@ if (!token) throw new Error('A synthetic local test token is required.');
 const executablePath = process.env.SYMIND_SMOKE_CHROMIUM;
 const browser = await chromium.launch({ ...(executablePath ? { executablePath } : { channel: 'chrome' }),
   headless: true, timeout: 20_000 });
-try {
-  const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC',
+async function witness(colorScheme) {
+  const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC', colorScheme,
     viewport: { width: 320, height: 780 } });
   const blocked = [];
   await context.route('**/*', route => {
@@ -58,6 +58,72 @@ try {
   const start = focus.getByRole('button', { name: 'Start focus timer', exact: true });
   const pause = focus.getByRole('button', { name: 'Pause focus timer', exact: true });
   const reset = focus.getByRole('button', { name: 'Reset focus timer', exact: true });
+  const hasFocus = control => control.evaluate(el => el === document.activeElement && el.matches(':focus-visible'));
+  await page.evaluate(scheme => {
+    document.documentElement.style.fontSize = '200%';
+    if (scheme === 'dark') document.documentElement.style.fontFamily = 'DejaVu Sans';
+  }, colorScheme);
+  const measure = () => focus.evaluate(section => {
+    const form = section.querySelector('form');
+    const controls = [...form.querySelectorAll('button:not([hidden])')];
+    // Turn only the mobile timer block off briefly to measure the identical
+    // accessible controls with their previous styling in this viewport.
+    const stylesheet = [...document.styleSheets].find(sheet => sheet.href?.endsWith('/style.css'));
+    const media = [...stylesheet.cssRules].find(rule => rule instanceof CSSMediaRule &&
+      [...rule.cssRules].some(child => child.selectorText === '#focus-timer button'));
+    const query = media.media.mediaText;
+    const scope = section.getBoundingClientRect();
+    const capture = () => controls.map(el => {
+      const box = el.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      const text = document.createRange();
+      text.selectNodeContents(el);
+      const contained = box.left >= scope.left && box.right <= scope.right &&
+        [...text.getClientRects()].every(r => r.left >= box.left && r.right <= box.right);
+      return { h: box.height, w: box.width, x: box.left, y: box.top - scope.top, r: style.borderRadius,
+        foreground: style.color, background: style.backgroundColor, contained };
+    });
+    const actual = capture();
+    media.media.mediaText = 'not all';
+    try { return { actual, previous: capture() }; }
+    finally { media.media.mediaText = query; }
+  });
+  const luminance = value => {
+    const srgb = value.match(/\d+(?:\.\d+)?/g).slice(0, 3).map(v => Number(v) / 255);
+    const [r, g, b] = srgb.map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const checkContrast = (foreground, background) => {
+    const a = luminance(foreground);
+    const b = luminance(background);
+    assert.ok((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 4.5);
+  };
+  const { actual, previous } = await measure();
+  assert.deepEqual(actual.map(x => x.contained), Array(actual.length).fill(true));
+  assert.ok(actual.every(x => x.h >= 39 && x.r === '6px'));
+  assert.ok(actual.at(-3).h + actual.at(-2).h + actual.at(-1).h <
+    (previous.at(-3).h + previous.at(-2).h + previous.at(-1).h) * 0.7);
+  checkContrast(actual[0].foreground, actual[0].background);
+  checkContrast(actual[2].foreground, actual[2].background);
+  checkContrast(actual.at(-3).foreground, actual.at(-3).background);
+  assert.notEqual(actual[0].background, actual[2].background, 'The chosen duration has a visible pressed style.');
+  assert.notEqual(actual.at(-3).background, actual.at(-2).background, 'Start and disabled Pause must read differently.');
+  console.log('320px/200%% %s focus controls (before → after heights): %s', colorScheme,
+    previous.slice(-3).map((row, i) => `${Math.round(row.h)}→${Math.round(actual.at(i - 3).h)}px`).join(', '));
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await page.evaluate(() => {
+    document.documentElement.style.removeProperty('font-size');
+    document.documentElement.style.removeProperty('font-family');
+  });
+  const desktop = await measure();
+  assert.deepEqual(desktop.actual, desktop.previous, 'Mobile timer styling must not change the desktop layout.');
+  await page.setViewportSize({ width: 320, height: 780 });
+  await page.evaluate(scheme => {
+    document.documentElement.style.fontSize = '200%';
+    if (scheme === 'dark') document.documentElement.style.fontFamily = 'DejaVu Sans';
+  }, colorScheme);
+  const startHandle = await start.elementHandle();
+  const pauseHandle = await pause.elementHandle();
   assert.equal(await twentyFive.getAttribute('aria-pressed'), 'true');
   await minutes.fill('7');
   assert.deepEqual(await presets.getByRole('button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-pressed'))),
@@ -74,6 +140,13 @@ try {
   assert.equal(await time.textContent(), '05:00', 'A preset must not start the timer.');
 
   await start.press('Enter');
+  assert.equal(await hasFocus(pause), true);
+  const pauseContrast = await pause.evaluate(el => {
+    const css = getComputedStyle(el);
+    return [css.color, css.backgroundColor, css.outlineColor, css.outlineStyle];
+  });
+  checkContrast(pauseContrast[0], pauseContrast[1]);
+  assert.equal(pauseContrast[3], 'solid');
   await page.clock.fastForward(30_000);
   assert.equal(await time.textContent(), '04:30');
   assert.equal(await fifteen.isDisabled(), true);
@@ -84,7 +157,19 @@ try {
   await twentyFive.dispatchEvent('click');
   await page.clock.fastForward(35_000);
   assert.equal(await time.textContent(), '04:30', 'A preset must not replace or resume a paused timer.');
+  const resume = focus.getByRole('button', { name: 'Resume focus timer', exact: true });
+  assert.equal(await hasFocus(resume), true);
+  await page.keyboard.press('Enter');
+  assert.equal(await hasFocus(pause), true);
+  await page.clock.fastForward(15_000);
+  assert.equal(await time.textContent(), '04:15');
+  await page.keyboard.press('Enter');
+  assert.equal(await hasFocus(resume), true);
+  assert.equal(await startHandle.evaluate(el => el.textContent), 'Resume focus timer');
+  assert.equal(await pauseHandle.isDisabled(), true);
   await reset.press('Enter');
+  assert.equal(await hasFocus(reset), true);
+  assert.equal(await time.textContent(), '05:00');
   await fifteen.press('Enter');
   assert.equal(await time.textContent(), '15:00');
   assert.equal(await fifteen.getAttribute('aria-pressed'), 'true');
@@ -112,7 +197,11 @@ try {
   assert.deepEqual(requests, []);
   assert.deepEqual(blocked, []);
   assert.deepEqual(errors, []);
-  console.log('Offline Chromium focus durations: keyboard and 320px layout, no implicit countdown, active/paused/break/lock protections, zero network or storage calls.');
+  await context.close();
+}
+try {
+  for (const theme of ['light', 'dark']) await witness(theme);
+  console.log('Offline Chromium Focus timer: Lab mobile controls, both themes at 320px/200%, unchanged desktop geometry, exact keyboard start/pause/resume/reset/break/lock and zero network or storage calls.');
 } finally {
   await browser.close();
 }

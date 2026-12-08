@@ -456,6 +456,24 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
 #draft-groups li { border-top: 1px solid var(--line); padding: .7rem .25rem; overflow-wrap: anywhere; }
 .draft-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .85rem; margin-top: .25rem; }
 
+/* Match the Lab's primary and outlined study actions without crowding the mobile countdown. */
+@media (max-width: 580px) {
+  #focus-timer .draft-controls { gap: 8px; margin-block: 8px; }
+  #focus-timer button {
+    min-block-size: 39px; margin: 0; padding: 6px 10px;
+    border-color: var(--field-edge); border-radius: var(--desk-radius-md); background: var(--surface);
+    font-size: .85rem; font-weight: 700; line-height: 1.25; overflow-wrap: anywhere;
+  }
+  #focus-timer button:enabled:hover { border-color: var(--accent); }
+  #focus-timer button[aria-pressed="true"] {
+    border-color: var(--accent); background: var(--accent-soft); color: var(--accent-ink);
+  }
+  #focus-timer :is(button[type="submit"]:enabled, #focus-pause:enabled) {
+    border-color: var(--accent); background: var(--accent); color: var(--on-accent);
+  }
+  #focus-timer :is(button[type="submit"]:enabled, #focus-pause:enabled):hover { text-decoration: underline; }
+}
+
 /* UI Lab interior headings, cards and divided feed rows (real owner data only). */
 .owner.desk-feed { margin-block: 27px; padding: 0; border: 0; background: transparent; }
 .desk-feed-heading { margin-block-end: 23px; }
