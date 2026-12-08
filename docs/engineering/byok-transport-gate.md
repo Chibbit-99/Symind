@@ -8,6 +8,28 @@ From a source checkout, run `node scripts/byok-offline-check.mjs` with Node 24 o
 
 A passing report covers the narrow non-streamed text subset only. It does not check a real model, live endpoint, connection or billing, free-tier eligibility, or the transport gate below.
 
+## Free preset review
+
+Checked provider documents on 8 December 2026. No preset is approved for
+Symind's general audience, which can include high-school students.
+
+- **GroqCloud:** The [Services Agreement](https://console.groq.com/docs/legal/services-agreement)
+  requires people accessing or using its cloud service to be 18 or older.
+  Its customer-app provisions put compliance for minor-facing apps on the
+  customer; they do not establish eligibility for a student-owned key.
+  [Groq's data guide](https://console.groq.com/docs/your-data) describes
+  retention exceptions for reliability and abuse investigations even for inference.
+- **OpenRouter:** The [Terms of Service](https://openrouter.ai/terms) require
+  users to be 18 or older. Its [privacy policy](https://openrouter.ai/privacy)
+  distinguishes OpenRouter's own no-training policy from upstream model
+  providers' separate retention and training practices.
+
+A free quota is not clearance to use a provider. Before approving any preset,
+verify the intended audience, the exact model and route in the intended region,
+processing and retention terms, and the free limits. Do not send learner data,
+enable either preset, or fall back to paid inference. Keep the no-AI path
+usable; the custom OpenAI- and Anthropic-compatible wire checks are synthetic only.
+
 ## Required before sending anything
 
 1. **Bind the credential to one approved operation.** A server-controlled profile revision names the exact canonical HTTPS origin (including effective port), base path and final operation path, protocol, and authentication/version contract. Bind a server-only secret reference to that revision, not to a browser-supplied URL, bare hostname or display name. The caller selects only an authorized profile. Require reapproval and a binding check when the destination, path, protocol, or authentication contract changes; a pending or revoked revision cannot use an old key. Use [Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/) for any eventual Worker-held provider key. Keep the key out of the browser, D1, URLs and exported config.
