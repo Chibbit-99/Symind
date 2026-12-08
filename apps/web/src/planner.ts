@@ -575,15 +575,19 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       title.focus();
       return 'Date copied to the blank study block form. Nothing was added.';
     },
-    prepare(slot: Pick<StudyBlock, 'day' | 'start' | 'end'>): 'prepared' | 'dirty' | 'unavailable' {
+    prepare(slot: Pick<StudyBlock, 'day' | 'start' | 'end'>, inspectedTitle?: string): 'prepared' | 'dirty' | 'unavailable' {
       if (!db || busy || panel.hidden || fieldset.disabled) return 'unavailable';
       // Preserve all manual/prepared values, including partially typed native inputs.
-      if (title.value !== '' || day.value !== initialDay || start.value !== '' || end.value !== '' ||
+      if ((inspectedTitle !== undefined && (editing || copySource || restoring)) ||
+        title.value !== '' || day.value !== initialDay || start.value !== '' || end.value !== '' ||
         [day, start, end].some(input => input.validity.badInput)) return 'dirty';
       day.value = slot.day;
       start.value = slot.start;
       end.value = slot.end;
-      status.textContent = 'Review the times and add a title. Use Add study block when ready.';
+      if (inspectedTitle !== undefined) title.value = inspectedTitle;
+      status.textContent = inspectedTitle === undefined
+        ? 'Review the times and add a title. Use Add study block when ready.'
+        : 'Review the copied title, date and times. Use Add study block when ready.';
       title.focus();
       return 'prepared';
     },
@@ -983,7 +987,8 @@ function wirePlannerCopyDetails(panel: HTMLElement, prefix: 'manual-planner-insp
         (completed ? 'Completed' : snoozedUntil ? `Snoozed until ${snoozedUntil}` : 'Open'));
       const blockRows = copy.blocks.map(({ title, day, start, end }) => `${title} · ${day} · ${start}–${end}`);
       deadlines.replaceChildren(...renderPlannerCopyRows(deadlineRows));
-      blocks.replaceChildren(...renderPlannerCopyRows(blockRows));
+      const displayedBlocks = renderPlannerCopyRows(blockRows);
+      blocks.replaceChildren(...displayedBlocks);
       const moreDeadlineCount = copy.deadlineCount - deadlineRows.length;
       const moreBlockCount = copy.blockCount - blockRows.length;
       moreDeadlines.textContent = moreDeadlineCount ? `${moreDeadlineCount} more deadline(s) not shown.` : '';
@@ -991,11 +996,13 @@ function wirePlannerCopyDetails(panel: HTMLElement, prefix: 'manual-planner-insp
       hours.textContent = copy.preferredStudyHours
         ? `Preferred study hours in the file: ${copy.preferredStudyHours.start}–${copy.preferredStudyHours.end}.`
         : 'No preferred study hours in the file.';
+      return displayedBlocks;
     },
   };
 }
 
-function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlines) {
+function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlines,
+  prepareBlock: (block: ManualPlannerInspection['blocks'][number]) => string) {
   const chooser = panel.querySelector<HTMLInputElement>('#manual-planner-inspect-file');
   const dismiss = panel.querySelector<HTMLButtonElement>('#manual-planner-inspect-clear');
   const status = panel.querySelector<HTMLElement>('#manual-planner-inspect-status');
@@ -1068,7 +1075,21 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (current !== generation || panel.hidden) return;
       const copy = inspectManualPlannerCopy(bytes);
-      details.draw(copy);
+      const blockRows = details.draw(copy);
+      copy.blocks.forEach((block, index) => {
+        const row = blockRows[index];
+        if (!row) return;
+        const draft = document.createElement('button');
+        draft.type = 'button';
+        draft.textContent = 'Copy to new block draft';
+        draft.setAttribute('aria-label', `Copy to new block draft: ${block.title} · ${block.day} · ${block.start}–${block.end}`);
+        draft.addEventListener('click', event => {
+          if (!event.isTrusted || current !== generation || sending || reviewed || panel.hidden || result.hidden ||
+              document.visibilityState !== 'visible' || !result.contains(draft) || draft.closest('[hidden], [inert]')) return;
+          status.textContent = prepareBlock(block);
+        });
+        row.append(' · ', draft);
+      });
       picks = copy.deadlines.map(({ title, subject, dueDate }, index) => {
         const details = { title, subject, dueDate };
         const label = document.createElement('label');
@@ -2270,6 +2291,12 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
         updateCleanupControls();
       }
     }
+  }, block => {
+    const outcome = !store || opening || busy || !agendaTasksReady
+      ? 'unavailable' : studyBlocks?.prepare(block, block.title);
+    return outcome === 'prepared' ? 'Copied to the new study block form. Nothing was added.' :
+      outcome === 'dirty' ? 'Finish or clear your study block draft first. Nothing was changed.' :
+        'The manual study block form is unavailable. Nothing was changed.';
   });
 
   const clearRestore = wireManualPlannerRestore(panel, async bytes => {
