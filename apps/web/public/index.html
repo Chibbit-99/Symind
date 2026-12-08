@@ -257,6 +257,19 @@
               <button id="practice-target-add" type="button" disabled>Completed one</button>
               <button id="practice-target-undo" type="button" disabled>Undo one</button>
             </div>
+            <button id="practice-target-edit" type="button" aria-expanded="false"
+              aria-controls="practice-target-adjust-form">Adjust target count</button>
+            <form id="practice-target-adjust-form" aria-label="Adjust practice target count" autocomplete="off" novalidate hidden>
+              <label for="practice-target-adjust-count">New target count</label>
+              <p id="practice-target-adjust-help">Keep all recorded repetitions. An equal count makes the target complete.</p>
+              <input id="practice-target-adjust-count" type="number" min="1" max="30" step="1" required autocomplete="off"
+                aria-describedby="practice-target-adjust-help practice-target-adjust-error">
+              <p id="practice-target-adjust-error" role="status"></p>
+              <div class="draft-controls">
+                <button type="submit">Apply target count</button>
+                <button id="practice-target-adjust-cancel" type="button">Cancel target adjustment</button>
+              </div>
+            </form>
           </div>
           <p id="practice-target-status" role="status"></p>
           <button id="practice-target-clear" type="button">Clear target</button>

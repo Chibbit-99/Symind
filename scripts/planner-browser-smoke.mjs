@@ -7893,6 +7893,12 @@ try {
     const clear = practice.getByRole('button', { name: 'Clear target', exact: true });
     const label = practicePage.locator('#practice-target-label');
     const status = practicePage.locator('#practice-target-status');
+    const editCount = practice.getByRole('button', { name: 'Adjust target count', exact: true });
+    const adjust = practice.getByRole('form', { name: 'Adjust practice target count', exact: true });
+    const adjustedCount = adjust.getByRole('spinbutton', { name: 'New target count', exact: true });
+    const applyCount = adjust.getByRole('button', { name: 'Apply target count', exact: true });
+    const cancelCount = adjust.getByRole('button', { name: 'Cancel target adjustment', exact: true });
+    const countError = practicePage.locator('#practice-target-adjust-error');
     const titleText = '<b>' + 'W'.repeat(110) + '</b>';
     const waitForStudyReady = async () => {
       await practicePage.getByText('Manual deadlines in this browser: 0 of 200 saved, including completed and snoozed. Last loaded count.',
@@ -7926,6 +7932,10 @@ try {
       assert.equal(await practicePage.locator('#practice-target-active').isVisible(), false);
       assert.equal(await repeatInDom.count(), 0);
       assert.equal(await practicePage.locator('#practice-target-progress').getAttribute('value'), '0');
+      assert.equal(await practicePage.locator('#practice-target-adjust-form').isVisible(), false);
+      assert.equal(await practicePage.locator('#practice-target-adjust-count').inputValue(), '');
+      assert.equal(await countError.textContent(), '');
+      assert.equal(await practicePage.locator('#practice-target-edit').getAttribute('aria-expanded'), 'false');
     };
 
     await practicePage.goto(origin);
@@ -8003,11 +8013,69 @@ try {
       assert.equal(await practicePage.locator('#focus-time').textContent(), '25:00');
       assert.equal(await practicePage.locator('#quick-review-card').isVisible(), false);
 
+      await add.press('Enter');
+      await add.press('Enter');
+      await status.getByText('2 of 2 repetitions recorded. Target reached.', { exact: true }).waitFor();
+      await practicePage.keyboard.press('Tab');
+      await assertFocused(repeat);
+      await practicePage.keyboard.press('Tab');
+      await assertFocused(editCount);
+      await practicePage.keyboard.press('Enter');
+      await assertFocused(adjustedCount);
+      assert.equal(await editCount.getAttribute('aria-expanded'), 'true');
+      assert.equal(await adjustedCount.inputValue(), '2');
+      assert.equal(await adjustedCount.getAttribute('min'), '2');
+      assert.equal(await undo.isDisabled(), true);
+      assert.equal(await repeat.isDisabled(), true);
+      await undo.dispatchEvent('click');
+      await repeat.dispatchEvent('click');
+      assert.equal(await meter.getAttribute('value'), '2');
+      await adjustedCount.fill('1');
+      await applyCount.press('Enter');
+      await assertFocused(adjustedCount);
+      assert.equal(await adjustedCount.getAttribute('aria-invalid'), 'true');
+      assert.match(await adjustedCount.getAttribute('aria-describedby'), /practice-target-adjust-error/);
+      assert.equal(await countError.textContent(), 'Enter a whole target from 2 to 30. Recorded repetitions will not change.');
+      assert.equal(await meter.getAttribute('max'), '2');
+      assert.equal(await meter.getAttribute('value'), '2');
+
+      await adjustedCount.fill('4');
+      await cancelCount.press('Enter');
+      await assertFocused(editCount);
+      assert.equal(await adjust.isVisible(), false);
+      assert.equal(await meter.getAttribute('max'), '2');
+      assert.equal(await meter.getAttribute('value'), '2');
+      assert.equal(await countError.textContent(), '');
+      await editCount.press('Enter');
+      await assertNarrowOwnerReflow(practicePage, [practice, adjust]);
+      assert.equal(await adjustedCount.inputValue(), '2');
+      await adjustedCount.fill('4');
+      await applyCount.press('Enter');
+      await status.getByText('2 of 4 repetitions recorded.', { exact: true }).waitFor();
+      await assertFocused(editCount);
+      assert.equal(await label.textContent(), titleText);
+      assert.equal(await meter.getAttribute('max'), '4');
+      assert.equal(await meter.getAttribute('value'), '2');
+      assert.equal(await add.isEnabled(), true);
+      assert.equal(await repeatInDom.count(), 0);
+      await editCount.press('Enter');
+      await adjustedCount.fill('2');
+      await applyCount.press('Enter');
+      await status.getByText('2 of 2 repetitions recorded. Target reached.', { exact: true }).waitFor();
+      await assertFocused(editCount);
+      assert.equal(await meter.getAttribute('value'), '2', 'Equality completes the target without recording another repetition.');
+      assert.equal(await add.isDisabled(), true);
+      assert.equal(await repeat.isEnabled(), true);
+      assert.equal(await practicePage.locator('#focus-time').textContent(), '25:00');
+      assert.equal(await practicePage.locator('#quick-review-card').isVisible(), false);
+
       await clear.press('Enter');
       await assertPracticeEmpty();
       await assertFocused(activityTitle);
       await startTarget();
       await add.press('Enter');
+      await editCount.press('Enter');
+      await adjustedCount.fill('6');
       await practicePage.evaluate(() => {
         window.dispatchEvent(new PageTransitionEvent('pagehide'));
       });
@@ -8018,6 +8086,8 @@ try {
       await add.press('Enter');
       const lockedRepeat = await repeat.elementHandle();
       assert.ok(lockedRepeat);
+      await editCount.press('Enter');
+      await adjustedCount.fill('6');
       await practicePage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
       await assertOwnerPresentationCleared(practicePage);
       await lockedRepeat.evaluate(button => button.click());
@@ -8049,7 +8119,7 @@ try {
     await assertOwnerPresentationCleared(practicePage);
     await assertPracticeEmpty();
     assert.deepEqual(outsidePractice, []);
-    console.log('Browser practice target: 320px, offline keyboard progress, undo and explicit repeat, stale refusal, lifecycle clear, zero HTTP or IndexedDB.');
+    console.log('Browser practice target: 320px, offline keyboard progress, undo, repeat and explicit target adjustment, below-progress refusal, equality, lifecycle clear, zero HTTP or IndexedDB.');
   } finally {
     await practiceContext.close();
   }
