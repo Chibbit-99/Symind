@@ -37,9 +37,16 @@ service, AI key or fixture host is needed.
   take [up to 15 minutes](https://developers.cloudflare.com/workers/configuration/cron-triggers/)
   to take effect. Allow time for propagation before the first goal.
 - The owner deploys the disposable Worker manually using the private config.
-  Before signing in, verify that `/api/health` responds with
-  `X-Symind-Mode: synthetic-rehearsal` and an unauthenticated
-  `/api/owner/inbox` returns 401. Stop if either check differs.
+  Check both layers at the exact rehearsal address:
+  1. Without access through the outer policy, verify the request is denied or
+     challenged before it reaches Symind.
+  2. In an authorized browser that has passed that policy but is still signed
+     out of Symind, verify that `/api/health` includes
+     `X-Symind-Mode: synthetic-rehearsal`, `/api/owner/session` reports
+     `{"authenticated":false}`, and `/api/owner/inbox` returns Symind's
+     `401` JSON response. An outer-policy denial does not verify the app's
+     sign-in. Stop if either layer differs; do not disable the access gate
+     to run the app check.
 
 ## Test the whole loop
 
