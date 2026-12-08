@@ -482,6 +482,10 @@ function prepareStudyWeekBatch(
   return { kind: 'added', blocks: result };
 }
 
+export type ManualRestoreDestination = { kind: 'empty' | 'occupied'; checkedAt: number };
+const countManualPlannerKeys = (table: IDBObjectStore) =>
+  ['drafts', studyBlocksKey, studyHoursKey].map(key => table.count(key));
+
 type ManualPlannerRestore =
   | { kind: 'empty' }
   | { kind: 'occupied' }
@@ -490,6 +494,7 @@ type ManualPlannerRestore =
 export function openDraftStore(factory: IDBFactory): Promise<{
   read: () => Promise<DraftTask[]>;
   prepareManualCopy: () => Promise<ReturnType<typeof plannerCopyFromKeys>>;
+  checkManualRestoreDestination: () => Promise<ManualRestoreDestination>;
   restoreManualCopy: (bytes: Uint8Array) => Promise<ManualPlannerRestore>;
   readStudyBlocks: () => Promise<StudyBlock[]>;
   updateStudyBlocks: (change: StudyBlockChange) => Promise<StudyBlock[]>;
@@ -620,6 +625,17 @@ export function openDraftStore(factory: IDBFactory): Promise<{
           };
         });
       }
+      function checkManualRestoreDestination(): Promise<ManualRestoreDestination> {
+        return new Promise((finish, fail) => {
+          const tx = db.transaction('planner', 'readonly');
+          const checks = countManualPlannerKeys(tx.objectStore('planner'));
+          tx.onabort = () => fail(new Error('Could not check browser planner storage.'));
+          tx.oncomplete = () => finish({
+            kind: checks.some(check => check.result !== 0) ? 'occupied' : 'empty',
+            checkedAt: Date.now(),
+          });
+        });
+      }
       async function restoreManualCopy(bytes: Uint8Array): Promise<ManualPlannerRestore> {
         // Decode before opening the transaction. Nothing can write an unreviewed
         // field or use a mutable byte buffer after this synchronous decode.
@@ -628,7 +644,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
         return new Promise((finish, fail) => {
           const tx = db.transaction('planner', 'readwrite');
           const table = tx.objectStore('planner');
-          const checks = [table.count('drafts'), table.count(studyBlocksKey), table.count(studyHoursKey)];
+          const checks = countManualPlannerKeys(table);
           let remaining = checks.length;
           let outcome: ManualPlannerRestore = { kind: 'occupied' };
           tx.onabort = () => fail(new Error('Could not finish local restore. Nothing was restored.'));
@@ -693,7 +709,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
         });
       }
       resolve({
-        read: () => access(), update: change => access(change), prepareManualCopy, restoreManualCopy,
+        read: () => access(), update: change => access(change), prepareManualCopy, checkManualRestoreDestination, restoreManualCopy,
         appendDeadlinesFromCopy: async (reviewed, mayWrite) => {
           if (!Array.isArray(reviewed) || reviewed.length < 1 || reviewed.length > MAX_DEADLINES_FROM_COPY) {
             throw new Error('Choose between one and five deadlines. Nothing was added.');

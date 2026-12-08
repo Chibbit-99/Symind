@@ -947,12 +947,20 @@ test('a present manual planner key blocks restore even if the record is empty or
         req.onerror = () => fail(req.error);
       });
       try {
+        const before = await target.checkManualRestoreDestination();
+        assert.equal(before.kind, 'empty');
+        assert.deepEqual(Object.keys(before).sort(), ['checkedAt', 'kind']);
+        assert(Number.isSafeInteger(before.checkedAt));
         await new Promise<void>((finish, fail) => {
           const tx = raw.transaction('planner', 'readwrite');
           tx.onabort = () => fail(tx.error);
           tx.oncomplete = () => finish();
           tx.objectStore('planner').put(value, key);
         });
+        const after = await target.checkManualRestoreDestination();
+        assert.equal(after.kind, 'occupied');
+        assert.deepEqual(Object.keys(after).sort(), ['checkedAt', 'kind']);
+        assert(after.checkedAt >= before.checkedAt);
         assert.deepEqual(await target.restoreManualCopy(bytes), { kind: 'occupied' });
         assert.deepEqual(await new Promise((finish, fail) => {
           const tx = raw.transaction('planner', 'readonly');
