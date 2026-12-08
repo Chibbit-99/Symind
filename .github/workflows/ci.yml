@@ -77,6 +77,28 @@ jobs:
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/manual-deadline-activity-filter-browser-smoke.mjs
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/quick-review-selected-questions-browser-smoke.mjs
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/quick-review-recall-previous-browser-smoke.mjs
+      - name: Verify keyboard focus on local Goals Pause
+        run: |
+          set -euo pipefail
+          export WRANGLER_SEND_METRICS=false
+          for dark in 0 1; do (
+            umask 077
+            scratch="$(mktemp -d)"
+            pid=''
+            trap 'if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; rm -rf -- "$scratch"' EXIT
+            export XDG_CONFIG_HOME="$scratch/config" XDG_CACHE_HOME="$scratch/cache"
+            port=$((8794 + dark))
+            state="$scratch/d1"
+            token="$(node -e 'console.log(require("node:crypto").randomBytes(32).toString("base64url"))')"
+            key="$(node -e 'console.log(require("node:crypto").randomBytes(32).toString("base64url"))')"
+            printf 'ALLOW_LOCAL_HTTP="1"\nOWNER_ACCESS_TOKEN="%s"\nCONNECTOR_ENCRYPTION_KEY="%s"\nCANVAS_ORIGIN="https://symind-fixture.instructure.com"\n' "$token" "$key" > "$scratch/worker.env"
+            npx --no-install wrangler d1 migrations apply DB --local --config wrangler.jsonc --persist-to "$state"
+            node node_modules/wrangler/bin/wrangler.js dev --local --inspector-port 0 --ip 127.0.0.1 --port "$port" --config wrangler.jsonc --persist-to "$state" --env-file "$scratch/worker.env" > "$scratch/worker.log" 2>&1 &
+            pid=$!
+            origin="http://127.0.0.1:$port"
+            curl --noproxy '*' --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 --output /dev/null "$origin/api/health"
+            SYMIND_SMOKE_TOKEN="$token" SYMIND_SMOKE_ORIGIN="$origin" SYMIND_SMOKE_GOAL_DARK="$dark" timeout 180s node scripts/goal-pause-focus-browser-smoke.mjs
+          ); done
       - name: Verify the owner’s recorded Canvas check summary in Chrome
         run: |
           set -euo pipefail
