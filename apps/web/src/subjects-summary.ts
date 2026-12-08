@@ -66,6 +66,22 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
   clearSearch.type = 'button';
   clearSearch.textContent = 'Clear subject search';
   clearSearch.disabled = true;
+  const sortLabel = document.createElement('label');
+  const sort = document.createElement('select');
+  sort.id = 'subjects-sort';
+  sortLabel.htmlFor = sort.id;
+  sortLabel.textContent = 'Sort subject groups';
+  sort.setAttribute('aria-controls', content.id);
+  const sortHelp = document.createElement('p');
+  sortHelp.id = 'subjects-sort-help';
+  sortHelp.textContent = 'Earliest due uses active deadlines only. Groups without an active deadline come last.';
+  sort.setAttribute('aria-describedby', sortHelp.id);
+  for (const [value, text] of [['name', 'Subject name'], ['due', 'Earliest due']] as const) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = text;
+    sort.append(option);
+  }
   status.setAttribute('role', 'status');
   const navigationStatus = document.createElement('div');
   navigationStatus.id = 'subjects-navigation-status';
@@ -74,7 +90,7 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
   const announceNavigation = (message = '') => {
     if (navigationStatus.textContent !== message) navigationStatus.textContent = message;
   };
-  filter.append(label, searchLabel, search, ' ', clearSearch);
+  filter.append(label, searchLabel, search, ' ', clearSearch, sortLabel, sort, sortHelp);
   filter.hidden = true;
   content.before(filter);
 
@@ -94,6 +110,14 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
     const scoped = selected ? rows.filter(row => row.due > 0 || row.later > 0) : rows;
     const shown = query === null ? [] : query ? scoped.filter(row =>
       comparable(row.subject ?? unassignedLabel).includes(query)) : scoped;
+    // Summary arrives in the existing name order. toSorted keeps that
+    // order for equal local dates (and when both groups have no active date).
+    const ordered = sort.value === 'due' ? shown.toSorted((a, b) => {
+      if (a.earliest === b.earliest) return 0;
+      if (a.earliest === null) return 1;
+      if (b.earliest === null) return -1;
+      return a.earliest < b.earliest ? -1 : 1;
+    }) : shown;
     clearSearch.disabled = !value;
     if (!rows.length) status.textContent = 'No manual deadlines saved in this browser.';
     else if (query === null) status.textContent = 'Use up to 60 plain-text characters to find a subject.';
@@ -107,7 +131,7 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
     filter.hidden = rows.length === 0;
     newDeadline.hidden = rows.length !== 0;
     const nodes = document.createDocumentFragment();
-    for (const row of shown) {
+    for (const row of ordered) {
       const item = document.createElement('li');
       const heading = document.createElement('h4');
       heading.textContent = row.subject === null ? unassignedLabel : 'Subject: ' + row.subject;
@@ -158,6 +182,9 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
   search.addEventListener('input', () => {
     if (visible() && !filter.hidden) render();
   });
+  sort.addEventListener('change', () => {
+    if (visible() && !filter.hidden) render();
+  });
   clearSearch.addEventListener('click', () => {
     if (!visible() || filter.hidden || clearSearch.disabled) return;
     search.value = '';
@@ -168,6 +195,7 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
   const resetFilters = () => {
     activeOnly.checked = false;
     search.value = '';
+    sort.value = 'name';
     clearSearch.disabled = true;
   };
   return {

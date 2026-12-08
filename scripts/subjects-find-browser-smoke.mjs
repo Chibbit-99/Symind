@@ -39,6 +39,7 @@ async function witness(colorScheme) {
   const find = section.getByRole('searchbox', { name: 'Find a subject', exact: true });
   const active = section.getByRole('checkbox', { name: 'Only show subjects with active deadlines', exact: true });
   const clear = section.getByRole('button', { name: 'Clear subject search', exact: true });
+  const sort = section.getByRole('combobox', { name: 'Sort subject groups', exact: true });
   const list = section.getByRole('list');
   const headings = () => list.getByRole('heading').allTextContents();
   const status = page.locator('#subjects-status');
@@ -60,7 +61,7 @@ async function witness(colorScheme) {
   ]) {
     await title.fill(name);
     await subject.fill(group);
-    await form.getByLabel('Due date', { exact: true }).fill('2027-03-13');
+    await form.getByLabel('Due date', { exact: true }).fill(group ? '2027-03-13' : '2027-03-11');
     await add.press('Enter');
     await page.getByText('Draft saved in this browser.', { exact: true }).waitFor();
   }
@@ -160,6 +161,35 @@ async function witness(colorScheme) {
   assert.deepEqual(await headings(), original.filter(name => name !== 'Subject: CAFÉ archive'));
   await active.press('Space');
   assert.deepEqual(await headings(), original);
+
+  // Reach the native selector from the search field by keyboard. The clear
+  // button is disabled once the field has been emptied.
+  await find.focus();
+  await page.keyboard.press('Tab');
+  assert.equal(await sort.evaluate(el => el === document.activeElement && el.matches(':focus-visible')), true);
+  assert.equal(await sort.inputValue(), 'name');
+  await sort.press('ArrowDown');
+  assert.equal(await sort.inputValue(), 'due');
+  const archiveGroup = 'Subject: CAFÉ archive';
+  const unassignedGroup = 'No subject assigned';
+  const byDue = [unassignedGroup, ...original.filter(name => name !== unassignedGroup && name !== archiveGroup), archiveGroup];
+  assert.deepEqual(await headings(), byDue);
+  assert.equal(await sort.evaluate(el => el === document.activeElement), true);
+  await active.press('Space');
+  assert.deepEqual(await headings(), byDue.filter(name => name !== archiveGroup));
+  await find.fill('NO SUBJECT ASSIGNED');
+  assert.deepEqual(await headings(), ['No subject assigned', 'Subject: No subject assigned']);
+  assert.equal(await sort.inputValue(), 'due');
+  await clear.press('Enter');
+  assert.deepEqual(await headings(), byDue.filter(name => name !== archiveGroup));
+  await active.press('Space');
+  await sort.press('ArrowUp');
+  assert.equal(await sort.inputValue(), 'name');
+  assert.deepEqual(await headings(), original);
+  assert.equal(await title.inputValue(), 'Unsaved synthetic draft');
+  assert.equal(await subject.inputValue(), 'Still editing');
+  assert.deepEqual(requests.slice(prior), []);
+  assert.deepEqual(await page.evaluate(() => globalThis.subjectFindStorageCalls), []);
 
   await find.fill('NO SUBJECT ASSIGNED');
   assert.deepEqual(await headings(), original.filter(name => name.toLowerCase().includes('no subject assigned')));
@@ -262,6 +292,14 @@ async function witness(colorScheme) {
     document.documentElement.style.fontSize = '200%';
     if (scheme === 'dark') document.documentElement.style.fontFamily = 'DejaVu Sans';
   }, colorScheme);
+  await sort.press('ArrowDown');
+  assert.equal(await sort.inputValue(), 'due');
+  assert.deepEqual(await headings(), ['No subject assigned', 'Subject: No subject assigned']);
+  assert.equal(await sort.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth &&
+      document.documentElement.scrollWidth <= innerWidth;
+  }), true);
   await named.evaluate(e => e.scrollIntoView({ block: 'center' }));
   assert.equal(await named.evaluate(e => {
     const b = e.getBoundingClientRect();
@@ -370,6 +408,7 @@ async function witness(colorScheme) {
   assert.equal(await section.isVisible(), false);
   assert.equal(await page.locator('#subjects-search').inputValue(), '');
   assert.equal(await page.locator('#subjects-active-only').isChecked(), false);
+  assert.equal(await page.locator('#subjects-sort').inputValue(), 'name');
   assert.equal(await page.locator('#subjects-summary').textContent(), '');
   await detached.dispatchEvent('click');
   await detached.dispose();
@@ -385,7 +424,7 @@ async function witness(colorScheme) {
 try {
   await witness('light');
   await witness('dark');
-  console.log('Real offline Chromium Subjects: 320px/200% both themes, literal/active search, named/unassigned focus, one explicit named deadline Add, draft/filter/old rows preserved, stale and lock refusal, zero extra HTTP/storage.');
+  console.log('Real offline Chromium Subjects: 320px/200% both themes, literal/active search, exact active-deadline sorting, named/unassigned focus, one explicit named deadline Add, draft/filter/old rows preserved, stale and lock refusal, zero extra HTTP/storage.');
 } finally {
   await browser.close();
 }
