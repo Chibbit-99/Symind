@@ -5657,6 +5657,13 @@ try {
       const get = IDBObjectStore.prototype.get;
       const transactions = new WeakMap();
       window.manualCopyTrace = [];
+      window.manualCopyRevoked = [];
+      const revoke = URL.revokeObjectURL;
+      URL.revokeObjectURL = function (url) {
+        const result = revoke.call(this, url);
+        window.manualCopyRevoked.push(url);
+        return result;
+      };
       IDBDatabase.prototype.transaction = function (store, mode, options) {
         const result = transaction.call(this, store, mode, options);
         if (this.name === 'symind-browser-drafts') {
@@ -5713,8 +5720,101 @@ try {
       { mode: 'readonly', stores: ['planner'], keys: ['drafts', 'study-blocks', 'study-hours'] },
     ]);
     assert.deepEqual(requests, [], 'Local review and download must not use HTTP.');
-    copyPage.off('request', observe);
+    const readPlannerRecords = () => copyPage.evaluate(() => new Promise((resolve, reject) => {
+      const request = indexedDB.open('symind-browser-drafts', 1);
+      request.onerror = () => reject(new Error('Cannot open the disposable planner database.'));
+      request.onsuccess = () => {
+        const db = request.result;
+        const transaction = db.transaction('planner', 'readonly');
+        const store = transaction.objectStore('planner');
+        const keys = store.getAllKeys();
+        const records = store.getAll();
+        transaction.oncomplete = () => {
+          db.close();
+          resolve(keys.result.map((key, index) => [key, records.result[index]]));
+        };
+        transaction.onabort = () => { db.close(); reject(new Error('Cannot read the disposable planner database.')); };
+      };
+    }));
+    const recordsBeforeLock = await readPlannerRecords();
+    assert.ok(recordsBeforeLock.some(([key]) => key === 'drafts') &&
+      recordsBeforeLock.some(([key]) => key === 'study-hours'), 'The private deadline and preferred hours must be saved.');
+    await copyContext.setOffline(true);
+    await copyPage.getByText('Browser offline', { exact: true }).waitFor();
+    const storedReadsBeforePrepare = await copyPage.evaluate(() => window.manualCopyTrace.length);
+    await prepare.press('Enter');
+    await download.waitFor();
+    const readyUrl = await download.getAttribute('href');
+    assert.ok(readyUrl?.startsWith('blob:' + origin + '/'));
+    const readyBlob = await copyPage.evaluate(async url => {
+      let reportPolicy;
+      const reported = new Promise(resolve => { reportPolicy = resolve; });
+      const policy = event => {
+        if (event.effectiveDirective === 'connect-src' && event.blockedURI.startsWith('blob')) reportPolicy('csp');
+      };
+      document.addEventListener('securitypolicyviolation', policy);
+      let timeout;
+      try {
+        const response = await fetch(url);
+        return response.ok ? { kind: 'read', data: await response.json() } : { kind: 'bad-status' };
+      } catch {
+        const absent = new Promise(resolve => { timeout = window.setTimeout(() => resolve('unknown'), 1_000); });
+        return { kind: await Promise.race([reported, absent]) };
+      } finally {
+        clearTimeout(timeout);
+        document.removeEventListener('securitypolicyviolation', policy);
+      }
+    }, readyUrl);
+    // A policy-blocked positive control cannot prove native blob read denial.
+    // Never change the product policy; in that case report native revocation
+    // delegation, removed link and the lack of any download instead.
+    assert.ok(readyBlob.kind === 'read' || readyBlob.kind === 'csp',
+      'An ordinary Blob read must succeed or be demonstrably denied by the existing CSP.');
+    if (readyBlob.kind === 'read') assert.deepEqual(readyBlob.data, {
+      ...result, deadlines: [{ id, ...deadline, completed: false }],
+    });
+    const revokeReceipts = () => copyPage.evaluate(() => window.manualCopyRevoked);
+    assert.equal((await revokeReceipts()).includes(readyUrl), false);
+    const storedReadsWhenReady = await copyPage.evaluate(() => window.manualCopyTrace.length);
+    assert.equal(storedReadsWhenReady, storedReadsBeforePrepare + 1);
+    assert.equal(downloads, 1, 'The offline Prepare must not download the new copy.');
+    await copyPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await assertOwnerPresentationCleared(copyPage);
+    assert.match(await copyPage.locator('#owner-status').textContent(), /locked locally/);
+    assert.equal(await copyPage.locator('#manual-planner-copy-download').getAttribute('href'), null);
+    assert.equal((await revokeReceipts()).filter(url => url === readyUrl).length, 1);
+    if (readyBlob.kind === 'read') {
+      assert.equal(await copyPage.evaluate(async url => {
+        try { await fetch(url); return false; } catch (error) { return error instanceof TypeError; }
+      }, readyUrl), true, 'The exact browser-owned object URL must no longer be readable after Lock.');
+    }
+    assert.equal(await copyPage.evaluate(() => window.manualCopyTrace.length), storedReadsWhenReady);
+    assert.deepEqual(requests, [], 'Offline Prepare and Lock must not use HTTP.');
+    assert.equal(downloads, 1, 'Lock must not download a prepared plaintext copy.');
+    assert.deepEqual(await readFile(await file.path()), downloadedBytes, 'A completed download is not deleted or changed by Lock.');
 
+    await copyContext.setOffline(false);
+    await copyPage.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
+    await assertOwnerPresentationCleared(copyPage);
+    assert.deepEqual(requests, [], 'Reconnecting a locked tab must not contact the Worker.');
+    copyPage.off('request', observe);
+    await copyPage.getByLabel('Owner access token').fill(token);
+    const reauthorizationReads = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
+      const response = await copyPage.waitForResponse(candidate =>
+        candidate.url() === origin + path && candidate.request().method() === 'GET');
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await Promise.all([...reauthorizationReads, copyPage.getByRole('button', { name: 'Sign in', exact: true }).press('Enter')]);
+    await copyPage.getByRole('button', { name: 'Mark done: ' + label, exact: true }).waitFor();
+    assert.equal(await title.inputValue(), '');
+    assert.equal(await copyPage.locator('#manual-planner-copy-download').getAttribute('href'), null);
+    assert.deepEqual(await readPlannerRecords(), recordsBeforeLock, 'Lock preserves exact saved planner records.');
+    console.log('Browser ready plaintext copy: offline Lock revoked the exact URL, cleared the UI and made no download, HTTP or storage access; ' +
+      (readyBlob.kind === 'read' ? 'native Blob reads passed before Lock and failed after.' : 'CSP blocks Blob fetch, so read denial was not independently tested.'));
+
+    await prepare.press('Enter');
+    await download.waitFor();
     await copyPage.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pagehide')); });
     assert.equal(await copyPage.locator('#manual-planner-copy-download').getAttribute('href'), null);
     assert.equal(await copyPage.locator('#manual-planner-copy-status').textContent(), '');
