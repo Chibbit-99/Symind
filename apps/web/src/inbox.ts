@@ -82,10 +82,12 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
     reflectFilter();
   });
 
-  function controls(busy: boolean) {
+  function controls(busy: boolean, retainMoreFocus = false) {
     locked = busy;
     refresh.disabled = busy;
-    more.disabled = busy;
+    more.disabled = busy && !retainMoreFocus;
+    if (busy && retainMoreFocus) more.setAttribute('aria-disabled', 'true');
+    else more.removeAttribute('aria-disabled');
     unreadFilter.disabled = busy || !loaded;
     for (const row of rows) {
       const button = row.querySelector('button');
@@ -179,10 +181,12 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
 
   async function load(older = false) {
     const task = session;
-    if (!task || locked || (older && !next)) return;
+    // Keep the loading page trigger focusable, but block repeat activation.
+    if (!task || locked || (older && (more.hidden || !next))) return;
     const heldMore = older && document.activeElement === more;
-    let focusUnreadFilter = false;
-    controls(true);
+    const startHash = location.hash;
+    let nextFocus: HTMLElement | null = null;
+    controls(true, older);
     badgeCurrent = false;
     reflectBadge();
     status.textContent = 'Loading updates…';
@@ -204,22 +208,29 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
         rows = cards;
         list.replaceChildren(...visible);
       }
+      // Other owner views remain mounted. Don't send focus back to Inbox
+      // after the user moves away or navigates to another destination.
+      const canHandoff = heldMore && document.activeElement === more && !panel.hidden &&
+        location.hash === startHash && document.visibilityState === 'visible';
       next = page.nextBefore;
       badgeCurrent = true;
       more.hidden = !next;
       reflectFilter();
       reflectBadge();
       status.textContent = rows.length ? '' : 'No updates yet.';
-      if (older && visible[0]) {
-        const heading = visible[0].querySelector('h3');
-        if (heading) { heading.tabIndex = -1; heading.focus(); }
-      } else if (heldMore && unreadOnly && !next) focusUnreadFilter = true;
+      if (canHandoff) {
+        const heading = visible[0]?.querySelector('h3');
+        if (heading) {
+          heading.tabIndex = -1;
+          nextFocus = heading;
+        } else if (!next) nextFocus = unreadOnly ? unreadFilter : refresh;
+      }
     } catch {
       if (isCurrent(task)) status.textContent = 'Could not load updates. Try Refresh inbox.';
     } finally {
       if (isCurrent(task)) {
         controls(false);
-        if (focusUnreadFilter && document.activeElement === document.body) unreadFilter.focus();
+        nextFocus?.focus();
       }
     }
   }

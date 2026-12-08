@@ -10,7 +10,7 @@ const token = process.env.SYMIND_SMOKE_TOKEN;
 if (!token) throw new Error('A synthetic local test token is required.');
 
 const executablePath = process.env.SYMIND_SMOKE_CHROMIUM;
-const browser = await chromium.launch({ ...(executablePath ? { executablePath } : { channel: 'chrome' }),
+const browser = await chromium.launch({ ...(executablePath ? { executablePath, chromiumSandbox: true } : { channel: 'chrome' }),
   headless: true, timeout: 20_000 });
 try {
   const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC',
@@ -121,7 +121,34 @@ try {
   assert.equal(await list.locator('label').count(), 0);
   const detachedRead = await notice('Synthetic read notice').getByRole('button', { name: 'Mark unread', exact: true }).elementHandle();
 
+  const focusOn = locator => locator.evaluate(el => el === document.activeElement);
+  const waitForHeldPage = () => page.waitForFunction(() => typeof window.heldInboxPage.release === 'function');
+  const holdNextPage = () => page.evaluate(() => {
+    Object.assign(window.heldInboxPage, { armed: true, release: undefined, returned: false });
+  });
+  const releasePage = async () => {
+    await page.evaluate(() => window.heldInboxPage.release());
+    await page.waitForFunction(() => window.heldInboxPage.returned);
+  };
   await page.evaluate(() => {
+    const hold = { armed: false, release: undefined, returned: false };
+    window.heldInboxPage = hold;
+    const fetchOriginal = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await fetchOriginal(...args);
+      if (hold.armed && typeof args[0] === 'string' && args[0].startsWith('/api/owner/inbox?before=')) {
+        hold.armed = false;
+        const json = response.json.bind(response);
+        response.json = async () => {
+          const body = await json();
+          // The real local response body is received before the fixture delays it.
+          await new Promise(resolve => { hold.release = resolve; });
+          hold.returned = true;
+          return body;
+        };
+      }
+      return response;
+    };
     const calls = [];
     globalThis.inboxFilterStorageCalls = calls;
     for (const [prototype, names] of [[IDBFactory.prototype, ['open', 'deleteDatabase']],
@@ -164,10 +191,29 @@ try {
   assert.equal(await list.getByRole('listitem').count(), 0);
   await noBadge();
   assert.equal(await mobileDot(), false);
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+  await holdNextPage();
   await more.press('Enter');
+  await waitForHeldPage();
+  assert.equal(await more.getAttribute('aria-disabled'), 'true');
+  assert.equal(await more.evaluate(el => el.disabled), false);
+  assert.equal(await focusOn(more), true);
+  assert.equal(await more.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return rect.left >= 0 && rect.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth;
+  }), true);
+  const heldCalls = [...inboxCalls];
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Space');
+  await more.click({ force: true });
+  assert.deepEqual(inboxCalls, heldCalls, 'Repeat keyboard and pointer activation cannot load the cursor twice.');
+  assert.equal(await focusOn(more), true);
+  await releasePage();
   const older = list.getByRole('heading', { name: 'Synthetic older unread', exact: true });
   await older.waitFor();
-  assert.equal(await older.evaluate(node => node === document.activeElement), true);
+  assert.equal(await focusOn(older), true);
+  assert.equal(await more.getAttribute('aria-disabled'), null);
+  await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
   assert.equal(await counter.textContent(), 'Showing 1 unread of 4 loaded updates. Older updates are not included until loaded.');
   await readBadge(true);
   await more.press('Enter');
@@ -196,8 +242,18 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 
   await filter.press('Enter');
+  await holdNextPage();
   await more.press('Enter');
+  await waitForHeldPage();
+  assert.equal(await focusOn(more), true);
+  await page.keyboard.press('Tab');
+  const moved = await page.evaluateHandle(() => document.activeElement);
+  assert.equal(await moved.evaluate(el => el !== document.body && el.id !== 'inbox-more'), true);
+  assert.equal(new URL(page.url()).hash, '#inbox');
+  await releasePage();
   await older.waitFor();
+  assert.equal(await moved.evaluate(el => el === document.activeElement), true, 'Late older rows must not steal Tab focus.');
+  await moved.dispose();
   await readBadge(true);
   nextReadStatus = 401;
   await refresh.press('Enter');
@@ -211,20 +267,28 @@ try {
   nextReadStatus = 0;
   await refresh.press('Enter');
   await more.waitFor();
+  await holdNextPage();
   await more.press('Enter');
-  await older.waitFor();
-  await readBadge(true);
+  await waitForHeldPage();
   await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
   await page.getByText(/This tab is locked locally/).waitFor();
+  const lockedFocus = page.getByLabel('Owner access token', { exact: true });
+  assert.equal(await focusOn(lockedFocus), true);
+  await releasePage();
+  assert.equal(await focusOn(lockedFocus), true);
   await filter.dispatchEvent('click');
+  const hiddenMore = page.locator('#inbox-more');
+  await hiddenMore.dispatchEvent('click');
   assert.equal(await filter.isVisible(), false);
+  assert.equal(await list.getByRole('listitem').count(), 0, 'A received body may not restore older rows after Lock.');
+  assert.equal(await hiddenMore.getAttribute('aria-disabled'), null);
   assert.equal(await counter.textContent(), '');
   await noBadge();
   assert.deepEqual(await page.evaluate(() => globalThis.inboxFilterStorageCalls), []);
   assert.deepEqual(inboxCalls.slice(-4), [['get', 'read-page-1'], ['get', null], ['get', null], ['get', 'read-page-1']]);
   assert.deepEqual(blocked, []);
   assert.deepEqual(errors, []);
-  console.log('Chromium loaded Inbox unread indicator: mobile dot and desktop badge, 200% text, unchanged offline keyboard and zero filter I/O, exact loaded count, mark, pagination, failed refresh, expiry and lock.');
+  console.log('Chromium loaded Inbox unread indicator: mobile dot and desktop badge, 200% text, unchanged offline keyboard and zero filter I/O, exact loaded count, mark, delayed pagination with guarded keyboard focus, failed refresh, expiry and late Lock.');
 } finally {
   await browser.close();
 }
