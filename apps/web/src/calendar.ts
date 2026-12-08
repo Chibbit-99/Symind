@@ -4,6 +4,8 @@ import { calendarStorage } from './calendar-import-store.ts';
 import type { ImportedItem, SavedCalendar } from './calendar-import-store.ts';
 import type { PrepareCalendarDeadline } from './planner.ts';
 import { isLocalDay, localDay } from './planner-store.ts';
+import { temporaryCalendarConflict } from './study-slot.ts';
+import type { TemporaryCalendarConflict } from './study-slot.ts';
 
 function label(time: CalendarTime): string {
   switch (time.kind) {
@@ -16,7 +18,8 @@ function label(time: CalendarTime): string {
 }
 
 function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd' | 'allDayLastDate'>)[],
-  use?: (control: HTMLButtonElement, title: string, date: string) => void, showPreviewEnd = false): DocumentFragment {
+  use?: (control: HTMLButtonElement, title: string, date: string) => void, showPreviewEnd = false,
+  avoid?: (control: HTMLButtonElement, item: typeof items[number]) => void): DocumentFragment {
   const rows = document.createDocumentFragment();
   for (const item of items) {
     const li = document.createElement('li');
@@ -47,6 +50,14 @@ function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd
       action.textContent = 'Use in manual planner';
       action.setAttribute('aria-label', 'Use in manual planner: ' + item.title);
       action.addEventListener('click', () => use(action, item.title, date));
+      li.append(' · ', action);
+    }
+    if (avoid && temporaryCalendarConflict(item, new Date())) {
+      const action = document.createElement('button');
+      action.type = 'button';
+      action.textContent = 'Avoid in study slots';
+      action.setAttribute('aria-label', `Avoid in study slots: ${item.title}`);
+      action.addEventListener('click', () => avoid(action, item));
       li.append(' · ', action);
     }
     rows.append(li);
@@ -186,7 +197,8 @@ function wireSavedCalendarAgenda(receiveCounts: (scope: SavedFileDeadlineScope) 
   };
 }
 
-export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCounts: (scope: SavedFileDeadlineScope) => void) {
+export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCounts: (scope: SavedFileDeadlineScope) => void,
+  avoid: (interval: TemporaryCalendarConflict) => boolean, clearAvoidance: () => void) {
   const section = document.getElementById('calendar-preview');
   const input = document.querySelector<HTMLInputElement>('#calendar-file');
   const status = document.getElementById('calendar-status');
@@ -409,6 +421,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   input.addEventListener('change', async () => {
     const attempt = ++change;
     const file = input.files?.[0];
+    clearAvoidance();
     list.replaceChildren();
     status.textContent = '';
     preview = undefined;
@@ -423,7 +436,14 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (attempt !== change) return;
       const result = previewCalendar(bytes);
-      list.replaceChildren(render(result.items, undefined, true));
+      list.replaceChildren(render(result.items, undefined, true, (control, item) => {
+        if (attempt !== change || preview !== result || input.files?.[0] !== file || busy || section.hidden ||
+            document.visibilityState !== 'visible' || !list.contains(control) || control.closest('[hidden], [inert]')) return;
+        const interval = temporaryCalendarConflict(item, new Date());
+        if (!interval || !avoid(interval)) {
+          status.textContent = 'This time cannot be used in the study-slot finder right now. Nothing was saved.';
+        }
+      }));
       status.textContent = counts(result);
       preview = result;
       controls();
@@ -435,6 +455,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   clear.addEventListener('click', () => {
     if (section.hidden || busy || !input.files?.length) return;
     change++;
+    clearAvoidance();
     preview = undefined;
     input.value = '';
     list.replaceChildren();
@@ -486,6 +507,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
       }
       message = 'Calendar saved on this browser.';
       if (mayWrite()) {
+        clearAvoidance();
         preview = undefined;
         input.value = '';
         status.textContent = '';
@@ -525,6 +547,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     agenda?.show(visible);
     access++;
     change++;
+    clearAvoidance();
     busy = ready = false;
     staleSource = false;
     preview = undefined;

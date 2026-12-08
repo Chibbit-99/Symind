@@ -134,6 +134,52 @@ try {
       assert.deepEqual(requests, []);
     }
 
+    // Calendar avoidance uses a disposable in-memory file. No save/replace
+    // button is invoked, and the request/storage instrumentation stays active.
+    const file = page.locator('#calendar-file');
+    const ics = [
+      'BEGIN:VCALENDAR', 'VERSION:2.0',
+      'BEGIN:VEVENT', 'UID:avoid-study-synthetic', 'DTSTART:20270316T163500Z',
+      'DTEND:20270316T172000Z', 'SUMMARY:Fixture appointment', 'END:VEVENT',
+      'BEGIN:VEVENT', 'UID:not-timed-enough', 'DTSTART:20270316T182500Z',
+      'SUMMARY:No explicit end', 'END:VEVENT', 'END:VCALENDAR', '',
+    ].join('\r\n');
+    await file.setInputFiles({ name: 'synthetic-calendar.ics', mimeType: 'text/calendar', buffer: Buffer.from(ics) });
+    const avoid = page.getByRole('button', { name: 'Avoid in study slots: Fixture appointment', exact: true });
+    const avoided = slot.locator('#study-slot-avoidance');
+    const undo = avoided.getByRole('button', { name: 'Stop avoiding this time', exact: true });
+    await avoid.press('Enter');
+    assert.equal(await focused(duration), true);
+    const temporaryTime = 'Temporarily avoiding 2027-03-16 · 09:35–10:20 local time.';
+    await avoided.getByText(temporaryTime, { exact: true }).waitFor();
+    assert.equal(await avoided.evaluate(element => [element, ...element.children].every(child => {
+      const rect = child.getBoundingClientRect();
+      return rect.left >= 0 && rect.right <= innerWidth && document.documentElement.scrollWidth === innerWidth;
+    })), true, 'The temporary interval and its clear button fit at narrow width.');
+    assert.equal(await page.getByRole('button', { name: 'Avoid in study slots: No explicit end', exact: true }).count(), 0);
+    await from.fill('2027-03-16');
+    await by.fill('2027-03-16');
+    await duration.fill('25');
+    await find.press('Enter');
+    await status(receipt('2027-03-16 · 10:20–10:45 local time'));
+    await undo.press('Enter');
+    assert.equal(await focused(duration), true);
+    await find.press('Enter');
+    await status(receipt(labels[0]));
+    await avoid.press('Enter');
+    await avoided.getByText(temporaryTime, { exact: true }).waitFor();
+    const oldEvent = await avoid.elementHandle();
+    assert.ok(oldEvent);
+    await page.locator('#calendar-clear-preview').press('Enter');
+    await avoided.waitFor({ state: 'hidden' });
+    await oldEvent.evaluate(button => button.click());
+    assert.equal(await avoided.isVisible(), false);
+    await oldEvent.dispose();
+    await find.press('Enter');
+    await status(receipt(labels[0]));
+    assert.deepEqual(await above(), []);
+    assert.deepEqual(requests, []);
+
     await title.fill('Unsent synthetic draft');
     await use.press('Enter');
     await status('Your manual form already has unsaved changes. Nothing was changed. Finish or clear it, then find a slot again.');
@@ -205,7 +251,11 @@ try {
     await group.getByRole('radio', { name: labels[0], exact: true }).waitFor();
     const retained = await options.first().elementHandle();
     assert.ok(retained);
+    await file.setInputFiles({ name: 'synthetic-calendar.ics', mimeType: 'text/calendar', buffer: Buffer.from(ics) });
+    await avoid.press('Enter');
+    await avoided.getByText(temporaryTime, { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    assert.equal(await page.locator('#study-slot-avoided-time').textContent(), '');
     assert.equal(await slot.isVisible(), false);
     await retained.evaluate(input => { input.checked = true; input.dispatchEvent(new Event('change')); });
     assert.equal(await page.locator('#study-slot-options input').count(), 0);
@@ -219,4 +269,4 @@ try {
 } finally {
   await browser.close();
 }
-console.log('Verified three distinct real offline slot choices, native 320px keyboard and 200% reflow in both themes, stale/draft/lock refusal, and one chosen block saved only by Add.');
+console.log('Verified three distinct real offline slot choices, native 320px keyboard and 200% reflow in both themes, stale/draft/lock refusal, temporary calendar avoidance without I/O, and one chosen block saved only by Add.');

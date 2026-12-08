@@ -8,6 +8,7 @@ import { MAX_FOCUS_MINUTES } from './focus-timer.ts';
 import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS } from './manual-deadline-ics.ts';
 import { nextStudyAction } from './next-study-action.ts';
 import { wireDeadlinePrepPlan, wireManualStudyWeek, wireStudySlot } from './study-slot.ts';
+import type { TemporaryCalendarConflict } from './study-slot.ts';
 import { summarizeManualSubjects, wireSubjectsSummary } from './subjects-summary.ts';
 import { manualAgendaForWeek, wireWeeklyAgenda } from './weekly-agenda.ts';
 import type { AgendaHours } from './weekly-agenda.ts';
@@ -1293,6 +1294,8 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     return {
       show: (_visible: boolean) => {},
       prepareCalendarDeadline: (): 'unavailable' => 'unavailable',
+      avoidCalendarEvent: (_interval: TemporaryCalendarConflict) => false,
+      clearCalendarConflict: () => {},
       showSavedFileDeadlineCounts: (_scope: SavedFileDeadlineScope) => {},
     };
   }
@@ -2298,6 +2301,8 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   return {
     show,
     prepareCalendarDeadline,
+    avoidCalendarEvent(interval: TemporaryCalendarConflict) { return slot?.avoidCalendarEvent(interval) ?? false; },
+    clearCalendarConflict() { slot?.clearCalendarConflict(); },
     showSavedFileDeadlineCounts(scope: SavedFileDeadlineScope) { agenda?.showSavedFileDeadlineCounts(scope); },
   };
 }

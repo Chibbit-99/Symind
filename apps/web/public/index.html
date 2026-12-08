@@ -598,7 +598,8 @@
         <section id="study-slot" aria-labelledby="study-slot-heading">
           <h3 id="study-slot-heading">Find a study slot</h3>
           <p id="study-slot-help">Check the next seven local dates using your loaded preferred study hours and manual
-            blocks. From and By are inclusive and do not extend that window. This is a wall-clock suggestion, not a booking or a calendar availability check. Clock changes can affect elapsed time.</p>
+            blocks. From and By are inclusive and do not extend that window. You can choose one timed event to avoid from an open calendar-file preview.
+            This does not check connected calendars or book anything. Clock changes can affect elapsed time.</p>
           <form id="study-slot-form" aria-label="Study slot search" aria-describedby="study-slot-help">
             <fieldset disabled>
               <legend>Search preferences</legend>
@@ -610,6 +611,10 @@
               <button type="submit">Find slot</button>
             </fieldset>
           </form>
+          <div id="study-slot-avoidance" hidden>
+            <span id="study-slot-avoided-time"></span>
+            <button type="button">Stop avoiding this time</button>
+          </div>
           <p id="study-slot-status" role="status"></p>
           <fieldset id="study-slot-choices" hidden>
             <legend>Compare study slots</legend>

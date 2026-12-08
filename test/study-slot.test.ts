@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { compareStudySlots, explainManualWeekShortfalls, findStudySlot, manualWeekIsCurrent, previewManualStudyWeek, previewPrepSessions } from '../apps/web/src/study-slot.ts';
+import { compareStudySlots, explainManualWeekShortfalls, findStudySlot, manualWeekIsCurrent, previewManualStudyWeek, previewPrepSessions, temporaryCalendarConflict } from '../apps/web/src/study-slot.ts';
+import { previewCalendar } from '../packages/shared/src/calendar.ts';
 import type { DraftTask, StudyBlock, StudyHours } from '../apps/web/src/planner-store.ts';
 
 const hours = { start: '09:00', end: '11:00' };
@@ -107,7 +108,7 @@ test('skips missing, unequal-elapsed and ambiguous repeated wall times in named 
   for (const { zone, spring, autumn, repeatStart, repeatEnd } of cases) {
     const script = `
       import assert from 'node:assert/strict';
-      import { compareStudySlots, explainManualWeekShortfalls, findStudySlot, previewManualStudyWeek, previewPrepSessions }
+      import { compareStudySlots, explainManualWeekShortfalls, findStudySlot, previewManualStudyWeek, previewPrepSessions, temporaryCalendarConflict }
         from ${JSON.stringify(moduleUrl)};
       assert.equal(Intl.DateTimeFormat().resolvedOptions().timeZone, ${JSON.stringify(zone)});
       const spring = ${JSON.stringify(spring)}, autumn = ${JSON.stringify(autumn)};
@@ -398,4 +399,51 @@ test('can narrow exactly three independent dates in one weekly review', () => {
   const plan = previewManualStudyWeek(tasks, ['a', 'b', 'c'], hours, [], 30, now, '', [], windows);
   assert.ok(plan);
   assert.deepEqual(plan.map(item => item.slot), windows.map(window => ({ kind: 'slot', ...window })));
+});
+
+test('a single explicit UTC event temporarily removes time without changing the stored blocks', () => {
+  const iso = (time: string) => at(day, time).toISOString().replace(/[-:]/g, '').replace('.000Z', 'Z');
+  const ics = (start: string, end: string) => previewCalendar(new TextEncoder().encode([
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:local-test-only',
+    'SUMMARY:Synthetic appointment', 'DTSTART:' + iso(start), 'DTEND:' + iso(end),
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n'))).items[0];
+  const preview = ics('09:15:00', '10:00:00');
+  assert.ok(preview);
+  const conflict = temporaryCalendarConflict(preview, at(day, '08:00:00'));
+  assert.deepEqual(conflict, { day, start: '09:15', end: '10:00' });
+  assert.ok(conflict);
+  const saved = [block('09:50', '10:30')];
+  const baseline = structuredClone(saved);
+  assert.deepEqual(compareStudySlots(hours, saved, 30, day, at(day), '', conflict), {
+    kind: 'choices', slots: [{ kind: 'slot', day, start: '10:30', end: '11:00' }],
+  });
+  assert.deepEqual(saved, baseline);
+  assert.equal(compareStudySlots(hours, saved, 30, day, at(day)).kind, 'choices');
+  const secondPrecision = ics('09:15:30', '10:00:00');
+  assert.ok(secondPrecision);
+  assert.equal(temporaryCalendarConflict(secondPrecision, at(day)), null);
+  assert.equal(temporaryCalendarConflict(preview, at(day, '10:00:00')), null);
+  assert.equal(temporaryCalendarConflict({ ...preview, kind: 'deadline' }, at(day)), null);
+  assert.equal(temporaryCalendarConflict({ ...preview, explicitUtcEnd: undefined }, at(day)), null);
+});
+
+test('temporary calendar conflict rejects DST gaps and either copy of a repeated clock time', () => {
+  const script = `
+    import assert from 'node:assert/strict';
+    import { temporaryCalendarConflict as conflict } from './apps/web/src/study-slot.ts';
+    const instant = value => ({kind: 'instant', value, timeZone: 'UTC'});
+    const event = (start, end) => ({kind: 'event', when: instant(start), explicitUtcEnd: instant(end)});
+    const spring = new Date('2027-03-14T00:00:00');
+    assert.equal(conflict(event('2027-03-14T09:50:00Z', '2027-03-14T10:10:00Z'), spring), null);
+    assert.deepEqual(conflict(event('2027-03-14T10:15:00Z', '2027-03-14T10:45:00Z'), spring),
+      {day: '2027-03-14', start: '03:15', end: '03:45'});
+    const autumn = new Date('2027-11-07T00:00:00');
+    assert.equal(conflict(event('2027-11-07T08:20:00Z', '2027-11-07T08:40:00Z'), autumn), null);
+    assert.equal(conflict(event('2027-11-07T09:20:00Z', '2027-11-07T09:40:00Z'), autumn), null);
+    assert.equal(conflict(event('2027-11-08T07:50:00Z', '2027-11-08T08:10:00Z'), autumn), null);
+  `;
+  execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, TZ: 'America/Los_Angeles' }, timeout: 5000,
+  });
 });
