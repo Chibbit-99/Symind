@@ -200,9 +200,11 @@ export function wireFocusTimer() {
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (panel.hidden || start.disabled || !minutes.validity.valid) return;
+    const startedFromMinutes = document.activeElement === minutes;
     if (timer.snapshot().phase !== 'paused') timer.reset(minutes.valueAsNumber);
     timer.start();
     draw();
+    if (startedFromMinutes && !pause.disabled) pause.focus();
   });
   breakForm.addEventListener('submit', event => {
     event.preventDefault();
