@@ -29,14 +29,14 @@ let noteOpener;
 let revision;
 let reviewed;
 let lastFilter;
-let searchView;
+let searchView, searching;
 let activeDay;
 let removal;
 let previousPage;
 let nextPage;
 
 const openingSearchResult = 'Opening another search result…';
-const loadError = 'The preview could not load or save notes. Please try again.';
+const loadError = 'Could not load or save notes. Try again.';
 const maxMatches = 256;
 let findStops = [];
 let findIndex = 0;
@@ -245,7 +245,7 @@ function invalidateDay() {
   if (refocus) (search && !searchInDay.checked ? query : noteDay).focus();
 }
 
-// The controls cannot reopen until the enclosing action settles.
+// Wait for pending work before reopening.
 async function run(input, current = () => true) {
   let result;
   try { result = await bridge.run(input); }
@@ -261,7 +261,7 @@ async function request(input, current) {
     case 'invalid':
       status.textContent = input.operation === 'search'
         ? 'Search using up to 12 words.'
-        : input.operation === 'browse' && input.range ? 'Choose a valid last-edited date and start again.'
+        : input.operation === 'browse' && input.range ? 'Choose a valid last-edited date, then retry.'
           : 'Use a non-empty title of up to 160 characters and note text of up to 64 KiB.';
       break;
     case 'not_found': say('This note was not found.'); break;
@@ -281,15 +281,16 @@ function showNote(note, focus, opener) {
 }
 
 function openResult(id, button, scope, stillCurrent, focus = () => true) {
-  if (!results.contains(button) || (stillCurrent && !stillCurrent())) return;
+  const current = () => results.contains(button) && (!stillCurrent || stillCurrent());
+  if (!current()) return;
   if (scope && !dayStillCurrent(scope)) { invalidateDay(); return; }
   void act(stillCurrent ? openingSearchResult : 'Opening note…', async () => {
     if (editing()) {
       say('Save or discard this draft before opening another note.');
       return;
     }
-    const result = await request({ operation: 'read', id }, stillCurrent);
-    if (stillCurrent && !stillCurrent()) return;
+    const result = await request({ operation: 'read', id }, current);
+    if (!current()) return;
     if (scope && !dayStillCurrent(scope)) { invalidateDay(); return; }
     if (result?.note?.id !== id) return;
     showNote(result.note, focus(), button);
@@ -358,7 +359,7 @@ async function refreshListing(searchAlso) {
     if (listing?.status === 'complete' && input === lastFilter && (!scope || dayStillCurrent(scope))) {
       showListing(listing, input, scope);
     }
-  } catch { /* Committed notes changes stay committed if a refresh fails. */ }
+  } catch { /* Refresh failure does not undo a write. */ }
 }
 
 async function act(message, callback) {
@@ -407,7 +408,7 @@ on(get('note-create'), 'submit', event => {
   void act('Saving note…', async () => {
     const result = await request(draft);
     if (!result) return;
-    // Do not discard changes typed while the save was in progress.
+    // Preserve changes typed during save.
     if (title.value === draft.title && body.value === draft.body) event.target.reset();
     if (!editing()) showNote(result.note, false);
     await refreshListing(false);
@@ -546,9 +547,11 @@ function load(input, scope) {
       lastFilter = undefined;
       clearResults();
     }
-    const result = await request(input);
-    if (scope && !dayStillCurrent(scope)) { invalidateDay(); return; }
+    const search = input.operation === 'search';
+    searching = search;
+    const result = await request(input, () => !search || searching).finally(() => { searching = false; });
     if (!result) return;
+    if (scope && !dayStillCurrent(scope)) { invalidateDay(); return; }
     if (editing()) clearRemoval();
     else clearReader();
     lastFilter = input.operation === 'browse' ? { ...input, cursor: null } : input;
@@ -575,7 +578,15 @@ const checkSearchInput = () => {
   drawSearchSteps();
   if (status.textContent === openingSearchResult) say('Search changed. Run Search again to move between results.');
 };
-on(query, 'input', checkSearchInput);
+on(query, 'input', () => {
+  if (query.value) return checkSearchInput();
+  if (searching || lastFilter?.operation === 'search') say('Search cleared.');
+  searching = false;
+  if (lastFilter?.operation === 'search') {
+    lastFilter = activeDay = undefined;
+    clearResults();
+  }
+});
 on(searchInDay, 'change', () => {
   if (activeDay?.search && !dayStillCurrent(activeDay)) invalidateDay();
   else checkSearchInput();

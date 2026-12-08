@@ -36,9 +36,9 @@
       </form>
       <form id="note-search" class="note-form">
         <label for="note-query">Search titles and note text</label>
-        <input id="note-query" required maxlength="160">
-        <label><input id="note-search-in-day" type="checkbox" aria-describedby="note-search-day-help"> Only search the selected last-edited date</label>
-        <p id="note-search-day-help">Search the chosen Last-edited date in this device’s time zone. Leave off for all dates.</p>
+        <input id="note-query" type="search" required maxlength="160">
+        <label><input id="note-search-in-day" type="checkbox" aria-describedby="note-search-day-help"> Search only the selected date</label>
+        <p id="note-search-day-help">Use the device’s time zone. Off searches all dates.</p>
         <div class="actions">
           <button type="submit">Search</button>
           <button type="button" id="note-list">Show recent notes</button>
@@ -47,7 +47,7 @@
       <form id="note-day-form" class="note-form" aria-describedby="note-day-help">
         <label for="note-day">Last-edited date</label>
         <input id="note-day" type="date" min="1970-01-01" max="9999-12-31" required>
-        <p id="note-day-help">Browse a last-edited date in this device’s time zone, newest first, without a text search.</p>
+        <p id="note-day-help">Browse that local date, newest first, without text search.</p>
         <div class="actions">
           <button type="submit" id="note-day-submit">Find notes by date</button>
           <button type="button" id="note-day-clear">Show all dates</button>
