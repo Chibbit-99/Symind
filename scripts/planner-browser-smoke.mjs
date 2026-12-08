@@ -5886,6 +5886,7 @@ try {
       } finally { await targetContext.close(); }
     };
 
+    const restoreLinks = target => target.getByRole('navigation', { name: 'Restored planner sections', exact: true });
     const restoreDetails = target => ({
       deadlines: target.locator('#manual-planner-restore-deadlines'),
       moreDeadlines: target.locator('#manual-planner-restore-more-deadlines'),
@@ -5966,6 +5967,7 @@ try {
       await cancel.press('Enter');
       await status.getByText('Restore canceled. Nothing was saved.', { exact: true }).waitFor();
       await assertFocused(chooser);
+      assert.equal(await restoreLinks(target).count(), 0);
       await assertRestoreDetailsCleared(target);
       await pick();
       await confirm.waitFor();
@@ -5995,6 +5997,7 @@ try {
       await status.getByText('Could not verify this copy. Choose an original, unedited export of 512 KiB or less.',
         { exact: true }).waitFor();
       assert.equal(await confirm.isVisible(), false);
+      assert.equal(await restoreLinks(target).count(), 0);
       await assertRestoreDetailsCleared(target);
       assert.deepEqual(await target.evaluate(() => window.manualRestoreTransactions), []);
       const titleInput = form.getByLabel('Title', { exact: true });
@@ -6049,8 +6052,19 @@ try {
         await target.emulateMedia({ colorScheme: 'light' });
         await target.evaluate(() => document.documentElement.style.removeProperty('font-size'));
       }
+      assert.equal(await restoreLinks(target).count(), 0);
       await confirm.press('Enter');
       await status.getByText('Reviewed manual planner copy restored in this browser only.', { exact: true }).waitFor();
+      await assertFocused(status);
+      const destinations = restoreLinks(target);
+      assert.deepEqual(await destinations.getByRole('link').allTextContents(), [
+        'View restored deadlines', 'View restored preferred hours',
+      ]);
+      await target.keyboard.press('Tab');
+      await assertFocused(destinations.getByRole('link', { name: 'View restored deadlines', exact: true }));
+      await target.keyboard.press('Enter');
+      await target.waitForURL(url => url.hash === '#draft-groups');
+      await assertFocused(target.getByRole('region', { name: 'Saved manual deadlines', exact: true }));
       await assertRestoreDetailsCleared(target);
       await target.getByRole('button', { name: 'Reopen: ' + label, exact: true }).waitFor();
       const hours = target.getByRole('form', { name: 'Preferred study hours', exact: true });
@@ -6058,7 +6072,15 @@ try {
       assert.equal(await hours.getByLabel('End time', { exact: true }).inputValue(), '16:00');
       assert.deepEqual(await target.evaluate(() => window.manualRestoreTransactions), ['readonly', 'readonly', 'readwrite']);
       assert.equal(await target.evaluate(() => navigator.onLine), false);
-      assert.deepEqual(calls, [], 'Selecting, canceling, blocking and confirming the offline restore stay local.');
+      const staleLink = await destinations.getByRole('link', { name: 'View restored preferred hours', exact: true }).elementHandle();
+      assert.ok(staleLink);
+      const beforeLock = target.url();
+      await target.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+      assert.equal(await restoreLinks(target).count(), 0);
+      await staleLink.evaluate(link => link.click());
+      await staleLink.dispose();
+      assert.equal(target.url(), beforeLock);
+      assert.deepEqual(calls, [], 'Selecting, checking, restoring, navigating and locking stay local while offline.');
       target.off('request', observe);
       await targetContext.setOffline(false);
       await target.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
@@ -6089,6 +6111,7 @@ try {
         await destinationStatus.getByText('Found no saved planner entries at this check.', { exact: false }).waitFor();
         await confirm.press('Enter');
         await status.getByText('This browser planner already has saved data. Nothing was restored.', { exact: true }).waitFor();
+        assert.equal(await restoreLinks(target).count(), 0);
         await assertRestoreDetailsCleared(target);
         await other.reload();
         await other.getByRole('button', { name: 'Mark done: Synthetic cross-tab occupant', exact: true }).waitFor();
@@ -6174,6 +6197,113 @@ try {
       assert.equal(await destinationCheck.isVisible(), false);
       assert.deepEqual(calls, []);
       console.log('Browser restore destination: explicit read-only check, exact keys counted, no storage values or HTTP; replacement, cross-tab occupancy and late lock guarded.');
+    });
+
+    await withRestoreTarget(async ({ targetContext, target, confirm, status, pick, form }) => {
+      await target.bringToFront();
+      await target.setViewportSize({ width: 320, height: 780 });
+      await targetContext.setOffline(true);
+      await target.getByText('Browser offline', { exact: true }).waitFor();
+      const requests = [];
+      target.on('request', request => requests.push(request.method()));
+      const copy = Buffer.from(JSON.stringify({
+        ...result,
+        studyBlocks: [{ id: 'synthetic-restored-navigation-block', day: '2027-03-12',
+          title: 'Synthetic restored study block', start: '14:15', end: '14:45' }],
+      }, null, 2) + '\n');
+      await pick(copy);
+      await status.getByText('Review: 1 deadline(s), 1 study block(s), and saved preferred hours. Nothing is restored unless you confirm.',
+        { exact: true }).waitFor();
+      assert.equal(await restoreLinks(target).count(), 0);
+      await target.evaluate(() => {
+        const open = IDBDatabase.prototype.transaction;
+        IDBDatabase.prototype.transaction = function (names, mode, options) {
+          if (this.name === 'symind-browser-drafts' && mode === 'readwrite') {
+            IDBDatabase.prototype.transaction = open;
+            throw new Error('Synthetic refused local restore');
+          }
+          return open.call(this, names, mode, options);
+        };
+      });
+      await confirm.press('Enter');
+      await status.getByText('Could not finish local restore. Nothing was restored.', { exact: true }).waitFor();
+      assert.equal(await restoreLinks(target).count(), 0);
+
+      const search = target.getByLabel('Search manual deadlines', { exact: true });
+      const blockFilter = target.getByLabel('Show saved study blocks', { exact: true });
+      await search.fill('synthetic');
+      await blockFilter.selectOption('upcoming');
+      await pick(copy);
+      await confirm.waitFor();
+      await target.evaluate(() => {
+        const stock = IDBDatabase.prototype.transaction;
+        IDBDatabase.prototype.transaction = function (names, mode, options) {
+          const tx = stock.call(this, names, mode, options);
+          if (this.name !== 'symind-browser-drafts' || mode !== 'readwrite') return tx;
+          IDBDatabase.prototype.transaction = stock;
+          const held = { objectStore: tx.objectStore.bind(tx), abort: tx.abort.bind(tx) };
+          tx.oncomplete = () => { window.releaseRestoreNavigation = () => held.oncomplete?.(); };
+          tx.onabort = () => held.onabort?.();
+          return held;
+        };
+      });
+      await confirm.press('Enter');
+      await target.waitForFunction(() => typeof window.releaseRestoreNavigation === 'function');
+      await assertFocused(status);
+      assert.equal(await restoreLinks(target).count(), 0);
+      const otherFocus = target.locator('#planner');
+      await otherFocus.focus();
+      await target.evaluate(() => window.releaseRestoreNavigation());
+      await status.getByText('Reviewed manual planner copy restored in this browser only.', { exact: true }).waitFor();
+      await assertFocused(otherFocus);
+      const destinations = restoreLinks(target);
+      const draftTitle = form.getByLabel('Title', { exact: true });
+      await draftTitle.fill('Synthetic unsaved after restore');
+      const storageProbe = await target.evaluateHandle(() => {
+        let reads = 0;
+        const open = IDBFactory.prototype.open;
+        const transaction = IDBDatabase.prototype.transaction;
+        IDBFactory.prototype.open = function (...args) { reads++; return open.apply(this, args); };
+        IDBDatabase.prototype.transaction = function (...args) { reads++; return transaction.apply(this, args); };
+        return { count: () => reads, restore() { IDBFactory.prototype.open = open; IDBDatabase.prototype.transaction = transaction; } };
+      });
+      try {
+        await target.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+        for (const colorScheme of ['light', 'dark']) {
+          await target.emulateMedia({ colorScheme });
+          assert.equal(await destinations.getByRole('link').count(), 3);
+          await assertNarrowOwnerReflow(target, [destinations, destinations.getByRole('link').first()]);
+          for (const [name, hash] of [
+            ['View restored deadlines', '#draft-groups'],
+            ['View restored study blocks', '#study-blocks'],
+            ['View restored preferred hours', '#study-hours-form'],
+          ]) {
+            await destinations.getByRole('link', { name, exact: true }).press('Enter');
+            await target.waitForURL(url => url.hash === hash);
+            await assertFocused(target.locator(hash));
+          }
+          assert.equal(await search.inputValue(), 'synthetic');
+          assert.equal(await blockFilter.inputValue(), 'upcoming');
+          assert.equal(await draftTitle.inputValue(), 'Synthetic unsaved after restore');
+          await target.locator('#draft-groups').getByText(label, { exact: false }).first().waitFor();
+          await target.locator('#study-block-list').getByText('Synthetic restored study block', { exact: false }).first().waitFor();
+          assert.equal(await target.locator('#study-hours-form [name=start]').inputValue(), '14:00');
+        }
+        assert.equal(await storageProbe.evaluate(probe => probe.count()), 0);
+      } finally {
+        await storageProbe.evaluate(probe => probe.restore());
+        await storageProbe.dispose();
+      }
+      const stale = await destinations.getByRole('link', { name: 'View restored deadlines', exact: true }).elementHandle();
+      assert.ok(stale);
+      const beforeHide = target.url();
+      await target.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+      assert.equal(await restoreLinks(target).count(), 0);
+      await stale.evaluate(link => link.click());
+      await stale.dispose();
+      assert.equal(target.url(), beforeHide);
+      assert.deepEqual(requests, []);
+      console.log('Browser restore follow-up: real keyboard targets in both mobile themes, explicit success only, exact data/filters/draft preserved, no jump IO and stale pagehide ignored.');
     });
 
     // A second genuine UI export supplies two selected rows and a third excluded row.
