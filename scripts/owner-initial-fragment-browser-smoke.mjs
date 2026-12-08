@@ -49,10 +49,12 @@ const follow = async (page, link, hash, target) => {
 };
 const assertApi = (reads, expected) => assert.deepEqual(reads.toSorted(), expected.toSorted());
 
-const browser = await chromium.launch({ channel: 'chrome', headless: true, timeout: 20_000 });
+const executablePath = process.env.SYMIND_FRAGMENT_SMOKE_CHROMIUM;
+const browser = await chromium.launch({ ...(executablePath ? { executablePath, chromiumSandbox: true } : { channel: 'chrome' }),
+  headless: true, timeout: 20_000 });
 try {
-  const withFresh = async (hash, action, height = 900) => {
-    const ctx = await browser.newContext({ viewport: { width: 1360, height }, timezoneId: 'UTC', serviceWorkers: 'block' });
+  const withFresh = async (hash, action, height = 900, width = 1360) => {
+    const ctx = await browser.newContext({ viewport: { width, height }, timezoneId: 'UTC', serviceWorkers: 'block' });
     const page = await ctx.newPage();
     page.setDefaultTimeout(8_000);
     const cdp = await ctx.newCDPSession(page);
@@ -231,6 +233,54 @@ try {
       settled.y < settled.viewport, JSON.stringify({ landing, settled }));
     assertApi(reads, authenticatedReads);
     console.log('Late-document Activity native landing and hydrated heading:', JSON.stringify({ landing, settled }));
+  });
+
+  // Calendar files has a real nav destination, but stays hidden until verified owner access.
+  await withFresh('#calendar-preview', async ({ page, complete, reads, readPassively }) => {
+    const before = await readPassively(`({
+      href: location.href, history: history.length, hidden: document.getElementById('calendar-preview').hidden,
+    })`);
+    assert.equal(before.hidden, true);
+    await complete(accepted);
+    await attached(page);
+    await page.locator('#calendar-preview').getByText('No calendar saved in this browser.', { exact: true }).waitFor();
+    const settled = await page.locator('#calendar-heading').evaluate(el => ({
+      y: el.getBoundingClientRect().top, viewport: innerHeight, scroll: window.scrollY,
+    }));
+    assert.ok(settled.y >= 0 && settled.y < settled.viewport,
+      'The restored Calendar files heading is not on screen: ' + JSON.stringify(settled));
+    assert.deepEqual(await trace(page), {
+      calls: [['calendar-preview', { behavior: 'instant', block: 'start', inline: 'nearest' }]], db: ordinaryDb, writes: 0,
+    });
+    assert.deepEqual(await hashAndLength(page), { href: before.href, history: before.history });
+    assert.equal(await normalFocus(page), true);
+    assertApi(reads, authenticatedReads);
+
+    await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    assert.equal(await page.locator('#calendar-preview').isVisible(), false);
+    assert.equal((await trace(page)).calls.length, 1);
+    assertApi(reads, authenticatedReads);
+  }, 780, 320);
+
+  // A nested calendar control/region is not promoted to an owner destination.
+  await withFresh('#calendar-storage-status', async ({ page, complete, reads }) => {
+    await complete(accepted);
+    await attached(page);
+    assert.deepEqual((await trace(page)).calls, []);
+    assertApi(reads, authenticatedReads);
+  });
+
+  await withFresh('#calendar-preview', async ({ page, complete, reads }) => {
+    await complete(guest);
+    await page.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    assert.equal(await page.locator('#calendar-preview').isVisible(), false);
+    assert.deepEqual(await trace(page), { calls: [], db: 0, writes: 0 });
+    assertApi(reads, baselineReads);
+    await page.getByLabel('Owner access token').fill('synthetic-fragment-fixture');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+    await attached(page);
+    assert.deepEqual((await trace(page)).calls, []);
+    assertApi(reads, [...authenticatedReads, ['POST', login]]);
   });
 
   for (const [name, interact] of [
