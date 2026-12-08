@@ -24,9 +24,9 @@ const dates = ['2027-03-12', '2027-03-13', '2027-03-14'];
 const titles = ['Café [Lab]+', 'Café [Lab]+', '"quoted" materials'];
 function fixture(name, rows) {
   const content = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Synthetic Fixture//EN'];
-  for (const { title, day, key, withLink } of rows) {
+  for (const { title, day, due, key, withLink } of rows) {
     content.push('BEGIN:VTODO', 'UID:synthetic-' + key, 'DTSTAMP:20270310T100000Z',
-      'DUE;VALUE=DATE:' + day.replaceAll('-', ''), 'SUMMARY:' + title);
+      due ? 'DUE:' + due : 'DUE;VALUE=DATE:' + day.replaceAll('-', ''), 'SUMMARY:' + title);
     if (withLink) content.push('URL:https://calendar.example/' + key);
     content.push('END:VTODO');
   }
@@ -299,6 +299,169 @@ try {
   assert.deepEqual(blocked, []);
   await context.close();
   console.log('Calendar file cards match the Lab surface; saved title search: 320px normal/200% native keyboard, exact duplicate source and date, zero search I/O, removal Cancel, same-time replacement refusal and lock cleared.');
+  const timedContext = await browser.newContext({
+    viewport: { width: 320, height: 800 }, timezoneId: 'America/Los_Angeles', serviceWorkers: 'block',
+  });
+  try {
+    const timedRequests = [];
+    const timedBlocked = [];
+    await timedContext.route('**/*', route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const method = request.method();
+      if (url.origin === origin.origin && (method === 'GET' || (method === 'POST' && url.pathname === '/api/owner/login'))) {
+        timedRequests.push([method, url.pathname]);
+        return route.continue();
+      }
+      timedBlocked.push(method);
+      return route.abort();
+    });
+    const timed = await timedContext.newPage();
+    const peer = await timedContext.newPage();
+    for (const page of [timed, peer]) {
+      page.setDefaultTimeout(8_000);
+      await page.clock.setFixedTime(time);
+    }
+    const standardTitle = 'Synthetic before daylight shift';
+    const daylightTitle = 'Synthetic after daylight shift';
+    const floatingTitle = 'Synthetic floating deadline';
+    const timedFile = key => fixture('synthetic-timed-calendar.ics', [
+      { title: standardTitle, due: '20270313T073000Z', key, withLink: true },
+      { title: daylightTitle, due: '20270315T073000Z', key: 'daylight', withLink: false },
+      { title: floatingTitle, due: '20270315T073000', key: 'floating', withLink: false },
+    ]);
+    await timed.goto(origin.href);
+    await visibleReceipt(timed, 'Sign in with your deployment’s access token.');
+    const reads = waitForOwnerReads(timed);
+    await timed.getByLabel('Owner access token').evaluate((el, value) => { el.value = value; }, token);
+    await timed.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+    await reads;
+    await route(timed).press('Enter');
+    const title = planner(timed).getByLabel('Title', { exact: true });
+    const due = planner(timed).getByLabel('Due date', { exact: true });
+    const initialDue = await due.inputValue();
+    await choose(timed, timedFile('initial-standard'));
+    assert.equal(await previewItems(timed).getByRole('button', { name: /Review date-only calendar draft/ }).count(), 0);
+    await timed.getByRole('button', { name: 'Save calendar on this browser', exact: true }).press('Enter');
+    await visibleReceipt(timed, 'Calendar saved on this browser.');
+    const receipt = await selectedCopy(timed);
+    const peerReads = waitForOwnerReads(peer);
+    await peer.goto(origin.href);
+    await peerReads;
+    await route(peer).press('Enter');
+    await search(peer).waitFor();
+    assert.equal(await selectedCopy(peer), receipt);
+    await timed.bringToFront();
+    await timedContext.setOffline(true);
+    await timed.getByText('Browser offline', { exact: true }).waitFor();
+    assert.equal(await timed.evaluate(() => navigator.onLine), false);
+    const before = timedRequests.slice();
+    await observeStorage(timed);
+
+    const trigger = name => shown(timed).getByRole('button', { name: `Review date-only calendar draft: ${name}`, exact: true });
+    const review = timed.getByRole('region', { name: 'Review date-only calendar draft', exact: true });
+    const cancel = review.getByRole('button', { name: 'Cancel calendar draft review', exact: true });
+    const confirm = review.getByRole('button', { name: 'Copy date-only calendar draft', exact: true });
+    const readonly = ['open', 'symind-calendar-import'];
+    const transaction = ['transaction', 'symind-calendar-import', 'readonly'];
+    assert.equal(await trigger(floatingTitle).count(), 0);
+    await timed.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    for (const colorScheme of ['light', 'dark']) {
+      await timed.emulateMedia({ colorScheme });
+      await trigger(standardTitle).press('Enter');
+      await assertFits(cancel, 320);
+      await assertFits(confirm, 320);
+      assert.equal(await cancel.evaluate(button => document.activeElement === button), true);
+      assert.equal(await review.locator('time').getAttribute('datetime'), '2027-03-13T07:30:00.000Z');
+      await review.getByText(/Use 2027-03-12 \(this browser: America\/Los_Angeles\)/).waitFor();
+      assert.equal(await timed.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      const staleButton = await confirm.elementHandle();
+      await cancel.press('Enter');
+      assert.equal(await trigger(standardTitle).evaluate(button => document.activeElement === button), true);
+      assert.ok(staleButton);
+      await staleButton.evaluate(button => button.click());
+      await staleButton.dispose();
+      assert.equal(await title.inputValue(), '');
+      assert.equal(await due.inputValue(), initialDue);
+      assert.deepEqual(await storage(timed), []);
+    }
+
+    await title.fill('Synthetic unsaved draft');
+    await trigger(standardTitle).press('Enter');
+    await confirm.press('Enter');
+    await visibleReceipt(timed, 'Your manual planner already has unfinished input. Nothing was changed.');
+    assert.equal(await title.inputValue(), 'Synthetic unsaved draft');
+    assert.equal(await due.inputValue(), initialDue);
+    assert.deepEqual(await storage(timed), [readonly, transaction]);
+    await cancel.press('Enter');
+    await title.fill('');
+
+    await trigger(daylightTitle).press('Enter');
+    assert.equal(await review.locator('time').getAttribute('datetime'), '2027-03-15T07:30:00.000Z');
+    await review.getByText(/Use 2027-03-15 \(this browser: America\/Los_Angeles\)/).waitFor();
+    await confirm.press('Enter');
+    await visibleReceipt(timed, 'Title and date copied. No draft has been saved.');
+    assert.equal(await title.inputValue(), daylightTitle);
+    assert.equal(await due.inputValue(), '2027-03-15');
+    assert.equal(await title.evaluate(input => document.activeElement === input), true);
+    assert.equal(await timed.locator('#draft-groups').getByText(daylightTitle, { exact: false }).count(), 0);
+    assert.deepEqual(await storage(timed), [readonly, transaction, readonly, transaction]);
+    await planner(timed).getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
+    await timed.locator('#draft-groups').getByText(daylightTitle, { exact: false }).waitFor();
+    const add = ['transaction', 'symind-browser-drafts', 'readwrite'];
+    assert.deepEqual(await storage(timed), [readonly, transaction, readonly, transaction, add]);
+
+    await trigger(standardTitle).press('Enter');
+    const peerFile = timedFile('replacement-standard');
+    await peer.getByLabel('Choose a calendar export', { exact: true }).setInputFiles(peerFile);
+    const save = peer.locator('#calendar-save:enabled');
+    await save.waitFor();
+    // The peer changes only the URL with the same timestamp while the reviewing
+    // tab stays visible, as with a concurrent update from another window.
+    await save.evaluate(button => button.click());
+    await visibleReceipt(peer, 'Calendar saved on this browser.');
+    assert.equal(await selectedCopy(peer), receipt);
+    assert.equal(await timed.evaluate(() => document.visibilityState), 'visible');
+    await confirm.press('Enter');
+    await visibleReceipt(timed, 'The saved calendar changed. Review it again before copying a deadline. Nothing was copied.');
+    assert.equal(await review.isVisible(), false);
+    assert.equal(await title.inputValue(), '');
+    assert.equal(await due.inputValue(), initialDue);
+    assert.deepEqual(await storage(timed), [readonly, transaction, readonly, transaction, add, readonly, transaction]);
+    await timed.getByRole('button', { name: 'Review saved calendar again', exact: true }).press('Enter');
+    await visibleReceipt(timed, 'Saved calendar reviewed. Nothing was copied or changed.');
+    await trigger(standardTitle).press('Enter');
+    await timed.evaluate(() => {
+      const start = IDBDatabase.prototype.transaction;
+      IDBDatabase.prototype.transaction = function (names, mode, options) {
+        const tx = start.call(this, names, mode, options);
+        if (this.name !== 'symind-calendar-import' || mode !== 'readonly') return tx;
+        IDBDatabase.prototype.transaction = start;
+        const held = { objectStore: tx.objectStore.bind(tx) };
+        tx.oncomplete = () => { window.releaseTimedCalendar = () => held.oncomplete?.(); };
+        tx.onabort = () => held.onabort?.();
+        return held;
+      };
+    });
+    const stale = await confirm.elementHandle();
+    assert.ok(stale);
+    await confirm.press('Enter');
+    await timed.waitForFunction(() => typeof window.releaseTimedCalendar === 'function');
+    assert.equal(await confirm.getAttribute('aria-disabled'), 'true');
+    await timed.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await timed.evaluate(() => window.releaseTimedCalendar());
+    await stale.evaluate(button => button.click());
+    await stale.dispose();
+    assert.equal(await review.isVisible(), false);
+    assert.equal(await timed.locator('#draft-form [name=title]').inputValue(), '');
+    assert.equal(await timed.locator('#calendar-storage-status').textContent(), '');
+    assert.deepEqual(await storage(timed), [
+      readonly, transaction, readonly, transaction, add, readonly, transaction, readonly, transaction, readonly, transaction,
+    ]);
+    assert.deepEqual(timedRequests, before);
+    assert.deepEqual(timedBlocked, []);
+    console.log('Saved timed calendar: exact UTC and local/DST date, mobile light/dark, zero-I/O Cancel, one checked readonly per Confirm, explicit Add only, stale same-time replacement and lock passed.');
+  } finally { await timedContext.close(); }
 } finally {
   await browser.close();
 }
