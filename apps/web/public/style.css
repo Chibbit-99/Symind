@@ -332,15 +332,6 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
     padding-block-start: 33px;
     min-block-size: calc(100dvh - var(--desk-header) - 50px);
   }
-  /* Align this workspace heading without changing the file controls’ inset. */
-  #calendar-preview:target {
-    --calendar-frame-inset: calc(clamp(1rem, 3vw, 1.5rem) + 1px);
-    border: 0; background: transparent; padding-inline: var(--calendar-frame-inset);
-  }
-  #calendar-preview:target > #calendar-heading {
-    margin-inline-start: calc(-1 * var(--calendar-frame-inset));
-    font-size: clamp(1.9rem, 3.2vw, 2.65rem);
-  }
 }
 @media (min-width: 1081px) {
   body { --desk-rail-width: 234px; }
@@ -510,6 +501,35 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
     padding-inline: min(.7rem, max(0px, (100% - 9.5em) / 2));
   }
 }
+/* Calendar files use the same Lab frame as other owner-only views. */
+.desk-calendar-grid { align-items: start; }
+.desk-calendar-grid .desk-feed-card + .desk-feed-card { margin-block-start: 0; }
+.desk-calendar-card { overflow-wrap: anywhere; }
+.desk-calendar-card .desk-settings-title h3 { font-size: 1.25rem; }
+.desk-calendar-card :is(button, input) { max-inline-size: 100%; }
+#calendar-file {
+  display: block; inline-size: 100%; padding: 0; margin-block: 6px 0;
+  border: 1px solid var(--field-edge); border-radius: var(--desk-radius-md); background: var(--surface);
+}
+#calendar-file::file-selector-button {
+  max-inline-size: 100%; min-block-size: 39px; margin-inline-end: 8px; padding: 6px 10px;
+  border: 0; border-inline-end: 1px solid var(--field-edge); border-radius: 0;
+  background: var(--surface-soft); color: var(--text); font: inherit; cursor: pointer;
+}
+.desk-calendar-actions,
+.desk-calendar-card div:has(> #calendar-saved-search):not([hidden]) {
+  display: flex; flex-wrap: wrap; align-items: end; gap: 8px;
+}
+.desk-calendar-card label[for="calendar-saved-search"] { flex-basis: 100%; }
+#calendar-saved-search { inline-size: min(100%, 22rem); min-inline-size: 0; }
+#calendar-items, #calendar-saved-items { list-style: none; margin: 0; padding: 0; }
+#calendar-items > li, #calendar-saved-items > li { padding-block: 8px; border-block-start: 1px solid var(--line); }
+#calendar-items:not(:empty), #calendar-saved-items:not(:empty) { margin-block: 10px; }
+#calendar-remove-review:not([hidden]) {
+  padding: 11px; margin-block-start: 10px; background: var(--surface-soft);
+  border: 1px solid var(--line); border-radius: var(--desk-radius-md);
+}
+
 #inbox-items, #activity-items { list-style: none; margin: 0; padding: 0; }
 #inbox-items > li, #activity-items > li { display: grid; min-inline-size: 0; gap: 3px; padding-block: 11px; }
 #inbox-items > li + li, #activity-items > li + li { border-block-start: 1px solid var(--line); }

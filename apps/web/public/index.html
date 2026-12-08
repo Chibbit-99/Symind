@@ -878,29 +878,47 @@
           </div>
         </div>
       </section>
-      <section id="calendar-preview" tabindex="-1" class="owner" aria-labelledby="calendar-heading" hidden>
-        <h2 id="calendar-heading">Calendar files</h2>
-        <p id="calendar-help">Preview an .ics export and optionally keep one copy in this browser profile.
-          This does not upload the file, subscribe to a feed, or make a backup. Recurring entries are skipped.
-          Explicit UTC end times are shown in the preview only. They’re not saved or used to determine availability.</p>
-        <p>A saved date-only deadline with a title up to 160 characters can fill a blank manual planner form.
-          This copies only the title and date. Nothing is added until you review and save the manual draft.</p>
-        <label for="calendar-file">Choose a calendar export</label>
-        <input id="calendar-file" type="file" accept=".ics,text/calendar" aria-describedby="calendar-help">
-        <p id="calendar-status" role="status"></p>
-        <ul id="calendar-items"></ul>
-        <button id="calendar-save" type="button" disabled>Save calendar on this browser</button>
-        <button id="calendar-clear-preview" type="button" aria-controls="calendar-items" hidden>Clear preview</button>
-        <h3>Saved calendar</h3>
-        <p id="calendar-saved-meta"></p>
-        <p id="calendar-storage-status" role="status" tabindex="-1"></p>
-        <button id="calendar-review-saved" type="button" aria-controls="calendar-saved-items" hidden disabled>Review saved calendar again</button>
-        <ul id="calendar-saved-items"></ul>
-        <button id="calendar-remove" type="button" hidden>Remove saved calendar</button>
-        <div id="calendar-remove-review" hidden>
-          <p id="calendar-remove-help">Remove only the saved copy shown above from this browser? An open preview will stay.</p>
-          <button id="calendar-remove-confirm" type="button" aria-describedby="calendar-remove-help">Confirm removal</button>
-          <button id="calendar-remove-cancel" type="button">Cancel removal</button>
+      <section id="calendar-preview" tabindex="-1" class="owner desk-feed" aria-labelledby="calendar-heading" hidden>
+        <div class="desk-feed-heading">
+          <h2 id="calendar-heading">Calendar files</h2>
+          <p>Preview or keep one calendar export on this browser. This does not upload the file, subscribe to a feed, or make a backup.</p>
+        </div>
+        <div class="desk-settings-grid desk-calendar-grid">
+          <section class="desk-feed-card desk-calendar-card" aria-labelledby="calendar-file-heading">
+            <div class="desk-settings-title">
+              <span class="desk-icon-block desk-icon-mint"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-calendar"></use></svg></span>
+              <h3 id="calendar-file-heading">Preview an export</h3>
+            </div>
+            <p id="calendar-help">Recurring entries are skipped. For an eligible timed event, you can choose to avoid its time in the study-slot finder. That choice and event end times are not saved.</p>
+            <label for="calendar-file">Choose a calendar export</label>
+            <input id="calendar-file" type="file" accept=".ics,text/calendar" aria-describedby="calendar-help">
+            <p id="calendar-status" role="status"></p>
+            <ul id="calendar-items"></ul>
+            <div class="desk-calendar-actions">
+              <button id="calendar-save" type="button" disabled>Save calendar on this browser</button>
+              <button id="calendar-clear-preview" type="button" aria-controls="calendar-items" hidden>Clear preview</button>
+            </div>
+          </section>
+          <section class="desk-feed-card desk-calendar-card" aria-labelledby="calendar-saved-heading">
+            <div class="desk-settings-title">
+              <span class="desk-icon-block"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-calendar"></use></svg></span>
+              <h3 id="calendar-saved-heading">Saved calendar</h3>
+            </div>
+            <p>A saved date-only deadline with a title up to 160 characters can fill a blank manual planner form.
+              This copies only the title and date. Nothing is added until you review and save the manual draft.</p>
+            <p id="calendar-saved-meta"></p>
+            <p id="calendar-storage-status" role="status" tabindex="-1"></p>
+            <button id="calendar-review-saved" type="button" aria-controls="calendar-saved-items" hidden disabled>Review saved calendar again</button>
+            <ul id="calendar-saved-items"></ul>
+            <button id="calendar-remove" type="button" hidden>Remove saved calendar</button>
+            <div id="calendar-remove-review" hidden>
+              <p id="calendar-remove-help">Remove only the saved copy shown above from this browser? An open preview will stay.</p>
+              <div class="desk-calendar-actions">
+                <button id="calendar-remove-confirm" type="button" aria-describedby="calendar-remove-help">Confirm removal</button>
+                <button id="calendar-remove-cancel" type="button">Cancel removal</button>
+              </div>
+            </div>
+          </section>
         </div>
       </section>
       <section id="activity" tabindex="-1" class="owner desk-feed" aria-labelledby="activity-heading" hidden>

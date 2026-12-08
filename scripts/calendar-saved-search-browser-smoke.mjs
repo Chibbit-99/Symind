@@ -32,7 +32,7 @@ function fixture(name, rows) {
   }
   return { name, mimeType: 'text/calendar', buffer: Buffer.from([...content, 'END:VCALENDAR', ''].join('\r\n')) };
 }
-const old = fixture('synthetic-saved.ics', titles.map((title, i) =>
+const old = fixture(`synthetic-saved-${'x'.repeat(96)}.ics`, titles.map((title, i) =>
   ({ title, day: dates[i], key: 'original-' + i, withLink: true })));
 const newFile = fixture('synthetic-replacement.ics', [
   { title: 'Replacement materials', day: dates[0], key: 'replacement', withLink: true },
@@ -121,7 +121,32 @@ try {
   await route(a).press('Enter');
   await visibleReceipt(a, 'No calendar saved in this browser.');
   assert.equal(await search(a).isVisible(), false);
+  const previewCard = a.getByRole('region', { name: 'Preview an export', exact: true });
+  const savedCard = a.getByRole('region', { name: 'Saved calendar', exact: true });
+  const picker = previewCard.getByLabel('Choose a calendar export', { exact: true });
+  await savedCard.getByText('No calendar saved in this browser.', { exact: true }).waitFor();
+  assert.equal(await previewCard.getByText(/eligible timed event, you can choose to avoid/).isVisible(), true);
+  const layout = () => a.evaluate(() => {
+    const [preview, saved] = [...document.querySelectorAll('.desk-calendar-card')];
+    const styles = getComputedStyle(preview);
+    const reference = getComputedStyle(document.querySelector('#canvas-connection .desk-feed-card'));
+    const first = preview.getBoundingClientRect();
+    const second = saved.getBoundingClientRect();
+    return {
+      matchedSurface: styles.backgroundColor === reference.backgroundColor &&
+        styles.borderColor === reference.borderColor && styles.borderRadius === reference.borderRadius,
+      stacked: first.bottom <= second.top && first.left === second.left,
+      sideBySide: first.right <= second.left && first.top === second.top,
+      overflow: document.documentElement.scrollWidth > innerWidth,
+    };
+  });
+  assert.deepEqual(await layout(), { matchedSurface: true, stacked: true, sideBySide: false, overflow: false });
+  await a.setViewportSize({ width: 1440, height: 850 });
+  assert.deepEqual(await layout(), { matchedSurface: true, stacked: false, sideBySide: true, overflow: false });
+  await a.setViewportSize({ width: 320, height: 800 });
   await choose(a, old);
+  await assertFits(picker, 320);
+  assert.equal(await picker.evaluate(input => input.files?.[0]?.name.length > 100), true);
   assert.equal(await search(a).isVisible(), false, 'Only a saved copy is searchable');
   const save = a.getByRole('button', { name: 'Save calendar on this browser', exact: true });
   await save.press('Enter');
@@ -164,6 +189,10 @@ try {
       document.documentElement.style.fontSize = zoom + '%';
       if (font) document.documentElement.style.fontFamily = font;
     }, { zoom, font });
+    assert.deepEqual(await layout(), { matchedSurface: true, stacked: true, sideBySide: false, overflow: false });
+    await assertFits(picker, 320);
+    await assertFits(previewCard.getByRole('button', { name: 'Replace saved calendar', exact: true }), 320);
+    await assertFits(previewCard.getByRole('button', { name: 'Clear preview', exact: true }), 320);
     await assertFits(search(a), 320);
     await searchRun(a, 'CAFE\u0301 [LAB]+');
     await visibleReceipt(a, 'Showing 2 of 3 saved calendar items.');
@@ -205,6 +234,8 @@ try {
   await remove.press('Enter');
   const cancel = a.getByRole('button', { name: 'Cancel removal', exact: true });
   assert.equal(await cancel.evaluate(e => document.activeElement === e), true);
+  await assertFits(cancel, 320);
+  await assertFits(savedCard.getByRole('button', { name: 'Confirm removal', exact: true }), 320);
   assert.equal(await search(a).isDisabled(), true);
   await visibleReceipt(a, 'Showing the entire saved copy for removal, regardless of your search.');
   assert.deepEqual(await shown(a).allTextContents(), all);
@@ -267,7 +298,7 @@ try {
   assert.deepEqual(requests.toSorted(), before);
   assert.deepEqual(blocked, []);
   await context.close();
-  console.log('Saved calendar title search: 320px normal/200% native keyboard, exact duplicate source and date, zero search I/O, removal Cancel, same-time replacement refusal and lock cleared.');
+  console.log('Calendar file cards match the Lab surface; saved title search: 320px normal/200% native keyboard, exact duplicate source and date, zero search I/O, removal Cancel, same-time replacement refusal and lock cleared.');
 } finally {
   await browser.close();
 }
