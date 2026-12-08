@@ -38,6 +38,44 @@ export function wireGoals() {
   let last: State | null = null;
   let readyForReview = false;
   let review: Review | null = null;
+  const elapsedNotice = document.createElement('p');
+  elapsedNotice.id = 'goal-planned-elapsed';
+  elapsedNotice.className = 'desk-settings-status';
+  elapsedNotice.setAttribute('role', 'status');
+  status.after(elapsedNotice);
+  let boundaryTimer: number | undefined;
+  const cancelBoundary = () => {
+    if (boundaryTimer !== undefined) window.clearTimeout(boundaryTimer);
+    boundaryTimer = undefined;
+  };
+  const clearElapsed = () => {
+    cancelBoundary();
+    if (elapsedNotice.textContent) elapsedNotice.textContent = '';
+  };
+  const drawElapsed = () => {
+    cancelBoundary();
+    const scheduled = last?.sourceReady && last.dispatchEnabled && last.goal?.status === 'active'
+      ? last.goal.nextRunAt : null;
+    if (panel.hidden || document.hidden || !readyForReview || typeof scheduled !== 'number' ||
+        !Number.isSafeInteger(scheduled) || Math.abs(scheduled) > 8.64e15) {
+      clearElapsed();
+      return;
+    }
+    const remaining = scheduled - Date.now();
+    if (remaining <= 0) {
+      const text = 'The last reported planned time has passed on this device. This does not show whether ' +
+        'the check ran. See Canvas check history for recorded outcomes.';
+      if (elapsedNotice.textContent !== text) elapsedNotice.textContent = text;
+      return;
+    }
+    clearElapsed();
+    // A single local deadline for the displayed plan, not a poll or refresh.
+    // Outside the timer range, wait for focus, visibility or a new server projection.
+    if (remaining <= 2_147_483_647) boundaryTimer = window.setTimeout(drawElapsed, remaining);
+  };
+  document.addEventListener('visibilitychange', drawElapsed);
+  window.addEventListener('focus', drawElapsed);
+  window.addEventListener('pagehide', clearElapsed);
   const reflect = () => {
     fields.disabled = pending || !readyForReview || !last?.sourceReady;
     pause.disabled = pending;
@@ -72,6 +110,7 @@ export function wireGoals() {
     if (!state.dispatchEnabled) status.textContent += ' ' + disabled;
     readyForReview = true;
     reflect();
+    drawElapsed();
   };
   const request = async (change?: { action: 'pause' } | Readonly<Save>) => {
     if (panel.hidden || (change && pending) || (change?.action === 'save' && !readyForReview)) return;
@@ -79,6 +118,7 @@ export function wireGoals() {
     const ticket = ++version;
     pending = true;
     readyForReview = false;
+    clearElapsed();
     reflect();
     try {
       const response = await fetch(path, change ? {
@@ -181,6 +221,7 @@ export function wireGoals() {
     pending = false;
     readyForReview = false;
     last = null;
+    clearElapsed();
     clearReview(false);
     status.textContent = show ? 'Checking goal settings…' : '';
     form.reset();
