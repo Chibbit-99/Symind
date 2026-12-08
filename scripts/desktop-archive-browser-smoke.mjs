@@ -10,6 +10,7 @@ import { createArchiveActions } from '../apps/desktop/src/archive-actions.mjs';
 import { archiveFileOperation } from '../apps/desktop/src/archive-files.mjs';
 import { createArchivePickers } from '../apps/desktop/src/archive-pickers.mjs';
 import { openStudyStore } from '../apps/desktop/src/study-store.mjs';
+import { runLocalNotes } from '../apps/desktop/src/local-notes.mjs';
 
 const testOrigin = 'https://symind-archive.test';
 const assets = new Map([
@@ -19,7 +20,7 @@ const assets = new Map([
   ['notes.js', 'text/javascript; charset=utf-8'],
 ]);
 const launch = process.env.SYMIND_TEST_CHROMIUM
-  ? { executablePath: process.env.SYMIND_TEST_CHROMIUM }
+  ? { executablePath: process.env.SYMIND_TEST_CHROMIUM, chromiumSandbox: true }
   : { channel: 'chrome' };
 const browser = await chromium.launch({ ...launch, headless: true, timeout: 20_000 });
 
@@ -196,6 +197,106 @@ try {
       setTimeout(() => resolve(false), 1500);
     }));
     assert.equal(cspBlocked, true);
+
+    // Use the real notes renderer and read-only SQLite actions, with a held
+    // test-only response in place of the native IPC on this headless host.
+    const notes = await context.newPage();
+    await notes.setViewportSize({ width: 320, height: 820 });
+    notes.on('pageerror', error => errors.push(error.message));
+    const noteCalls = [];
+    let heldRead;
+    await notes.exposeFunction('testNotesInvocation', async request => {
+      assert.ok(['browse', 'read'].includes(request.operation), 'Hiding must not request a write.');
+      noteCalls.push(request.operation);
+      const result = runLocalNotes(input, request);
+      if (heldRead && request.operation === 'read') {
+        const hold = heldRead;
+        heldRead = undefined;
+        hold.arrived.resolve();
+        await hold.release.promise;
+      }
+      return result;
+    });
+    await notes.addInitScript(() => {
+      Object.defineProperty(globalThis, 'symindNotesPreview', {
+        value: Object.freeze({ run: input => globalThis.testNotesInvocation(input) }),
+      });
+    });
+    const account = name => notes.getByRole('button', { name, exact: true });
+    const hide = account('Clear and hide notes');
+    const show = account('Show notes controls');
+    const recent = account('Show recent notes');
+    const listed = () => account(note.title);
+    const statusPrivacy = notes.locator('#notes-privacy-status');
+    const noteFields = ['note-title', 'note-body', 'note-query', 'note-day', 'note-edit-title', 'note-edit-body', 'note-find-input'];
+    const noteText = ['notes-status', 'notes-results', 'note-detail-title', 'note-detail-body',
+      'note-remove-title', 'note-latest-title', 'note-latest-body', 'note-search-position', 'note-find-status'];
+    const assertClearedNotes = async () => {
+      assert.equal(await notes.locator('#notes-content').evaluate(el => el.hidden && el.inert), true);
+      assert.deepEqual(await Promise.all(noteFields.map(id => notes.locator('#' + id).inputValue())), noteFields.map(() => ''));
+      assert.deepEqual(await Promise.all(noteText.map(id => notes.locator('#' + id).textContent())), noteText.map(() => ''));
+      assert.equal(await notes.locator('#note-search-in-day').isChecked(), false);
+      assert.equal(await notes.locator('#note-detail').isVisible(), false);
+      assert.equal(await notes.locator('#note-edit-form').isVisible(), false);
+    };
+    const beforeHideBytes = await readFile(input);
+    await notes.goto(`${testOrigin}/archive.html`);
+    await recent.press('Enter');
+    await listed().press('Enter');
+    await notes.getByText(note.body, { exact: true }).waitFor();
+    await account('Find in this note').press('Enter');
+    await notes.locator('#note-find-input').fill('Private fixture');
+    assert.equal(await notes.locator('#note-detail-body mark').count(), 1);
+    await account('Edit trial note').press('Enter');
+    await notes.locator('#note-edit-title').fill('Synthetic unsaved editor title');
+    await notes.locator('#note-edit-body').fill('Synthetic unsaved editor body');
+    await notes.locator('#note-title').fill('Synthetic unsaved new title');
+    await notes.locator('#note-body').fill('Synthetic unsaved new body');
+    await notes.locator('#note-query').fill('Synthetic search');
+    await notes.locator('#note-day').fill('2027-03-01');
+    await notes.locator('#note-search-in-day').check();
+    const oldRow = await listed().elementHandle();
+    assert.ok(oldRow);
+    await notes.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    await hide.evaluate(button => button.scrollIntoView({ block: 'center' }));
+    assert.equal(await hide.evaluate(button => {
+      const box = button.getBoundingClientRect();
+      return box.left >= 0 && box.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth &&
+        button.contains(document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2));
+    }), true);
+    await hide.press('Enter');
+    await statusPrivacy.getByText('Notes hidden.', { exact: true }).waitFor();
+    await assertClearedNotes();
+    assert.equal(await show.evaluate(el => el === document.activeElement), true);
+    await oldRow.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await oldRow.dispose();
+    await notes.locator('#note-create').dispatchEvent('submit');
+    assert.deepEqual(noteCalls, ['browse', 'read']);
+    await show.press('Enter');
+    assert.equal(await recent.evaluate(el => el === document.activeElement), true);
+    assert.equal(await notes.locator('#notes-results li').count(), 0);
+    assert.deepEqual(noteCalls, ['browse', 'read'], 'Showing controls does not reveal notes or read the archive.');
+    await recent.press('Enter');
+    const hold = { arrived: Promise.withResolvers(), release: Promise.withResolvers() };
+    try {
+      heldRead = hold;
+      await listed().press('Enter');
+      await hold.arrived.promise;
+      await hide.press('Enter');
+      await assertClearedNotes();
+      assert.equal(await show.isDisabled(), true);
+      assert.equal(await statusPrivacy.evaluate(el => el === document.activeElement), true);
+      await show.dispatchEvent('click');
+      await assertClearedNotes();
+    } finally { hold.release.resolve(); }
+    await notes.locator('#notes-show:enabled').waitFor();
+    assert.equal(await show.evaluate(el => el === document.activeElement), true);
+    await assertClearedNotes();
+    await show.press('Enter');
+    assert.equal(await notes.locator('#notes-results li').count(), 0);
+    assert.equal(await notes.locator('#note-detail').isVisible(), false);
+    assert.deepEqual(noteCalls, ['browse', 'read', 'browse', 'read']);
+    assert.deepEqual(await readFile(input), beforeHideBytes);
     assert.deepEqual(outside, []);
     assert.deepEqual(errors, []);
   } finally {
@@ -204,4 +305,4 @@ try {
 } finally {
   await browser.close();
 }
-console.log('Desktop archive renderer: offline; real button operations, cancelled dialog, focus, recovery, and redacted errors passed.');
+console.log('Desktop archive renderer: offline; real button operations, cancelled dialog, focus, recovery, redacted errors, and safe note hiding during a pending read passed.');
