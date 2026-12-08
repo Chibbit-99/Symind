@@ -28,9 +28,10 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline) {
   const panel = document.getElementById('canvas-today');
   const status = document.getElementById('today-canvas-status');
   const metadata = document.getElementById('today-canvas-freshness');
+  const links = document.getElementById('today-canvas-links');
   const list = document.getElementById('today-canvas-deadlines');
   const refresh = document.querySelector<HTMLButtonElement>('#today-canvas-refresh');
-  if (!panel || !status || !metadata || !list || !refresh) return (_signedIn: boolean) => {};
+  if (!panel || !status || !metadata || !links || !list || !refresh) return (_signedIn: boolean) => {};
 
   let signedIn = false;
   let active: AbortController | null = null;
@@ -52,7 +53,16 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline) {
     for (const button of list.querySelectorAll<HTMLButtonElement>('[data-canvas-draft]')) button.disabled = true;
     for (const receipt of list.querySelectorAll('[data-canvas-draft-status]')) receipt.textContent = '';
   };
+  const showLinks = (visible: boolean) => {
+    const handoff = !visible && signedIn && !panel.hidden && links.contains(document.activeElement);
+    links.hidden = !visible;
+    if (handoff) panel.focus();
+  };
+  links.addEventListener('click', event => {
+    if (!signedIn || panel.hidden || links.hidden) event.preventDefault();
+  });
   const clearDisplay = () => {
+    showLinks(false);
     closeTimedReview();
     reviewableSnapshot = null;
     hasDisplayedSync = false;
@@ -194,6 +204,7 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline) {
       }
       return item;
     }));
+    showLinks(snapshot.state !== 'disconnected');
   };
 
   const load = async (clear = false) => {
