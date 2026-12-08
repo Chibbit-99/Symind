@@ -92,7 +92,7 @@ test('missing setup, cross-origin access, incorrect tokens and expired or rotate
   assert(!local.headers.get('Set-Cookie')?.includes('; Secure'));
 });
 
-test('Canvas disconnect requires a current owner session and exact same origin before mutating stored state', async t => {
+test('Canvas disconnect and schedule pause require a current owner session and exact same origin', async t => {
   const { raw, env } = fixture();
   t.after(() => raw.close());
   const canvas = 'https://symind-fixture.instructure.com';
@@ -143,12 +143,14 @@ test('Canvas disconnect requires a current owner session and exact same origin b
     [{ Cookie }, 403, 'origin_not_allowed'],
     [{ Cookie, Origin: 'https://elsewhere.example.test' }, 403, 'origin_not_allowed'],
   ];
-  for (const [headers, status, error] of denied) {
-    const response = await remove(headers);
-    assert.equal(response.status, status);
-    assert.equal(response.headers.get('Cache-Control'), 'no-store');
-    assert.deepEqual(await response.json(), { error });
-    assert.deepEqual(snapshot(), before);
+  for (const [path, action] of [[connection, 'remove'], [goal, 'pause']] as const) {
+    for (const [headers, status, error] of denied) {
+      const response = await send(path, { action }, headers);
+      assert.equal(response.status, status, `${action} must return ${error}`);
+      assert.equal(response.headers.get('Cache-Control'), 'no-store');
+      assert.deepEqual(await response.json(), { error });
+      assert.deepEqual(snapshot(), before, `Denied ${action} must leave every stored row unchanged`);
+    }
   }
 
   // Contrast with the ordinary authorized behavior on precisely these rows.
