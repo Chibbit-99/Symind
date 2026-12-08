@@ -2,6 +2,12 @@
 
 **Keep BYOK disabled until a transport passes this gate.** The [profile parser](../../apps/worker/src/byok-profile.ts) and [text codec](../../apps/worker/src/byok-text-protocol.ts) have [offline profile tests](../../test/byok-profile.test.ts) and [synthetic text tests](../../test/byok-text-protocol.test.ts). They are dormant. They verify syntax and a small non-streamed text subset, not public reachability, live provider compatibility, or safe credential delivery. See [PLAN.md](../../PLAN.md) for consent, age, provider eligibility and the local-first architecture.
 
+## Offline protocol check
+
+From a source checkout, run `node scripts/byok-offline-check.mjs` with Node 24 or later. It takes no arguments, reads no API keys, and will not contact a provider. It runs the actual profile parser, request encoder, and bounded response decoder against bundled in-memory fixtures for OpenAI Chat Completions and Anthropic Messages. The report contains fixed outcomes for supported text, unsupported tool replies, output limits, rejected response headers, and synthetic HTTP status codes. It prints no fixture endpoints, models, messages, or raw failures.
+
+A passing report covers the narrow non-streamed text subset only. It does not check a real model, live endpoint, connection or billing, free-tier eligibility, or the transport gate below.
+
 ## Required before sending anything
 
 1. **Bind the credential to one approved operation.** A server-controlled profile revision names the exact canonical HTTPS origin (including effective port), base path and final operation path, protocol, and authentication/version contract. Bind a server-only secret reference to that revision, not to a browser-supplied URL, bare hostname or display name. The caller selects only an authorized profile. Require reapproval and a binding check when the destination, path, protocol, or authentication contract changes; a pending or revoked revision cannot use an old key. Use [Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/) for any eventual Worker-held provider key. Keep the key out of the browser, D1, URLs and exported config.
