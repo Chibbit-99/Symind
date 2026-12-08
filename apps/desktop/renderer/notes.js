@@ -18,9 +18,12 @@
   const [editForm, editTitle, editBody, editSave] = controls('note-edit', 'form title body save');
   const [conflict, review, latest, latestTitle, latestBody, useLatest] =
     controls('note', 'conflict review latest latest-title latest-body use-latest');
-  const say = text => { status.textContent = text; };
+  const [content, hide, show, privacy] = controls('notes', 'content hide show privacy-status');
+  const say = text => { if (!concealed) status.textContent = text; };
 
   let pending = false;
+  let concealed = false;
+  let presentation = 0;
   let selected;
   let noteOpener;
   let revision;
@@ -243,10 +246,12 @@
   }
 
   async function request(input, current = () => true) {
+    const attempt = presentation;
+    const canShow = () => !concealed && attempt === presentation && current();
     let result;
     try { result = await bridge.run(input); }
-    catch (error) { if (current()) throw error; }
-    if (!current()) return null;
+    catch (error) { if (canShow()) throw error; }
+    if (!canShow()) return null;
     if (result?.status === 'complete' || result?.status === 'conflict') return result;
     switch (result?.status) {
       case 'invalid':
@@ -341,19 +346,21 @@
   async function refreshListing(searchAlso) {
     const input = lastFilter;
     const scope = activeDay;
-    if (!input || (!searchAlso && input.operation !== 'browse')) return;
+    const attempt = presentation;
+    if (concealed || !input || (!searchAlso && input.operation !== 'browse')) return;
     if (scope && !dayStillCurrent(scope)) { invalidateDay(); return; }
     if (input.operation === 'browse') clearResults();
     try {
       const listing = await bridge.run(input);
-      if (listing?.status === 'complete' && input === lastFilter && (!scope || dayStillCurrent(scope))) {
+      if (!concealed && attempt === presentation && listing?.status === 'complete' &&
+          input === lastFilter && (!scope || dayStillCurrent(scope))) {
         showListing(listing, input, scope);
       }
     } catch { /* Committed notes changes stay committed if a refresh fails. */ }
   }
 
   async function act(message, callback) {
-    if (pending) return;
+    if (pending || concealed) return;
     pending = true;
     panel.setAttribute('aria-busy', 'true');
     drawSearchSteps();
@@ -364,8 +371,47 @@
       panel.removeAttribute('aria-busy');
       pending = false;
       drawSearchSteps();
+      if (concealed) {
+        show.disabled = false;
+        if (document.activeElement === privacy) show.focus();
+      }
     }
   }
+
+  hide.addEventListener('click', () => {
+    if (concealed) return;
+    concealed = true;
+    presentation++;
+    lastFilter = undefined;
+    activeDay = undefined;
+    clearReader();
+    clearResults();
+    finishEditing();
+    get('note-create').reset();
+    get('note-search').reset();
+    dayForm.reset();
+    status.textContent = '';
+    content.inert = true;
+    content.hidden = true;
+    hide.hidden = true;
+    show.hidden = false;
+    show.disabled = pending;
+    privacy.textContent = 'Note preview cleared and hidden. Saved notes are unchanged by hiding.';
+    privacy.hidden = false;
+    (pending ? privacy : show).focus();
+  });
+
+  show.addEventListener('click', () => {
+    if (!concealed || pending) return;
+    concealed = false;
+    privacy.hidden = true;
+    privacy.textContent = '';
+    show.hidden = true;
+    hide.hidden = false;
+    content.hidden = false;
+    content.inert = false;
+    recent.focus();
+  });
 
   get('note-create').addEventListener('submit', event => {
     event.preventDefault();
@@ -432,6 +478,7 @@
     recent.focus();
     void act('Removing the reviewed trial note…', async () => {
       const result = await bridge.run({ operation: 'remove', id: expected.id, revision: expected.revision });
+      if (concealed) return;
       if (result?.status === 'conflict') {
         clearRemovedDetail();
         say('The trial note changed or is no longer available. Nothing was removed. Open it before reviewing removal again.');

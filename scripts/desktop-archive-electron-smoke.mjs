@@ -931,6 +931,46 @@ async function runSmoke() {
       assert.deepEqual(await findState(), ['', null, null, savedImeNote.body]);
       assert.deepEqual(await readFile(archivePath), beforeFindBytes);
       console.log('Find in open trial note: literal Unicode, real forward/backward keyboard, capped results, privacy and zero bridge calls.');
+
+      progress('clearing note presentation during a real pending IPC read');
+      const beforeHideCalls = bridgeInvocations;
+      const pendingHide = { arrived: Promise.withResolvers(), release: Promise.withResolvers() };
+      holdNextPreviewRead = pendingHide;
+      try {
+        await enterOn('#notes-results li:first-child button');
+        const received = await Promise.race([pendingHide.arrived.promise, wait(2000).then(() => null)]);
+        assert.equal(received?.operation, 'read');
+        await enterOn('#notes-hide');
+        assert.deepEqual(await inNotes(`[
+          document.querySelector('#notes-content').hidden,
+          document.querySelector('#notes-content').inert,
+          document.activeElement.id,
+          document.querySelector('#notes-results').textContent,
+          document.querySelector('#note-detail-body').textContent,
+          document.querySelector('#note-title').value,
+          document.querySelector('#note-query').value,
+          document.querySelector('#notes-show').disabled,
+        ]`), [true, true, 'notes-privacy-status', '', '', '', '', true]);
+        assert.equal(bridgeInvocations, beforeHideCalls + 1);
+      } finally {
+        holdNextPreviewRead = undefined;
+        pendingHide.release.resolve();
+      }
+      for (let attempt = 0; attempt < 60; attempt++) {
+        if (!await inNotes("document.querySelector('#notes-show').disabled")) break;
+        await wait(100);
+      }
+      assert.equal(await inNotes("document.activeElement.id"), 'notes-show');
+      await enterOn('#notes-show');
+      assert.deepEqual(await inNotes(`[
+        document.activeElement.id,
+        document.querySelector('#notes-results').textContent,
+        document.querySelector('#note-detail').hidden,
+        document.querySelector('#note-detail-body').textContent,
+      ]`), ['note-list', '', true, '']);
+      assert.equal(bridgeInvocations, beforeHideCalls + 1);
+      assert.deepEqual(await readFile(archivePath), beforeFindBytes);
+      console.log('Desktop privacy clear discarded note presentation and ignored a late real IPC reply; showing controls read nothing and SQLite was unchanged.');
     } finally {
       try {
         await inNotes('window.notesCompositionProbe?.controller.abort(); delete window.notesCompositionProbe;');
