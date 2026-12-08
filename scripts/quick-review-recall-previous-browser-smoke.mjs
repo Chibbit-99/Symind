@@ -46,6 +46,23 @@ try {
     const feedback = button('Start feedback');
     const prompt = panel.locator('#quick-review-prompt');
     const answer = panel.locator('#quick-review-answer');
+    const scratchToggle = panel.locator('summary').filter({ hasText: /^Type a private answer$/ });
+    const scratch = panel.locator('#quick-review-scratch-input');
+    const compare = button('Reveal answer to compare');
+    const comparison = panel.locator('#quick-review-scratch-comparison');
+    const emptyScratch = async () => {
+      assert.equal(await scratch.inputValue(), '');
+      assert.equal(await scratch.isVisible(), false);
+      assert.equal(await comparison.textContent(), '');
+      assert.equal(await comparison.isVisible(), false);
+      assert.equal(await answer.getAttribute('aria-describedby'), null);
+    };
+    const typeScratch = async text => {
+      await scratchToggle.press('Space');
+      await page.keyboard.press('Tab');
+      assert.equal(await isFocused(scratch), true);
+      await scratch.fill(text);
+    };
     const hint = panel.locator('#quick-review-hint');
     const input = panel.getByLabel('Review pairs', { exact: true });
     const hintInput = panel.getByLabel('Optional hints', { exact: true });
@@ -71,6 +88,8 @@ try {
       assert.equal(await prompt.textContent(), prompts[n - 1]);
       assert.equal(await isFocused(prompt), true);
       await privateContentHidden();
+      assert.equal(await scratchToggle.isVisible(), false);
+      await emptyScratch();
     };
     const isUnavailable = async () => {
       assert.equal(await previous.isVisible(), false);
@@ -97,12 +116,17 @@ try {
     await wait;
     await panel.waitFor();
     await draft.fill('Unsubmitted synthetic planner draft');
-    await fill(false);
     const before = requests.toSorted();
     await context.setOffline(true);
     await expectText(page, 'Browser offline');
     await page.evaluate(() => {
       globalThis.recallPreviousIO = [];
+      globalThis.missedFixtureFiles = [];
+      const create = URL.createObjectURL;
+      URL.createObjectURL = blob => {
+        globalThis.missedFixtureFiles.push(blob.text());
+        return create.call(URL, blob);
+      };
       for (const [proto, names] of [[IDBFactory.prototype, ['open', 'deleteDatabase']],
         [IDBDatabase.prototype, ['transaction']], [Storage.prototype, ['getItem', 'setItem', 'removeItem', 'clear']]]) {
         for (const name of names) {
@@ -111,10 +135,86 @@ try {
         }
       }
     });
+    await fill(false, true);
     await button('Start review').press('Enter');
     await expectText(panel, 'Card 1 of 3.');
     await isUnavailable();
+    await emptyScratch();
+    await page.evaluate(family => {
+      document.documentElement.style.fontSize = '200%';
+      if (family) document.documentElement.style.fontFamily = family;
+    }, font);
+    await fit(scratchToggle);
+    await typeScratch('Synthetic attempt that must be discarded by deferring');
+    await button('Come back to this card').press('Enter');
+    assert.equal(await prompt.textContent(), prompts[1]);
+    await emptyScratch();
+    const attempt = '<mark>Synthetic private scratch</mark>\n' + 'X'.repeat(117);
+    await typeScratch(attempt);
+    await button('Reveal hint').press('Enter');
+    assert.equal(await hint.textContent(), hints[1]);
+    assert.equal(await scratch.inputValue(), attempt);
+    await scratch.focus();
+    assert.equal(await answer.textContent(), '');
+    assert.equal(await button('Got it').isVisible(), false);
+    await page.keyboard.press('Tab');
+    assert.equal(await isFocused(compare), true);
+    await fit(compare);
+    await page.keyboard.press('Enter');
+    assert.equal(await answer.textContent(), answers[1]);
+    assert.equal(await isFocused(answer), true);
+    assert.equal(await answer.getAttribute('aria-describedby'), 'quick-review-scratch-comparison');
+    assert.equal(await comparison.textContent(), 'Your answer: ' + attempt);
+    assert.equal(await comparison.locator('mark').count(), 0);
+    assert.equal(await scratch.inputValue(), '');
+    assert.equal(await comparison.evaluate(e => {
+      const range = document.createRange();
+      range.selectNodeContents(e);
+      return [...range.getClientRects()].every(r => r.left >= 0 && r.right <= innerWidth);
+    }), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await isFocused(button('Got it')), true);
+    await button('Needs practice').press('Enter');
+    assert.equal(await prompt.textContent(), prompts[2]);
+    await emptyScratch();
+    await typeScratch('Synthetic scratch before leaving for Activity');
+    await page.locator('#desk-nav a[href="#activity"]').press('Enter');
+    await page.waitForFunction(() => document.querySelector('#quick-review-scratch-input').value === '');
+    await page.goBack({ waitUntil: 'commit' });
+    assert.equal(await prompt.textContent(), prompts[2]);
+    await emptyScratch();
+    await typeScratch('Synthetic scratch before collapsing');
+    await scratchToggle.press('Enter');
+    await emptyScratch();
+    await button('Reveal answer').press('Enter');
+    assert.equal(await comparison.textContent(), '');
+    await button('Got it').press('Enter');
+    assert.equal(await prompt.textContent(), prompts[0]);
+    await button('Reveal answer').press('Enter');
+    assert.equal(await comparison.textContent(), '');
+    await button('Got it').press('Enter');
+    await expectText(panel, 'Review complete. Got it: 2. Needs practice: 1.');
+    await button('Prepare missed cards file').press('Enter');
+    const missedCopy = await page.evaluate(async () => Promise.all(globalThis.missedFixtureFiles));
+    assert.deepEqual(missedCopy.map(JSON.parse), [
+      { kind: 'symind-quick-review', version: 1, cards: [{ prompt: prompts[1], answer: answers[1], hint: hints[1] }] },
+    ]);
+    await button('Retry missed cards').press('Enter');
+    await emptyScratch();
+    await typeScratch('Synthetic scratch before clearing review');
     await button('Clear review').press('Enter');
+    await emptyScratch();
+    await fill(false);
+    await button('Start review').press('Enter');
+    await typeScratch('Synthetic scratch before pagehide');
+    // The non-retained pagehide also wipes the scratch without depending on
+    // the separate retained-document owner lock in main.ts.
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+    await emptyScratch();
+    await page.evaluate(() => {
+      document.documentElement.style.removeProperty('font-size');
+      document.documentElement.style.removeProperty('font-family');
+    });
     await fill(true, true);
     await button('Start review').press('Enter');
     await at(1);
@@ -188,7 +288,12 @@ try {
     await at(2);
     assert.equal(await draft.inputValue(), 'Unsubmitted synthetic planner draft');
     await page.locator('a[href="#owner-heading"]').filter({ visible: true }).first().press('Enter');
+    await button('Clear review').press('Enter');
+    await fill(false);
+    await button('Start review').press('Enter');
+    await typeScratch('Synthetic scratch before owner locks the tab');
     await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await emptyScratch();
     assert.equal(await panel.isVisible(), false);
     await isUnavailable();
     await previousDOM.dispatchEvent('click');
@@ -201,7 +306,7 @@ try {
     assert.equal(errors, 0);
     await context.close();
   }
-  console.log('Offline Quick Review Previous: native 320px normal/200% keyboard and pointer, prompt focus, no private answers or scoring until feedback, existing retry and lock, zero additional I/O.');
+  console.log('Offline Quick Review: typed comparison and silent Previous, native 320px/200% keyboard and pointer, no early answer or scoring, scratch cleared on navigation/card/lock, unchanged missed-card export, zero additional I/O.');
 } finally {
   await browser.close();
 }
