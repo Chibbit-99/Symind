@@ -10025,7 +10025,9 @@ try {
     await deskChecksContext.close();
   }
 
-  const canvasTodayContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
+  const canvasTodayContext = await browser.newContext({
+    serviceWorkers: 'block', timezoneId: 'UTC', viewport: { width: 320, height: 780 },
+  });
   try {
     const todayPage = await canvasTodayContext.newPage();
     todayPage.setDefaultTimeout(8_000);
@@ -10133,15 +10135,45 @@ try {
     await read({ status: 200, json: { ...empty, state: 'waiting', schedule: 'unscheduled', lastSuccess: null } },
       'Nothing has synced yet.');
     await region.getByText('No next Canvas check is scheduled.', { exact: true }).waitFor();
+    const limited = 'Canvas limited the latest check. Showing the last successful snapshot.';
+    await read({ status: 200, json: { ...empty, state: 'source_limited', lastSuccess: null } },
+      'Canvas limited the latest check. No snapshot has synced yet.');
+    assert.equal(await freshness.locator('time').count(), 0);
+    assert.equal(await list.locator('li').count(), 0);
     await read(unavailable, noSnapshot);
     await read(syncedWithoutDeadlines, noNearby);
     const lastSync = await freshness.textContent();
     assert.match(lastSync, /^Last synced /);
+    await read({ status: 200, json: { ...empty, state: 'source_limited' } }, limited);
+    assert.equal(await freshness.textContent(), lastSync);
+    assert.equal(await list.locator('li').count(), 0);
     await read(unavailable, staleEmpty);
     assert.equal(await freshness.textContent(), lastSync);
     assert.equal(await list.locator('li').count(), 0);
     await read(syncWithDeadline, 'Deadlines from the last successful Canvas sync.');
     assert.equal(await list.locator('strong').textContent(), title);
+    const copy = list.getByRole('button', { name: 'Copy to manual draft: ' + title, exact: true });
+    assert.equal(await copy.isEnabled(), true);
+    const draftTitle = todayPage.locator('#draft-form input[name="title"]');
+    await draftTitle.fill('Synthetic unsent draft during source limit');
+    await read({ status: 200, json: { ...populated, state: 'source_limited' } }, limited);
+    assert.equal(await list.locator('strong').textContent(), title);
+    assert.equal(await freshness.textContent(), lastSync);
+    assert.equal(await copy.count(), 0);
+    assert.equal(await draftTitle.inputValue(), 'Synthetic unsent draft during source limit');
+    const limitRequests = requests.length;
+    await canvasTodayContext.setOffline(true);
+    await todayPage.getByText('Browser offline', { exact: true }).waitFor();
+    await draftTitle.press('End');
+    await draftTitle.press('x');
+    assert.equal(await draftTitle.inputValue(), 'Synthetic unsent draft during source limitx');
+    await waitStatus(limited);
+    assert.equal(await todayPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await canvasTodayContext.setOffline(false);
+    await todayPage.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
+    await waitStatus(limited);
+    assert.deepEqual(requests.slice(limitRequests), [], 'Offline drafting and reconnect must not retry the source.');
+    assert.equal(await getStorage(), storage);
     await read(unavailable, staleRows);
     assert.equal(await list.locator('strong').textContent(), title);
 
@@ -10178,7 +10210,8 @@ try {
     await signIn();
     assert.equal(await freshness.textContent(), '');
     assert.deepEqual(blockedRequests, []);
-    console.log('Browser Canvas Today: empty last sync differs from never loaded; failed refresh, recovery and lifecycle clear passed.');
+    console.log('Browser Canvas Today: cold, empty and populated source-limit states distinct from Worker failure; '
+      + 'last sync retained, stale copy unavailable, offline dirty draft kept with no retry, and lifecycle clear passed.');
   } finally {
     await canvasTodayContext.close();
   }
