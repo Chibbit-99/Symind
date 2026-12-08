@@ -17,6 +17,7 @@ const HEALTH_CHECK_TIMEOUT_MS = 8_000;
 function wireServiceState() {
   const badge = document.getElementById('service-status');
   const guidance = document.getElementById('offline-local-help');
+  const reason = document.getElementById('offline-local-reason');
   const retry = document.querySelector<HTMLButtonElement>('#service-recheck');
   if (!badge || !retry) return (_ownerVisible: boolean) => {};
 
@@ -28,7 +29,18 @@ function wireServiceState() {
   let active: HealthAttempt | null = null;
 
   const show = () => {
-    if (guidance) guidance.hidden = !offline || !ownerVisible;
+    if (guidance && reason) {
+      // Keep the previous reason while an explicit recheck is in flight.
+      const message = offline ? 'This browser is offline. Keep this tab open; an offline reload will not reopen private views.' :
+        needsRecheck ? 'The browser is back online, but this tab has not rechecked the Worker.' :
+          health === 'unavailable' ? 'This tab could not reach or verify the Worker.' : '';
+      const hide = !ownerVisible || !message;
+      const restoreFocus = hide && ownerVisible && guidance.contains(document.activeElement);
+      const text = hide ? '' : message;
+      if (reason.textContent !== text) reason.textContent = text;
+      guidance.hidden = hide;
+      if (restoreFocus) badge.focus();
+    }
     // A browser connectivity event never verifies the Worker or the owner.
     const state = offline ? 'offline' : active?.manual ? 'checking' : needsRecheck ? 'unverified' : health;
     const text = {
@@ -100,6 +112,10 @@ function wireServiceState() {
     finish(attempt, next);
   };
 
+  guidance?.addEventListener('click', event => {
+    // A stale shortcut cannot take a locked or already recovered tab anywhere.
+    if (!ownerVisible || guidance.hidden) event.preventDefault();
+  });
   retry.addEventListener('click', () => { void check(true); });
   show();
   void check(false);
