@@ -100,8 +100,15 @@
             </span>
           </nav>
           <div class="desk-main">
-      <p id="offline-local-help" hidden>If your manual planner has already opened, keep this tab open to continue working
-        with local drafts. Reloading while offline won't reopen private views. Connected data may be out of date.</p>
+      <section id="offline-local-help" class="desk-feed-card" aria-labelledby="offline-local-heading" hidden>
+        <h2 id="offline-local-heading">Keep working in this tab</h2>
+        <p id="offline-local-reason"></p>
+        <p>Manual deadlines stay in this browser. Connected information may be out of date.</p>
+        <nav class="draft-controls" aria-label="Continue local work">
+          <a href="#draft-form">Manual deadline editor</a>
+          <a href="#focus-timer">Focus timer</a>
+        </nav>
+      </section>
       <section id="planner" tabindex="-1" class="owner" aria-labelledby="planner-heading" hidden>
         <header class="desk-overview-heading">
           <h1>Study overview</h1>

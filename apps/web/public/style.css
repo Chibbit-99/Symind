@@ -466,6 +466,14 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
   min-inline-size: 0; background: var(--surface); border: 1px solid var(--line);
   border-radius: var(--desk-radius-lg); box-shadow: var(--desk-shadow); padding: 17px;
 }
+#offline-local-help { margin-block-end: 1rem; }
+#offline-local-help h2 { font-size: 1.18rem; }
+#offline-local-help a {
+  display: inline-flex; align-items: center; min-block-size: 39px; max-inline-size: 100%;
+  padding: 5px 9px; border: 1px solid var(--line); border-radius: var(--desk-radius-md);
+  color: var(--accent-ink); background: var(--surface); font-weight: 650; overflow-wrap: anywhere;
+}
+#offline-local-help a:hover { background: var(--accent-soft); }
 .desk-feed-card + .desk-feed-card { margin-block-start: 14px; }
 .desk-feed-card-heading { gap: 8px; margin-block-end: 8px; }
 .desk-feed-card h3 { font-size: 1.08rem; }

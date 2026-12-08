@@ -1240,6 +1240,13 @@ try {
   const findSubject = page.getByLabel('Filter by subject');
   const findSearch = page.getByLabel('Search manual deadlines');
   const draftInput = page.locator('#draft-form').getByLabel('Title');
+  // The agenda fixture just took this active tab offline. Re-establish the
+  // healthy layout before checking the exact ready-state first fold.
+  await page.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
+  await page.locator('#offline-local-help').waitFor();
+  await page.getByRole('button', { name: 'Recheck Worker status', exact: true }).press('Enter');
+  await page.getByText('Worker connected', { exact: true }).waitFor();
+  assert.equal(await page.locator('#offline-local-help').isVisible(), false);
   const findViewport = page.viewportSize();
   const findRequests = [];
   const observeFind = request => findRequests.push(request.method());
@@ -2224,6 +2231,12 @@ try {
     }
     await offlinePage.getByText('Worker connected', { exact: true }).waitFor();
     const offlineHelp = offlinePage.locator('#offline-local-help');
+    const offlineReason = offlineHelp.locator('#offline-local-reason');
+    const localTimer = offlineHelp.getByRole('link', { name: 'Focus timer', exact: true });
+    const localDraft = offlineHelp.getByRole('link', { name: 'Manual deadline editor', exact: true });
+    const disconnected = 'This browser is offline. Keep this tab open; an offline reload will not reopen private views.';
+    const unverified = 'The browser is back online, but this tab has not rechecked the Worker.';
+    const unavailable = 'This tab could not reach or verify the Worker.';
     assert.equal(await offlineHelp.isVisible(), false);
     await offlinePage.getByLabel('Owner access token').fill(token);
     const offlineStartup = [canvasApi, goalApi, inboxApi, activityApi, todayApi].map(async path => {
@@ -2254,7 +2267,54 @@ try {
       await offline.setOffline(true);
       await offlinePage.getByText('Browser offline', { exact: true }).waitFor();
       assert.equal(await offlinePage.evaluate(() => navigator.onLine), false);
-      await offlineHelp.waitFor();
+      await offlineHelp.getByText(disconnected, { exact: true }).waitFor();
+      const size = offlinePage.viewportSize();
+      const localProbe = await offlinePage.evaluateHandle(() => {
+        let calls = 0;
+        const methods = [[IDBFactory.prototype, 'open'], [IDBDatabase.prototype, 'transaction'],
+          [Storage.prototype, 'getItem'], [Storage.prototype, 'setItem'], [Storage.prototype, 'removeItem']];
+        const undo = methods.map(([proto, name]) => {
+          const original = proto[name];
+          proto[name] = function (...args) { calls++; return original.apply(this, args); };
+          return () => { proto[name] = original; };
+        });
+        return { get calls() { return calls; }, restore() { for (const fn of undo) fn(); } };
+      });
+      const draftTitle = offlineDraftForm.getByLabel('Title', { exact: true });
+      await draftTitle.fill('Synthetic unsaved draft during local jumps');
+      try {
+        await offlinePage.setViewportSize({ width: 320, height: 740 });
+        await offlinePage.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+        const palette = [];
+        for (const colorScheme of ['light', 'dark']) {
+          await offlinePage.emulateMedia({ colorScheme });
+          const card = await offlineHelp.evaluate(node => ({
+            bg: getComputedStyle(node).backgroundColor,
+            reflow: node.scrollWidth <= node.clientWidth && [...node.querySelectorAll('a')].every(link =>
+              link.getBoundingClientRect().right <= node.getBoundingClientRect().right &&
+              link.scrollWidth <= link.clientWidth && link.getBoundingClientRect().height >= 39),
+          }));
+          assert.equal(card.reflow, true);
+          palette.push(card.bg);
+        }
+        assert.notEqual(palette[0], palette[1]);
+        await localTimer.press('Enter');
+        await assertFocused(offlinePage.locator('#focus-timer'));
+        await localDraft.press('Enter');
+        await assertFocused(offlineDraftForm);
+        assert.equal(await draftTitle.inputValue(), 'Synthetic unsaved draft during local jumps');
+        assert.equal(await localProbe.evaluate(probe => probe.calls), 0);
+        assert.deepEqual(offlineRequests, []);
+      } finally {
+        await localProbe.evaluate(probe => probe.restore());
+        await localProbe.dispose();
+        await offlinePage.evaluate(() => {
+          document.documentElement.style.removeProperty('font-size');
+          history.replaceState(null, '', '/');
+        });
+        await offlinePage.emulateMedia({ colorScheme: 'light' });
+        await offlinePage.setViewportSize(size);
+      }
       const edit = offlinePage.getByRole('form', { name: 'Edit a manual deadline' });
       await offlinePage.getByRole('button', { name: 'Edit: ' + offlineDraft, exact: true }).press('Enter');
       await edit.getByLabel('Title', { exact: true }).fill(editedOfflineDraft);
@@ -2264,7 +2324,7 @@ try {
       assert.equal(await draftRows.getByText(offlineDraft, { exact: false }).count(), 0);
       await offline.setOffline(false);
       await offlinePage.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
-      assert.equal(await offlineHelp.isVisible(), false);
+      await offlineHelp.getByText(unverified, { exact: true }).waitFor();
       assert.deepEqual(offlineRequests, [], 'Offline edits and browser connectivity changes must not send requests.');
       const checkWorker = offlinePage.getByRole('button', { name: 'Recheck Worker status', exact: true });
       await checkWorker.waitFor();
@@ -2310,12 +2370,14 @@ try {
       try {
         await checkWorker.press('Enter');
         await offlinePage.getByText('Worker unavailable', { exact: true }).waitFor();
+        await offlineHelp.getByText(unavailable, { exact: true }).waitFor();
         await assertFocused(checkWorker);
         failHealth = false;
         await offlinePage.evaluate(() => { window.healthRecheckProbe.hold = true; });
         await checkWorker.press('Enter');
         await offlinePage.waitForFunction(() => typeof window.healthRecheckProbe.release === 'function');
         assert.equal(await checkWorker.getAttribute('aria-disabled'), 'true');
+        assert.equal(await offlineReason.textContent(), unavailable);
         await checkWorker.dispatchEvent('click');
         assert.deepEqual(healthRequests, ['GET', 'GET']);
         await offline.setOffline(true);
@@ -2354,6 +2416,8 @@ try {
         await offlinePage.getByText('Worker connected', { exact: true }).waitFor();
         await assertFocused(offlinePage.locator('#service-status'));
         assert.equal(await checkWorker.isVisible(), false);
+        assert.equal(await offlineHelp.isVisible(), false);
+        assert.equal(await offlineReason.textContent(), '');
         assert.equal(await dirty.inputValue(), 'Synthetic unsaved draft during Worker recheck');
         assert.equal(await draftRows.getByText(editedOfflineDraft + ' · Due 2024-08-11', { exact: true }).count(), 1);
         assert.deepEqual(await offlinePage.evaluate(() => ({
@@ -2393,6 +2457,22 @@ try {
     assert.equal(recovered?.status(), 200);
     await offlinePage.getByText('Signed in as the owner.', { exact: true }).waitFor();
     await offlinePage.locator('#draft-groups').getByText(editedOfflineDraft + ' · Due 2024-08-11', { exact: true }).waitFor();
+    await offline.setOffline(true);
+    await offlineHelp.getByText(disconnected, { exact: true }).waitFor();
+    const lockRequests = [];
+    offlinePage.on('request', request => lockRequests.push(request.method()));
+    const stale = await localDraft.elementHandle();
+    assert.ok(stale);
+    const beforeLock = await offlinePage.evaluate(() => location.href);
+    await offlinePage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    assert.equal(await offlineHelp.isVisible(), false);
+    assert.equal(await offlineReason.textContent(), '');
+    await assertFocused(offlinePage.getByLabel('Owner access token'));
+    await stale.evaluate(link => link.click());
+    await stale.dispose();
+    assert.equal(offlinePage.url(), beforeLock);
+    assert.deepEqual(lockRequests, []);
+    console.log('Browser local continuity: real offline, unverified reconnect and failed Worker, UI Lab themes at 320px/200%, native shortcuts without IO, and lock/verified clear.');
     console.log('Browser offline: draft edits persisted; reload stayed public, owner API network-only, no caching.');
   } finally {
     await offline.close();
