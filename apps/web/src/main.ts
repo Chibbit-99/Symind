@@ -119,7 +119,7 @@ const showCanvas = wireCanvasConnection();
 const showGoals = wireGoals();
 const showInbox = wireInbox();
 const showActivity = wireCanvasActivity();
-const showCanvasToday = wireCanvasToday();
+const showCanvasToday = wireCanvasToday(planner.prepareCalendarDeadline);
 
 async function ownerAccess() {
   const status = document.getElementById('owner-status');
