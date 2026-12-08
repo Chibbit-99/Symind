@@ -1,4 +1,4 @@
-const eligibleFragments = new Set(['#inbox', '#school-goal', '#canvas-connection', '#activity']);
+const eligibleFragments = new Set(['#inbox', '#school-goal', '#canvas-connection', '#activity', '#calendar-preview']);
 
 const interference = [
   'pointerdown', 'mousedown', 'click', 'keydown', 'beforeinput', 'input', 'touchstart', 'wheel',
