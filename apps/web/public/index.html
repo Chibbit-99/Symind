@@ -59,7 +59,7 @@
               <span class="desk-nav-label" aria-hidden="true">Study</span>
               <a href="#planner"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-home"></use></svg>Today</a>
               <a href="#subjects"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-check"></use></svg>Subjects</a>
-              <a href="#inbox"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-inbox"></use></svg>Inbox</a>
+              <a id="desk-nav-inbox" href="#inbox"><span class="desk-nav-inbox-icon"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-inbox"></use></svg></span>Inbox<span id="desk-nav-inbox-unread" aria-hidden="true" hidden></span></a>
               <a href="#activity"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-clock"></use></svg>Activity</a>
               <a href="#school-goal"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-target"></use></svg>Goals</a>
             </div>
@@ -69,6 +69,7 @@
               <a href="#calendar-preview"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-calendar"></use></svg>Calendar files</a>
             </div>
           </nav>
+          <span id="desk-nav-inbox-description" hidden></span>
           <section id="desk-study-progress" aria-labelledby="desk-study-progress-heading" hidden>
             <h2 id="desk-study-progress-heading"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-target"></use></svg>Study queue</h2>
             <progress id="desk-study-meter" aria-label="Completed manual deadlines" hidden></progress>

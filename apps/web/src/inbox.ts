@@ -34,6 +34,24 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
   let loaded = false;
   let rows: HTMLLIElement[] = [];
   let unreadOnly = false;
+  let badgeCurrent = false;
+  const badgeLink = nav?.querySelector('#desk-nav-inbox');
+  const badge = nav?.querySelector<HTMLElement>('#desk-nav-inbox-unread');
+  const badgeDescription = document.getElementById('desk-nav-inbox-description');
+
+  function reflectBadge() {
+    if (!badgeLink || !badge || !badgeDescription) return;
+    // Count all loaded rows, not just the visible filter. A cursor means
+    // there may be older unread items, so this is never a server total.
+    const count = badgeCurrent && !panel.hidden ? rows.filter(row => row.dataset.unread === 'true').length : 0;
+    const message = count ?
+      `${count} unread in loaded updates.` + (next ? ' Older updates are not included.' : '') : '';
+    badge.textContent = count ? (count > 99 ? '99+' : String(count)) : '';
+    badge.hidden = !count;
+    badgeDescription.textContent = message;
+    if (message) badgeLink.setAttribute('aria-describedby', badgeDescription.id);
+    else badgeLink.removeAttribute('aria-describedby');
+  }
 
   function matches(row: HTMLLIElement) { return !unreadOnly || row.dataset.unread === 'true'; }
 
@@ -48,11 +66,13 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
   function clearLoaded() {
     rows = [];
     loaded = false;
+    badgeCurrent = false;
     unreadOnly = false;
     next = null;
     more.hidden = true;
     list.replaceChildren();
     reflectFilter();
+    reflectBadge();
   }
 
   unreadFilter.addEventListener('click', () => {
@@ -135,9 +155,14 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
         paint();
         if (!matches(item)) item.remove();
         reflectFilter();
+        reflectBadge();
         status.textContent = value.readAt === null ? 'Update marked unread.' : 'Update marked read.';
       } catch {
-        if (isCurrent(task)) status.textContent = 'Could not change the update. Refresh and try again.';
+        if (isCurrent(task)) {
+          badgeCurrent = false;
+          reflectBadge();
+          status.textContent = 'Could not change the update. Refresh and try again.';
+        }
       } finally {
         if (isCurrent(task)) {
           controls(false);
@@ -158,6 +183,8 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
     const heldMore = older && document.activeElement === more;
     let focusUnreadFilter = false;
     controls(true);
+    badgeCurrent = false;
+    reflectBadge();
     status.textContent = 'Loading updates…';
     try {
       const url = older && next ? `${endpoint}?before=${encodeURIComponent(next)}` : endpoint;
@@ -178,8 +205,10 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
         list.replaceChildren(...visible);
       }
       next = page.nextBefore;
+      badgeCurrent = true;
       more.hidden = !next;
       reflectFilter();
+      reflectBadge();
       status.textContent = rows.length ? '' : 'No updates yet.';
       if (older && visible[0]) {
         const heading = visible[0].querySelector('h3');
