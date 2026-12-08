@@ -286,13 +286,13 @@ async function runAt(at, expected) {
   assert.fail('The exact rehearsal Workflow did not finish in local Workerd.');
 }
 
-async function witnessScheduledInbox(expected) {
+async function witnessScheduledPlanner(expected, movedDeadline) {
   const executablePath = process.env.SYMIND_SMOKE_CHROMIUM;
   const browser = await chromium.launch({ ...(executablePath ? { executablePath, chromiumSandbox: true } : { channel: 'chrome' }),
     headless: true, timeout: 20_000 });
   try {
     const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC',
-      viewport: { width: 320, height: 780 } });
+      locale: 'en-US', viewport: { width: 320, height: 780 } });
     const allowed = (url, method) => url.origin === origin && url.username === '' && url.password === '' &&
       (method === 'GET' || (method === 'POST' && url.pathname === '/api/owner/login' && !url.search));
     const entry = expected.entries[0];
@@ -320,6 +320,8 @@ async function witnessScheduledInbox(expected) {
     await page.goto(origin);
     const panel = page.getByRole('region', { name: 'Inbox', exact: true });
     const items = page.locator('#inbox-items');
+    const today = page.locator('#canvas-today');
+    const deadlines = today.locator('#today-canvas-deadlines');
     const activity = page.getByRole('region', { name: 'Activity', exact: true });
     const refreshActivity = activity.getByRole('button', { name: 'Refresh activity', exact: true });
     const canvasFilter = activity.getByLabel('Filter scheduled checks', { exact: true });
@@ -331,6 +333,9 @@ async function witnessScheduledInbox(expected) {
     await page.getByText('Worker connected', { exact: true }).waitFor();
     await page.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
     assert.equal(await panel.isVisible(), false);
+    assert.equal(await today.isVisible(), false);
+    assert.equal(await deadlines.textContent(), '');
+    assert.equal(requests.some(([, path]) => path === todayPath), false);
     assert.equal(await viewInbox.isVisible(), false);
     assert.equal(await items.textContent(), '');
     assert.equal(requests.some(([, path]) => path === inboxPath), false);
@@ -352,6 +357,26 @@ async function witnessScheduledInbox(expected) {
     assert.deepEqual(await response.json(), expected);
     await page.getByText('Signed in as the owner.', { exact: true }).waitFor();
     await Promise.all(startup);
+
+    // The real scheduled snapshot should reach Today, not only its API.
+    await nav.getByRole('link', { name: 'Today', exact: true }).press('Enter');
+    await hashIs('#planner');
+    assert.equal(await focused(page.locator('#planner')), true);
+    const deadline = deadlines.getByRole('listitem').filter({
+      has: page.getByText(movedDeadline.title, { exact: true }),
+    });
+    await deadline.waitFor();
+    assert.equal(await deadline.count(), 1);
+    const due = deadline.locator('time');
+    assert.equal(await due.getAttribute('datetime'), movedDeadline.due.value);
+    const shownDate = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' })
+      .format(Date.parse(movedDeadline.due.value));
+    assert.equal(await due.innerText(), shownDate);
+    const todayLink = deadline.getByRole('link', { name: 'Open in Canvas', exact: true });
+    assert.equal(await todayLink.getAttribute('href'), entry.sourceUrl);
+    assert.equal(await todayLink.getAttribute('target'), '_blank');
+    assert.equal(await todayLink.getAttribute('rel'), 'noopener noreferrer');
+
     await nav.getByRole('link', { name: 'Inbox', exact: true }).press('Enter');
     assert.equal(new URL(page.url()).hash, '#inbox');
     assert.equal(await panel.evaluate(el => el === document.activeElement), true);
@@ -455,6 +480,9 @@ async function witnessScheduledInbox(expected) {
     assert.equal(await panel.isVisible(), false);
     assert.equal(await viewInbox.isVisible(), false);
     assert.equal(await review.isVisible(), false);
+    assert.equal(await today.isVisible(), false);
+    assert.equal(await deadlines.textContent(), '');
+    assert.equal(await today.locator('#today-canvas-freshness').textContent(), '');
     assert.equal(await history.textContent(), '');
     assert.deepEqual(await page.evaluate(() => globalThis.activityRouteIO), []);
     assert.deepEqual(routeAttempts, []);
@@ -527,8 +555,8 @@ try {
   const receipt = inboxState.get();
   assert.equal(inbox.entries[0].id, receipt.id);
   assert.equal(receipt.read_at, null);
-  await witnessScheduledInbox(inbox);
+  await witnessScheduledPlanner(inbox, after);
   assert.deepEqual(inboxState.all(), [receipt]);
-  console.log('Real browser Inbox rendered the one scheduled D1 receipt with its original source link; viewing and locking left it unread and unchanged.');
+  console.log('Real browser Today and Inbox showed the moved date and one linked unread receipt; locking cleared the display without changing the receipt.');
   console.log('Enabled synthetic rehearsal: real local Cron, Workflow and D1 produced exactly one linked deadline move.');
 } finally { db.close(); }
