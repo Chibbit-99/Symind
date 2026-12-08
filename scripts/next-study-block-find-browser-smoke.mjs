@@ -130,7 +130,44 @@ try {
       }
     });
     assert.equal(await generic.isVisible(), false);
-    await checkButtonGeometry();
+    const about = today.getByText('About this suggestion', { exact: true });
+    const checkMobileLayout = async beside => {
+      await checkButtonGeometry();
+      const layout = await jump.evaluate(e => {
+        const status = document.querySelector('#next-study-status');
+        const control = e.getBoundingClientRect(), copy = status.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(status);
+        return {
+          beside: control.left >= copy.right && control.top < copy.bottom,
+          stacked: control.top >= copy.bottom,
+          fit: [...range.getClientRects()].every(box => box.left >= copy.left && box.right <= copy.right)
+            && document.documentElement.scrollWidth <= innerWidth,
+          width: control.width,
+        };
+      });
+      assert.ok(layout.fit && (beside ? layout.beside && layout.width <= 116 : layout.stacked),
+        JSON.stringify({ colorScheme, beside, layout }));
+    };
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.evaluate(family => { document.documentElement.style.fontFamily = family; }, font);
+    await checkMobileLayout(true);
+    await jump.focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await focused(refresh), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await focused(about), true);
+    await page.keyboard.press('Enter');
+    await exactText(today, 'Based only on manual deadlines and study blocks loaded in this browser, across all subjects.');
+    await page.keyboard.press('Enter');
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    await checkMobileLayout(false);
+    await page.setViewportSize({ width: 320, height: 800 });
+    await checkMobileLayout(false);
+    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+    await checkMobileLayout(false);
+    assert.deepEqual(await io(), []);
+    assert.deepEqual(requests.toSorted(), before);
     await jump.press('Enter');
     await assertExactDestination(earlier);
     assert.equal(await hash(), initialHash);

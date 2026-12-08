@@ -405,6 +405,18 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
   #study-tool-jumps > a { padding-inline: 7px; }
   #next-study-action { grid-template-columns: minmax(0, 1fr); gap: 5px; }
   .desk-next-actions { grid-area: auto; }
+  .desk-next-row { container: next-study-row / inline-size; }
+  /* Leave real recommendation text room before putting its action beside it. */
+  @container next-study-row (min-width: 18rem) {
+    #next-study-action:has(.desk-next-actions :is(a:not([hidden]), button)) {
+      grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px;
+    }
+    .desk-next-actions { grid-area: 1 / 2 / 3 / 3; max-inline-size: 116px; }
+    #next-study-action .desk-next-actions :is(a, button) {
+      padding-inline: 7px; max-inline-size: 100%; overflow-wrap: anywhere;
+    }
+    .desk-next-meta { grid-column: 1 / -1; }
+  }
 }
 @media (max-width: 360px) {
   .desk-topbar { column-gap: 2px; }
