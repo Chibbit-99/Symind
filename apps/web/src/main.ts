@@ -111,7 +111,8 @@ wireAppearance();
 const showServiceOwner = wireServiceState();
 const focusTimer = wireFocusTimer();
 const planner = wirePlanner(focusTimer.prepareDuration);
-const showCalendar = wireCalendarPreview(planner.prepareCalendarDeadline, planner.showSavedFileDeadlineCounts);
+const showCalendar = wireCalendarPreview(planner.prepareCalendarDeadline, planner.showSavedFileDeadlineCounts,
+  planner.avoidCalendarEvent, planner.clearCalendarConflict);
 const showQuickReview = wireQuickReview();
 const showPracticeTarget = wirePracticeTarget();
 const showCanvas = wireCanvasConnection();

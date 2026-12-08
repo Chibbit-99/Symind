@@ -1,3 +1,4 @@
+import type { CalendarPreviewItem } from '../../../packages/shared/src/calendar.ts';
 import { isLocalDay, localDay, MAX_DRAFTS, MAX_STUDY_BLOCKS, MAX_WEEK_DEADLINES, orderedStudyBlocks, tasksForView, validateStudyHours } from './planner-store.ts';
 import type { DraftTask, ReviewedStudyWeek, StudyBlock, StudyHours } from './planner-store.ts';
 
@@ -24,6 +25,34 @@ function checkedInstant(day: string, minute: number, nextDayOffset: number): num
   return instant;
 }
 
+export type TemporaryCalendarConflict = StudyHours & { day: string };
+
+// Keep only local clock coordinates from the current, explicitly timed preview.
+// Never carry file data, labels, UIDs or source links into the slot finder.
+export function temporaryCalendarConflict(
+  item: Pick<CalendarPreviewItem, 'kind' | 'when' | 'explicitUtcEnd'>,
+  now: Date,
+): TemporaryCalendarConflict | null {
+  if (item.kind !== 'event' || item.when.kind !== 'instant' || item.when.timeZone !== 'UTC' ||
+      item.explicitUtcEnd?.timeZone !== 'UTC' || !Number.isFinite(now.getTime())) return null;
+  const start = new Date(item.when.value);
+  const end = new Date(item.explicitUtcEnd.value);
+  if (![start, end].every(value => Number.isFinite(value.getTime()) && value.getSeconds() === 0 &&
+      value.getMilliseconds() === 0) || end <= now || start >= end) return null;
+  const day = localDay(start);
+  if (!isLocalDay(day) || day !== localDay(end) || day < localDay(now) || day > localDay(now, 6)) return null;
+  const first = start.getHours() * 60 + start.getMinutes();
+  const last = end.getHours() * 60 + end.getMinutes();
+  const next = new Date(start);
+  next.setDate(next.getDate() + 1);
+  next.setHours(12, 0, 0, 0);
+  const nextOffset = next.getTimezoneOffset();
+  if (checkedInstant(day, first, nextOffset) !== start.getTime() ||
+      checkedInstant(day, last, nextOffset) !== end.getTime() ||
+      last <= first || end.getTime() - start.getTime() !== (last - first) * 60_000) return null;
+  return { day, start: wallTime(first), end: wallTime(last) };
+}
+
 function firstValidGap(
   day: string, start: number, end: number, duration: number, nextDayOffset: number,
 ): ProposedSlot | null {
@@ -44,6 +73,7 @@ function firstValidGap(
 function scanStudySlots(
   hours: StudyHours, blocks: readonly StudyBlock[], duration: number, byDate: string, now: Date,
   skipDay: string, fromDate: string, limit: 1 | 3, availability?: ReadonlyMap<string, StudyHours>,
+  conflict?: TemporaryCalendarConflict,
 ): SlotChoices {
   if (!Number.isInteger(duration) || duration < 5 || duration > 120) return { kind: 'invalid-duration' };
   if (byDate !== '' && !isLocalDay(byDate)) return { kind: 'invalid-date' };
@@ -74,7 +104,11 @@ function scanStudySlots(
     const closes = minutesOf(daily.end);
     const nextDayOffset = new Date(`${localDay(now, offset + 1)}T12:00:00`).getTimezoneOffset();
     let cursor = offset === 0 ? Math.max(opens, currentMinute) : opens;
-    for (const block of ordered) {
+    const intervals = conflict?.day === day
+      ? [...ordered.filter(block => block.day === day), conflict]
+        .sort((one, two) => minutesOf(one.start) - minutesOf(two.start))
+      : ordered;
+    for (const block of intervals) {
       if (block.day !== day) continue;
       const end = minutesOf(block.end);
       if (end <= cursor) continue;
@@ -97,8 +131,9 @@ export function findStudySlot(
 
 export function compareStudySlots(
   hours: StudyHours, blocks: readonly StudyBlock[], duration: number, byDate: string, now: Date, fromDate = '',
+  conflict?: TemporaryCalendarConflict,
 ): SlotChoices {
-  return scanStudySlots(hours, blocks, duration, byDate, now, '', fromDate, 3);
+  return scanStudySlots(hours, blocks, duration, byDate, now, '', fromDate, 3, undefined, conflict);
 }
 
 export function previewPrepSessions(
@@ -815,7 +850,12 @@ export function wireStudySlot(panel: HTMLElement, prepare: PrepareSlot) {
   const use = panel.querySelector<HTMLButtonElement>('#study-slot-use');
   const choices = panel.querySelector<HTMLFieldSetElement>('#study-slot-choices');
   const options = choices?.querySelector<HTMLElement>('#study-slot-options');
-  if (!form || !fieldset || !duration || !from || !by || !status || !details || !use || !choices || !options) return null;
+  const avoidance = panel.querySelector<HTMLElement>('#study-slot-avoidance');
+  const avoidedTime = avoidance?.querySelector<HTMLElement>('#study-slot-avoided-time');
+  const clearAvoidance = avoidance?.querySelector<HTMLButtonElement>('button');
+  if (!form || !fieldset || !duration || !from || !by || !status || !details || !use || !choices || !options ||
+      !avoidance || !avoidedTime || !clearAvoidance) return null;
+  let conflict: TemporaryCalendarConflict | undefined;
   let hours: StudyHours | null | undefined;
   let blocks: StudyBlock[] | undefined;
   let unavailable = false;
@@ -840,7 +880,7 @@ export function wireStudySlot(panel: HTMLElement, prepare: PrepareSlot) {
     if (!hours || blocks === undefined || from.validity.badInput || by.validity.badInput ||
         review.from !== from.value || review.by !== by.value || review.duration !== duration.valueAsNumber) return null;
     const earlier = review.slots[index];
-    const current = compareStudySlots(hours, blocks, review.duration, review.by, new Date(), review.from);
+    const current = compareStudySlots(hours, blocks, review.duration, review.by, new Date(), review.from, conflict);
     const slot = current.kind === 'choices' ? current.slots[index] : null;
     return slot && slot.day === earlier?.day && slot.start === earlier.start && slot.end === earlier.end ? slot : null;
   };
@@ -867,7 +907,7 @@ export function wireStudySlot(panel: HTMLElement, prepare: PrepareSlot) {
     if (!canAct(form) || !hours || blocks === undefined) return;
     const now = new Date();
     const result: SlotChoices = from.validity.badInput || (from.value !== '' && by.validity.badInput)
-      ? { kind: 'invalid-range' } : compareStudySlots(hours, blocks, duration.valueAsNumber, by.value, now, from.value);
+      ? { kind: 'invalid-range' } : compareStudySlots(hours, blocks, duration.valueAsNumber, by.value, now, from.value, conflict);
     if (result.kind === 'choices') {
       const review = { slots: result.slots, from: from.value, by: by.value, duration: duration.valueAsNumber, selected: 0, at: now };
       shown = review;
@@ -893,7 +933,9 @@ export function wireStudySlot(panel: HTMLElement, prepare: PrepareSlot) {
         return row;
       })));
     } else if (result.kind === 'no-fit') {
-      message('No slot fits your saved hours, study blocks and selected dates in the next seven days.');
+      message(conflict
+        ? 'No slot fits your saved hours, blocks, dates and temporarily avoided time in the next seven days.'
+        : 'No slot fits your saved hours, study blocks and selected dates in the next seven days.');
     } else if (result.kind === 'invalid-date') {
       message('Choose a valid local date.');
     } else if (result.kind === 'invalid-range') {
@@ -917,13 +959,40 @@ export function wireStudySlot(panel: HTMLElement, prepare: PrepareSlot) {
     }
   });
 
-  document.addEventListener('visibilitychange', () => {
-    if (shown && document.visibilityState !== 'visible') message('');
+  const dropConflict = () => {
+    if (!conflict) return;
+    conflict = undefined;
+    avoidance.hidden = true;
+    avoidedTime.textContent = '';
+    if (document.activeElement === clearAvoidance && canAct(duration)) duration.focus();
+    clearResult();
+  };
+  clearAvoidance.addEventListener('click', () => {
+    if (canAct(clearAvoidance)) dropConflict();
   });
-  window.addEventListener('pagehide', () => { if (shown) message(''); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') return;
+    dropConflict();
+    if (shown) message('');
+  });
+  window.addEventListener('pagehide', () => {
+    dropConflict();
+    if (shown) message('');
+  });
 
   return {
+    clearCalendarConflict: dropConflict,
+    avoidCalendarEvent(interval: TemporaryCalendarConflict) {
+      if (!canAct(duration)) return false;
+      conflict = interval;
+      avoidance.hidden = false;
+      avoidedTime.textContent = `Temporarily avoiding ${interval.day} · ${interval.start}–${interval.end} local time.`;
+      clearResult();
+      duration.focus();
+      return true;
+    },
     reset(visible: boolean) {
+      dropConflict();
       hours = undefined;
       blocks = undefined;
       unavailable = false;
