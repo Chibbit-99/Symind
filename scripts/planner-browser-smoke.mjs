@@ -6327,13 +6327,26 @@ try {
     const excluded = { title: excludedLabel, subject: 'Writing', dueDate: '2027-03-12' };
     await addDraft(copyPage, form, late);
     await addDraft(copyPage, form, excluded);
+    const sourceBlock = { title: 'Synthetic study block in original copy', day: '2027-03-12', start: '14:15', end: '14:45' };
+    const blockFields = view => ['Block title', 'Block date', 'Block start', 'Block end']
+      .map(name => view.getByLabel(name, { exact: true }));
+    const fillBlock = async (fields, values) => {
+      for (const [index, field] of fields.entries()) await field.fill(values[index]);
+    };
+    const sourceForm = copyPage.getByRole('form', { name: 'Add a study block', exact: true });
+    await fillBlock(blockFields(sourceForm), Object.values(sourceBlock));
+    await sourceForm.getByRole('button', { name: 'Add study block', exact: true }).press('Enter');
+    await copyPage.locator('#study-block-status').getByText('Study block saved in this browser.', { exact: true }).waitFor();
     await prepare.press('Enter');
     await download.waitFor();
     const [selectiveFile] = await Promise.all([copyPage.waitForEvent('download'), download.press('Enter')]);
     assert.equal(await selectiveFile.failure(), null);
     const selectiveBytes = await readFile(await selectiveFile.path());
-    const sourceRows = JSON.parse(selectiveBytes.toString('utf8')).deadlines;
+    const exported = JSON.parse(selectiveBytes.toString('utf8'));
+    const sourceRows = exported.deadlines;
     assert.deepEqual(sourceRows.map(row => row.title), [label, lateLabel, excludedLabel]);
+    const [{ id: sourceBlockId, ...readBackBlock }] = exported.studyBlocks;
+    assert.deepEqual(readBackBlock, sourceBlock);
 
     await withRestoreTarget(async ({ targetContext, target, form }) => {
       await target.bringToFront();
@@ -6502,10 +6515,64 @@ try {
         assert.equal(await dirty.inputValue(), 'Still unsaved after copying from backup');
         assert.deepEqual(await readOps(), record(['drafts']));
 
+        // A selected block from the same genuine export can be prepared in an
+        // already-populated planner, without using or weakening full Restore.
+        await trace.evaluate(log => log.reset());
+        await targetContext.setOffline(true);
+        await target.getByText('Browser offline', { exact: true }).waitFor();
+        const fields = blockFields(targetBlocks);
+        const values = () => Promise.all(fields.map(field => field.inputValue()));
+        const emptyValues = await values();
+        const blockRows = section.locator('#manual-planner-inspect-blocks');
+        const shortcut = blockRows.getByRole('button', { name: `Copy to new block draft: ${sourceBlock.title} · ${sourceBlock.day} · ${sourceBlock.start}–${sourceBlock.end}`, exact: true });
+        await pick();
+        await fields[0].fill('Synthetic unfinished block');
+        await shortcut.press('Enter');
+        await status.getByText('Finish or clear your study block draft first. Nothing was changed.', { exact: true }).waitFor();
+        assert.deepEqual(await values(), ['Synthetic unfinished block', ...emptyValues.slice(1)]);
+        await fillBlock(fields, emptyValues);
+        const detachedBlock = await shortcut.elementHandle();
+        await pick();
+        await shortcut.waitFor();
+        await detachedBlock.evaluate(button => button.click());
+        await detachedBlock.dispose();
+        assert.deepEqual(await values(), emptyValues);
+        for (const theme of ['light', 'dark']) {
+          await target.emulateMedia({ colorScheme: theme });
+          await target.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+          await assertNarrowOwnerReflow(target, [section, blockRows, shortcut]);
+          await shortcut.press('Enter');
+          await assertFocused(fields[0]);
+          assert.deepEqual(await values(), Object.values(sourceBlock));
+          assert.equal(await dirty.inputValue(), 'Still unsaved after copying from backup');
+          assert.deepEqual(await readOps(), []);
+          assert.deepEqual(await snapshot(), after);
+          if (theme === 'light') await fillBlock(fields, emptyValues);
+        }
+        await targetBlocks.getByRole('button', { name: 'Add study block', exact: true }).press('Enter');
+        await target.locator('#study-block-status').getByText('Study block saved in this browser.', { exact: true }).waitFor();
+        const { blocks, ...existing } = await snapshot();
+        assert.deepEqual(existing, { drafts: after.drafts, hours: after.hours });
+        let added;
+        assert.deepEqual(blocks.filter(row => {
+          if (row.title !== sourceBlock.title) return true;
+          assert.equal(added, undefined);
+          added = row;
+          return false;
+        }), after.blocks);
+        assert.ok(added && added.id !== sourceBlockId);
+        assert.deepEqual({ ...added, id: sourceBlockId }, { ...sourceBlock, id: sourceBlockId });
+        assert.deepEqual(await readOps(), [{ name: 'symind-browser-drafts', mode: 'readwrite',
+          get: ['study-blocks'], put: ['study-blocks'] }]);
+        assert.deepEqual(await readFile(await selectiveFile.path()), selectiveBytes);
+        assert.deepEqual(calls, []);
+        await targetContext.setOffline(false);
+
         await pick();
         await select();
         await trace.evaluate(log => log.reset());
         const staleConfirm = await confirm.elementHandle();
+        const staleBlock = await shortcut.elementHandle();
         try {
           await target.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
           await assertOwnerPresentationCleared(target);
@@ -6513,8 +6580,11 @@ try {
             attached: el.isConnected, hidden: Boolean(el.closest('[hidden]')), disabled: el.disabled,
           })), { attached: true, hidden: true, disabled: true });
           await staleConfirm.dispatchEvent('click');
+          await staleBlock.evaluate(button => button.click());
+          assert.equal(await target.locator('#study-block-form [name=title]').inputValue(), '');
         } finally {
           await staleConfirm.dispose();
+          await staleBlock.dispose();
         }
         assert.deepEqual(await readOps(), []);
         assert.deepEqual(calls, []);
@@ -6530,7 +6600,7 @@ try {
       await target.getByRole('button', { name: 'Mark done: ' + kept.title, exact: true }).waitFor();
       assert.equal(await target.getByRole('button', { name: 'Mark done: ' + excludedLabel, exact: true }).count(), 0);
     });
-    console.log('Browser selected backup deadlines: true downloaded input, 320px review, late duplicate abort, one local write, no I/O before approval or on lock, reload and separate data retained.');
+    console.log('Browser selected backup data: true downloaded input, deadline review/late duplicate and single block draft at 320px, only explicit local writes, stale/Lock refusal, other records and source bytes retained.');
 
   } finally {
     await copyContext.close();
