@@ -92,6 +92,77 @@ test('missing setup, cross-origin access, incorrect tokens and expired or rotate
   assert(!local.headers.get('Set-Cookie')?.includes('; Secure'));
 });
 
+test('Canvas disconnect requires a current owner session and exact same origin before mutating stored state', async t => {
+  const { raw, env } = fixture();
+  t.after(() => raw.close());
+  const canvas = 'https://symind-fixture.instructure.com';
+  const local = { ...env, CANVAS_ORIGIN: canvas, CONNECTOR_ENCRYPTION_KEY: secret() };
+  const connection = '/api/owner/connections/canvas';
+  const goal = '/api/owner/goals/school-day';
+  // Call the actual Worker directly; no bound scheduler, live feed or network.
+  const send = (path: string, body: object, headers: Record<string, string>) =>
+    worker.fetch(new Request(origin + path, { method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) }), local);
+  const login = await send('/api/owner/login', { token: env.OWNER_ACCESS_TOKEN }, { Origin: origin });
+  assert.equal(login.status, 200);
+  const Cookie = login.headers.get('Set-Cookie')?.split(';')[0] ?? '';
+  assert.match(Cookie, /^__Host-symind=/);
+  const owner = { Cookie, Origin: origin };
+  const save = await send(connection, {
+    action: 'save', url: `${canvas}/feeds/calendars/synthetic-disconnect_123456.ics`,
+  }, owner);
+  assert.equal(save.status, 200);
+  assert.deepEqual(await save.json(), { saved: true });
+  const schedule = await send(goal, { action: 'save', localTime: '08:00', timeZone: 'UTC' }, owner);
+  assert.equal(schedule.status, 200);
+  assert.equal((await schedule.json()).goal.status, 'active');
+  raw.exec(`
+    UPDATE connections SET last_success_at = 42 WHERE id = 'canvas-pilot';
+    INSERT INTO canvas_working_cache (connection_id, config_revision, attempted_at, succeeded_at, records_json)
+      VALUES ('canvas-pilot', 1, 42, 42, '[{"title":"Synthetic cached deadline"}]');
+    INSERT INTO run_history (id, goal_id, goal_revision, scheduled_at, status, created_at, finished_at, summary, source_revision)
+      VALUES ('fixture-run', 'canvas-school-day', 1, 40, 'completed', 40, 42, 'deadline_added', 1);
+    INSERT INTO inbox_items (id, run_id, change_id, title, created_at)
+      VALUES ('fixture-notice', 'fixture-run', 'fixture-change', 'Synthetic unread notice', 42);
+  `);
+  const snapshot = () => ({
+    connection: { ...raw.prepare("SELECT * FROM connections WHERE id = 'canvas-pilot'").get() },
+    goal: { ...raw.prepare("SELECT * FROM goals WHERE id = 'canvas-school-day'").get() },
+    cache: raw.prepare('SELECT * FROM canvas_working_cache').all(),
+    history: raw.prepare('SELECT * FROM run_history').all(),
+    inbox: raw.prepare('SELECT * FROM inbox_items').all(),
+  });
+  const before = snapshot();
+  assert.equal(before.connection?.enabled, 1);
+  assert.equal(before.goal?.status, 'active');
+  assert.equal(before.cache.length, 1);
+  assert.equal(before.inbox[0]?.read_at, null);
+  const remove = (headers: Record<string, string>) => send(connection, { action: 'remove' }, headers);
+  const denied: [Record<string, string>, number, string][] = [
+    [{ Origin: origin }, 401, 'unauthorized'],
+    [{ Cookie }, 403, 'origin_not_allowed'],
+    [{ Cookie, Origin: 'https://elsewhere.example.test' }, 403, 'origin_not_allowed'],
+  ];
+  for (const [headers, status, error] of denied) {
+    const response = await remove(headers);
+    assert.equal(response.status, status);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.deepEqual(await response.json(), { error });
+    assert.deepEqual(snapshot(), before);
+  }
+
+  // Contrast with the ordinary authorized behavior on precisely these rows.
+  const removed = await remove(owner);
+  assert.equal(removed.status, 200);
+  assert.deepEqual(await removed.json(), { saved: false });
+  assert.deepEqual(snapshot(), {
+    ...before,
+    connection: { ...before.connection, enabled: 0, encrypted_config: null, last_success_at: null, config_revision: 2 },
+    goal: { ...before.goal, status: 'paused', next_run_at: null, revision: 2 },
+    cache: [],
+  });
+});
+
 test('Canvas Today keeps its private bounded DTO and one cache read through the shared observation', async t => {
   const { raw, env } = fixture();
   t.after(() => raw.close());
