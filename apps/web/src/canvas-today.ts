@@ -96,6 +96,8 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline) {
       waiting: snapshot.nextCheckAt === null ? unscheduled : 'No Canvas snapshot has synced yet.',
       current: snapshot.deadlines.length ? 'Deadlines from the last successful Canvas sync.' : 'No nearby Canvas deadlines in the latest sync.',
       failed: snapshot.lastSuccess === null ? 'The first Canvas check failed.' : 'The latest Canvas check failed. Showing the last successful snapshot.',
+      source_limited: snapshot.lastSuccess === null ? 'Canvas limited the latest check. No snapshot has synced yet.' :
+        'Canvas limited the latest check. Showing the last successful snapshot.',
       capacity: snapshot.lastSuccess === null ? 'This Canvas feed exceeds the current sync limits. No snapshot was saved.' :
         'This Canvas feed exceeds the current sync limits. Showing the last successful snapshot.',
       overdue: snapshot.lastSuccess === null ? 'The saved Canvas schedule time has passed. Nothing has synced yet.' :

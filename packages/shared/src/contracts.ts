@@ -30,7 +30,7 @@ export type ConnectorReadObservation<SourceId extends string, Entry> = {
 export type CanvasToday = {
   // Legacy data/freshness status: 'paused' can mean retained data with no
   // next occurrence. Only schedule describes whether the owner paused it.
-  state: 'disconnected' | 'waiting' | 'current' | 'failed' | 'capacity' | 'overdue' | 'paused';
+  state: 'disconnected' | 'waiting' | 'current' | 'failed' | 'source_limited' | 'capacity' | 'overdue' | 'paused';
   schedule: 'unscheduled' | 'paused' | 'held' | 'armed';
   lastSuccess: number | null;
   nextCheckAt: number | null;

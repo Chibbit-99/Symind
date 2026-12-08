@@ -130,7 +130,7 @@ test('Today distinguishes a held and paused schedule without changing the last s
   } finally { sql.close(); }
 });
 
-test('a failed refresh preserves the previous working set and advances to the next weekday', async () => {
+test('a source-limited refresh preserves the working set and advances to the next weekday', async () => {
   const { db, sql } = setup();
   try {
     await arm(db);
@@ -150,11 +150,48 @@ test('a failed refresh preserves the previous working set and advances to the ne
     assert.equal(state?.diagnostic, 'rate_limited');
     assert.equal(state?.records_json, before);
     const afterFailure = await canvasToday(db, env, monday + 100);
-    assert.equal(afterFailure.state, 'failed');
-    assert.equal(afterFailure.lastSuccess, initial.lastSuccess);
-    assert.equal(afterFailure.nextCheckAt, tuesday);
-    assert.deepEqual(afterFailure.deadlines.map(row => row.title).sort(), initial.deadlines.map(row => row.title).sort());
+    const ordered = (rows: typeof initial.deadlines) => rows.toSorted((a, b) => a.title.localeCompare(b.title));
+    assert.deepEqual({ ...afterFailure, deadlines: ordered(afterFailure.deadlines) },
+      { ...initial, state: 'source_limited', nextCheckAt: tuesday, deadlines: ordered(initial.deadlines) });
     assert.equal(sql.prepare('SELECT next_run_at FROM goals').get()?.next_run_at, tuesday);
+    assert.equal(sql.prepare('SELECT count(*) AS n FROM inbox_items').get()?.n, 0);
+    const insert = sql.prepare(`
+      INSERT INTO run_history (id, goal_id, goal_revision, source_revision, scheduled_at, status, created_at, finished_at, summary)
+      VALUES (?, (SELECT id FROM goals), 1, ?, ?, 'failed', ?, ?, 'workflow_failed')
+    `);
+    insert.run('synthetic-old-source', 2, tuesday, monday + 51, monday + 51);
+    assert.deepEqual(await canvasToday(db, env, monday + 100), afterFailure);
+    sql.prepare('DELETE FROM run_history WHERE id = ?').run('synthetic-old-source');
+    insert.run('synthetic-newer-generic', 1, tuesday, monday + 50, monday + 50);
+    // The newer scheduled failure can share a millisecond with the cached 429.
+    // It must win even if sorting by completion alone would have kept the 429.
+    assert.deepEqual(await canvasToday(db, env, monday + 100), { ...afterFailure, state: 'failed' });
+    for (const changedClock of [monday + 49, monday + 51]) {
+      sql.prepare('UPDATE run_history SET finished_at = ? WHERE id = ?').run(changedClock, 'synthetic-newer-generic');
+      assert.deepEqual(await canvasToday(db, env, monday + 100), { ...afterFailure, state: 'failed' });
+    }
+    assert.equal(sql.prepare('SELECT records_json FROM canvas_working_cache').get()?.records_json, before);
+    assert.equal(sql.prepare('SELECT count(*) AS n FROM inbox_items').get()?.n, 0);
+  } finally { sql.close(); }
+});
+
+test('a cold Canvas 429 yields an empty source-limited projection without exposing diagnostics or triggering a second request', async () => {
+  const { db, sql } = setup();
+  try {
+    await arm(db);
+    await dispatchDueDeadline(db, workflow, friday, friday);
+    let requests = 0;
+    assert.equal(await runCanvasOccurrence(db, env, idFor(friday), {
+      clock: () => friday + 50,
+      transport: async () => {
+        requests++;
+        return new Response(null, { status: 429, headers: { 'Retry-After': '700123' } });
+      },
+    }), 'failed');
+    const projected = await canvasToday(db, env, friday + 100);
+    assert.deepEqual(projected, { state: 'source_limited', schedule: 'held', lastSuccess: null,
+      nextCheckAt: monday, timeZone: 'America/New_York', deadlines: [] });
+    assert.equal(requests, 1);
     assert.equal(sql.prepare('SELECT count(*) AS n FROM inbox_items').get()?.n, 0);
   } finally { sql.close(); }
 });
