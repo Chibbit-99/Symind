@@ -95,12 +95,27 @@ async function witness(colorScheme) {
     document.getElementById('draft-subject-filter').addEventListener('change', () => globalThis.subjectNavigationChanges++);
     const calls = [];
     globalThis.subjectFindStorageCalls = calls;
+    // Test-only exact saved-row comparison, separate from app I/O counters.
+    const open = IDBFactory.prototype.open;
+    const transaction = IDBDatabase.prototype.transaction;
+    globalThis.readSyntheticSubjectRows = () => new Promise((resolve, reject) => {
+      const opening = open.call(indexedDB, 'symind-browser-drafts', 1);
+      opening.onerror = () => reject(new Error('Synthetic planner open failed'));
+      opening.onsuccess = () => {
+        const db = opening.result;
+        const tx = transaction.call(db, 'planner', 'readonly');
+        const row = tx.objectStore('planner').get('drafts');
+        tx.oncomplete = () => { db.close(); resolve(row.result); };
+        tx.onabort = () => { db.close(); reject(new Error('Synthetic planner read aborted')); };
+      };
+    });
     for (const [prototype, names] of [[IDBFactory.prototype, ['open', 'deleteDatabase']],
-      [IDBDatabase.prototype, ['transaction']], [Storage.prototype, ['getItem', 'setItem', 'removeItem', 'clear']]]) {
+      [IDBDatabase.prototype, ['transaction']], [IDBObjectStore.prototype, ['put', 'delete', 'clear']],
+      [Storage.prototype, ['getItem', 'setItem', 'removeItem', 'clear']]]) {
       for (const name of names) {
         const original = prototype[name];
         prototype[name] = function (...args) {
-          calls.push(name);
+          calls.push(name === 'transaction' ? `transaction:${args[1]}` : name);
           return original.apply(this, args);
         };
       }
@@ -269,8 +284,88 @@ async function witness(colorScheme) {
   await active.press('Space');
   const detached = await unassigned.elementHandle();
   assert.deepEqual(requests.slice(prior), []);
-  assert.deepEqual(await page.evaluate(() => globalThis.subjectFindStorageCalls), []);
+  const ops = () => page.evaluate(() => globalThis.subjectFindStorageCalls);
+  const saved = () => page.evaluate(() => globalThis.readSyntheticSubjectRows());
+  assert.deepEqual(await ops(), []);
+
+  const plainGroup = list.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'No subject assigned', exact: true }) });
+  const literalGroup = list.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'Subject: No subject assigned', exact: true }) });
+  assert.equal(await plainGroup.getByRole('button', { name: /^New deadline/ }).count(), 0);
+  assert.equal(await literalGroup.getByRole('button', { name: 'New deadline in subject: No subject assigned', exact: true }).count(), 1);
+  await find.fill('[lab]+');
+  const label = 'Café [lab]+';
+  const newDeadline = list.getByRole('button', { name: 'New deadline in subject: ' + label, exact: true });
+  const originalValues = await workingView();
+  const draftDate = form.getByLabel('Due date', { exact: true });
+  const defaultDate = await draftDate.inputValue();
+  const blockedShortcut = 'Finish or clear the open planner draft or review before starting a new deadline here.';
+  await newDeadline.press('Enter');
+  assert.equal(await navigation.textContent(), blockedShortcut);
+  assert.equal(await newDeadline.evaluate(el => el === document.activeElement), true);
+  assert.deepEqual(await workingView(), originalValues);
+  assert.equal(await draftDate.inputValue(), defaultDate);
+  await title.fill('');
+  await subject.fill('');
+  await draftDate.fill('2027-03-20');
+  await newDeadline.press('Enter');
+  assert.equal(await navigation.textContent(), blockedShortcut);
+  assert.equal(await draftDate.inputValue(), '2027-03-20');
+  assert.equal(await subject.inputValue(), '');
+  await draftDate.fill(defaultDate);
+
+  const oldShortcut = await newDeadline.elementHandle();
+  assert.ok(oldShortcut);
+  await find.fill('Archive');
+  assert.equal(await newDeadline.count(), 0);
+  await oldShortcut.evaluate(button => button.click());
+  assert.equal(await subject.inputValue(), '');
+  assert.equal(await draftDate.inputValue(), defaultDate);
+  await oldShortcut.dispose();
+  await find.fill('[lab]+');
+  const filterState = async () => [await plannerFilter.inputValue(), await matches.inputValue(),
+    await due.getAttribute('aria-pressed'), await find.inputValue(), await active.isChecked(), await changes()];
+  const initialFilters = await filterState();
+  await newDeadline.evaluate(el => el.scrollIntoView({ block: 'center' }));
+  assert.equal(await newDeadline.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    const tex = document.createRange();
+    tex.selectNodeContents(el);
+    return rect.left >= 0 && rect.right <= innerWidth &&
+      [...tex.getClientRects()].every(box => box.left >= 0 && box.right <= innerWidth);
+  }), true);
+  await list.getByRole('button', { name: 'Show deadlines for subject: ' + label, exact: true }).focus();
+  await page.keyboard.press('Tab');
+  assert.equal(await newDeadline.evaluate(el => el === document.activeElement && el.matches(':focus-visible')), true);
+  await page.keyboard.press('Enter');
+  assert.equal(await title.evaluate(el => el === document.activeElement), true);
+  assert.equal(await title.inputValue(), '');
+  assert.equal(await subject.inputValue(), label);
+  assert.equal(await draftDate.inputValue(), defaultDate);
+  assert.deepEqual(await filterState(), initialFilters);
+  assert.deepEqual(await ops(), []);
+  const priorRows = await saved();
+  assert.equal(priorRows.length, 4);
+  await title.fill('Synthetic subject deadline through explicit Add');
+  await draftDate.fill('2027-03-14');
+  await add.press('Enter');
+  await page.getByText('Draft saved in this browser.', { exact: true }).waitFor();
+  const afterRows = await saved();
+  const created = afterRows.find(row => row.title === 'Synthetic subject deadline through explicit Add');
+  assert.ok(created?.id && !priorRows.some(row => row.id === created.id));
+  assert.equal(created.subject, label);
+  assert.equal(created.dueDate, '2027-03-14');
+  assert.deepEqual(afterRows.filter(row => row.id !== created.id), priorRows);
+  assert.deepEqual(await ops(), ['transaction:readwrite', 'put']);
+  assert.deepEqual(await filterState(), initialFilters);
+
+  const droppedShortcut = await newDeadline.elementHandle();
+  assert.ok(droppedShortcut);
+  await newDeadline.press('Enter');
+  assert.equal(await subject.inputValue(), label);
   await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+  await droppedShortcut.evaluate(button => button.click());
+  await droppedShortcut.dispose();
+  assert.equal(await page.locator('#draft-form [name=subject]').inputValue(), '');
   await page.getByText(/This tab is locked locally/).waitFor();
   assert.equal(await section.isVisible(), false);
   assert.equal(await page.locator('#subjects-search').inputValue(), '');
@@ -282,7 +377,7 @@ async function witness(colorScheme) {
   assert.equal(await navigation.textContent(), '');
   assert.deepEqual(requests.slice(prior), []);
   assert.deepEqual(attempts, []);
-  assert.deepEqual(await page.evaluate(() => globalThis.subjectFindStorageCalls), []);
+  assert.deepEqual(await ops(), ['transaction:readwrite', 'put']);
   assert.deepEqual(blocked, []);
   assert.equal(errors, 0);
   await context.close();
@@ -290,7 +385,7 @@ async function witness(colorScheme) {
 try {
   await witness('light');
   await witness('dark');
-  console.log('Real offline Chromium Subjects: 320px/200% both themes, literal/active search, exact named/unassigned focus, pending planner state preserved, no stale action or added HTTP/storage.');
+  console.log('Real offline Chromium Subjects: 320px/200% both themes, literal/active search, named/unassigned focus, one explicit named deadline Add, draft/filter/old rows preserved, stale and lock refusal, zero extra HTTP/storage.');
 } finally {
   await browser.close();
 }

@@ -38,7 +38,7 @@ export function summarizeManualSubjects(tasks: DraftTask[], today: string): Subj
 }
 
 export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject: string | null) => string,
-  focusNewDeadline: () => void) {
+  focusNewDeadline: () => void, prepareNamedDraft: (subject: string) => string) {
   const section = panel.querySelector<HTMLElement>('#subjects');
   const status = section?.querySelector<HTMLElement>('#subjects-status');
   const content = section?.querySelector<HTMLElement>('#subjects-summary');
@@ -130,7 +130,23 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
             action.closest('[hidden], [inert]') || document.visibilityState !== 'visible') return;
         announceNavigation(openLocalList(row.subject));
       });
-      item.append(heading, counts, earliest, action);
+      item.append(heading, counts, earliest);
+      const subject = row.subject;
+      if (subject !== null) {
+        const actions = document.createElement('div');
+        actions.className = 'draft-controls';
+        const draft = document.createElement('button');
+        draft.type = 'button';
+        draft.textContent = 'New deadline';
+        draft.setAttribute('aria-label', `New deadline in subject: ${subject}`);
+        draft.addEventListener('click', event => {
+          if (!event.isTrusted || !visible() || current !== generation || !content.contains(draft) ||
+              draft.closest('[hidden], [inert]') || document.visibilityState !== 'visible') return;
+          announceNavigation(prepareNamedDraft(subject));
+        });
+        actions.append(action, draft);
+        item.append(actions);
+      } else item.append(action);
       nodes.append(item);
     }
     content.replaceChildren(nodes);
