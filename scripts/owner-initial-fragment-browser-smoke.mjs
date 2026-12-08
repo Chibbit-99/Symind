@@ -17,7 +17,7 @@ const ownerReads = {
   },
   '/api/owner/inbox': { entries: [], nextBefore: null },
   '/api/owner/activity': { entries: [{ outcome: 'quiet', scheduledAt: now, finishedAt: now + 300_000 }] },
-  '/api/owner/today/canvas': { state: 'waiting', timeZone: 'UTC', lastSuccess: null, nextCheckAt: null, deadlines: [] },
+  '/api/owner/today/canvas': { state: 'waiting', schedule: 'unscheduled', timeZone: 'UTC', lastSuccess: null, nextCheckAt: null, deadlines: [] },
 };
 const baselineReads = [['GET', '/api/health'], ['GET', session]];
 const authenticatedReads = [...baselineReads, ...Object.keys(ownerReads).map(path => ['GET', path])];

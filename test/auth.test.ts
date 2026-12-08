@@ -144,18 +144,18 @@ test('Canvas Today keeps its private bounded DTO and one cache read through the 
     assert.equal(response.headers.get('Cache-Control'), 'no-store');
     return response.json();
   }
-  const paused = { state: 'paused', lastSuccess: observed, nextCheckAt: null, timeZone: 'UTC', deadlines: [
+  const unscheduled = { state: 'paused', schedule: 'unscheduled', lastSuccess: observed, nextCheckAt: null, timeZone: 'UTC', deadlines: [
     { title: 'Synthetic calendar review', due: { kind: 'date', value: due }, sourceUrl: `${canvas}/calendar?month=03#assignment_31` },
     { title: 'Synthetic private link removed', due: { kind: 'date', value: due }, sourceUrl: null },
   ] };
-  assert.deepEqual(await read(), paused);
+  assert.deepEqual(await read(), unscheduled);
   assert.equal(cacheQueries, 1);
   raw.prepare("UPDATE canvas_working_cache SET attempted_at = ?, diagnostic = 'too_large'").run(observed + 1);
-  assert.deepEqual(await read(), { ...paused, state: 'capacity' });
+  assert.deepEqual(await read(), { ...unscheduled, state: 'capacity' });
   assert.equal(cacheQueries, 2);
   raw.exec("UPDATE connections SET enabled = 0 WHERE id = 'canvas-pilot'");
   assert.deepEqual(await read(), {
-    state: 'disconnected', timeZone: 'UTC', nextCheckAt: null, lastSuccess: null, deadlines: [],
+    state: 'disconnected', schedule: 'unscheduled', timeZone: 'UTC', nextCheckAt: null, lastSuccess: null, deadlines: [],
   });
   assert.equal(cacheQueries, 3);
 });

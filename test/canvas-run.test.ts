@@ -83,6 +83,53 @@ test('Canvas occurrence commits baseline, one source-linked move, and a quiet re
   } finally { sql.close(); }
 });
 
+test('Today distinguishes a held and paused schedule without changing the last success or linked receipts', async () => {
+  const { db, sql } = setup();
+  let dispatches = 0;
+  const armedEnv = { ...env, CANVAS_SCHEDULE_ENABLED: '1', CANVAS_DEADLINES: {
+    async create() { dispatches++; }, async get() { dispatches++; throw new Error('Unexpected dispatch'); },
+  } };
+  try {
+    await setCanvasConfig(db, env, { action: 'save', url: link });
+    assert.deepEqual(await canvasToday(db, armedEnv, friday - 60_000), {
+      state: 'waiting', schedule: 'unscheduled', timeZone: 'UTC', lastSuccess: null, nextCheckAt: null, deadlines: [],
+    });
+    await arm(db);
+    for (const [time, name] of [[friday, 'baseline'], [monday, 'moved']] as const) {
+      await dispatchDueDeadline(db, workflow, time, time);
+      assert.equal(await runCanvasOccurrence(db, env, idFor(time), {
+        clock: () => time + 50, transport: async () => body(name),
+      }), 'completed');
+    }
+    const now = monday + 100;
+    const completed = await canvasToday(db, armedEnv, now);
+    assert.equal(completed.state, 'current');
+    assert.equal(completed.schedule, 'armed');
+    assert.equal(completed.lastSuccess, monday + 50);
+    assert.deepEqual(Object.keys(completed).sort(), ['deadlines', 'lastSuccess', 'nextCheckAt', 'schedule', 'state', 'timeZone']);
+
+    const receipts = () => [
+      sql.prepare('SELECT * FROM inbox_items').all(),
+      sql.prepare('SELECT * FROM run_history').all(),
+      sql.prepare('SELECT * FROM canvas_working_cache').all(),
+    ];
+    const before = receipts();
+    assert.equal(before[0]?.length, 1);
+    assert.equal(before[0]?.[0]?.source_url, `${origin}/calendar?include_contexts=course_5&month=02&year=2027#assignment_41`);
+    assert.deepEqual(await canvasToday(db, env, now), { ...completed, schedule: 'held' });
+    assert.deepEqual(await canvasToday(db, { ...armedEnv, CANVAS_SCHEDULE_ENABLED: '0' }, now),
+      { ...completed, schedule: 'held' });
+    assert.deepEqual(receipts(), before);
+
+    assert.equal(await updateSchoolDayGoal(db, env, { action: 'pause' }, now), 'updated');
+    const paused = { ...completed, nextCheckAt: null, state: 'paused', schedule: 'paused' };
+    assert.deepEqual(await canvasToday(db, armedEnv, now), paused);
+    assert.deepEqual(await canvasToday(db, env, now), paused);
+    assert.deepEqual(receipts(), before);
+    assert.equal(dispatches, 0);
+  } finally { sql.close(); }
+});
+
 test('a failed refresh preserves the previous working set and advances to the next weekday', async () => {
   const { db, sql } = setup();
   try {

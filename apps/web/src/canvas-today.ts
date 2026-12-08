@@ -62,14 +62,25 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline) {
 
   const draw = (snapshot: CanvasToday) => {
     const format = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: snapshot.timeZone });
-    const last = snapshot.lastSuccess === null ? '' : `Last synced ${format.format(snapshot.lastSuccess)}.`;
-    // This snapshot does not report deployment dispatch availability. Goals
-    // knows whether the saved schedule can actually run automatically.
-    const schedule = snapshot.nextCheckAt === null ? '' : 'See Goals for schedule and automatic-check status.';
-    metadata.textContent = [last, schedule].filter(Boolean).join(' ');
+    const schedules: Record<CanvasToday['schedule'], string> = {
+      unscheduled: 'No next Canvas check is scheduled.',
+      paused: 'Canvas schedule paused. No new automatic checks will start.',
+      held: 'Canvas schedule saved. Automatic checks are disabled here.',
+      armed: 'See Goals for the planned check and Activity for actual results.',
+    };
+    metadata.replaceChildren();
+    if (snapshot.lastSuccess !== null) {
+      const last = document.createElement('time');
+      last.dateTime = new Date(snapshot.lastSuccess).toISOString();
+      last.textContent = format.format(snapshot.lastSuccess);
+      metadata.append('Last synced ', last, '.');
+    }
+    if (snapshot.state !== 'disconnected' && Object.hasOwn(schedules, snapshot.schedule)) {
+      metadata.append(metadata.hasChildNodes() ? ' ' : '', schedules[snapshot.schedule]);
+    }
     const unscheduled = snapshot.lastSuccess === null ?
-      'No Canvas check is scheduled. Nothing has synced yet.' :
-      'No Canvas check is scheduled. Showing the last successful snapshot.';
+      'Nothing has synced yet.' :
+      'Showing the last successful snapshot.';
     const states: Record<CanvasToday['state'], string> = {
       disconnected: 'No Canvas feed connected. Add one in Connections.',
       waiting: snapshot.nextCheckAt === null ? unscheduled : 'No Canvas snapshot has synced yet.',

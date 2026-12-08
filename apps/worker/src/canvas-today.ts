@@ -4,6 +4,7 @@ import { projectCanvasObservation } from './canvas-cache.ts';
 import { CANVAS_CONNECTION_ID, canvasOrigin } from './canvas-config.ts';
 import type { CanvasEnv } from './canvas-config.ts';
 import { canvasSource } from './canvas-snapshot.ts';
+import { schedulerBinding } from './scheduler-gate.ts';
 import { SCHOOL_DAY_GOAL_ID } from './school-day-goal.ts';
 
 const quarterHour = 15 * 60_000;
@@ -11,6 +12,7 @@ const quarterHour = 15 * 60_000;
 type Row = {
   time_zone: string | null;
   next_run_at: number | null;
+  goal_status: 'active' | 'paused' | null;
   attempted_at: number | null;
   succeeded_at: number | null;
   diagnostic: string | null;
@@ -20,10 +22,12 @@ type Row = {
 
 export async function canvasToday(db: SessionDb, env: CanvasEnv, now: number): Promise<CanvasToday> {
   const origin = canvasOrigin(env.CANVAS_ORIGIN);
-  const disconnected: CanvasToday = { state: 'disconnected', timeZone: 'UTC', nextCheckAt: null, lastSuccess: null, deadlines: [] };
+  const disconnected: CanvasToday = {
+    state: 'disconnected', schedule: 'unscheduled', timeZone: 'UTC', nextCheckAt: null, lastSuccess: null, deadlines: [],
+  };
   if (!origin) return disconnected;
   const row = await db.prepare(`
-    SELECT g.time_zone, g.next_run_at, k.attempted_at, k.succeeded_at, k.diagnostic, k.records_json,
+    SELECT g.time_zone, g.next_run_at, g.status AS goal_status, k.attempted_at, k.succeeded_at, k.diagnostic, k.records_json,
       (SELECT CASE WHEN r.status = 'failed' THEN r.finished_at END
        FROM run_history r WHERE r.goal_id = g.id AND r.source_revision = c.config_revision
        AND r.status IN ('completed', 'failed') ORDER BY r.scheduled_at DESC LIMIT 1) AS latest_failed_at
@@ -36,6 +40,9 @@ export async function canvasToday(db: SessionDb, env: CanvasEnv, now: number): P
 
   const timeZone = row.time_zone ?? 'UTC';
   const nextCheckAt = row.next_run_at;
+  // Schedule capability is separate from prior sync results and never dispatches.
+  const schedule = row.goal_status === 'paused' ? 'paused' : row.goal_status !== 'active' ? 'unscheduled' :
+    schedulerBinding(env) === null ? 'held' : nextCheckAt === null ? 'unscheduled' : 'armed';
   const observation = projectCanvasObservation(row, now, timeZone);
   const { lastSuccess } = observation;
   const failed = observation.outcome === 'failed' ||
@@ -48,5 +55,5 @@ export async function canvasToday(db: SessionDb, env: CanvasEnv, now: number): P
   const deadlines = observation.records.flatMap(({ kind, when, title, sourceUrl }) =>
     kind === 'deadline' && when.kind !== 'floating' ?
       [{ title, due: { kind: when.kind, value: when.value }, sourceUrl: canvasSource(sourceUrl, origin)?.href ?? null }] : []);
-  return { state, lastSuccess, nextCheckAt, timeZone, deadlines };
+  return { state, schedule, lastSuccess, nextCheckAt, timeZone, deadlines };
 }
