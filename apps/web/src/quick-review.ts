@@ -184,6 +184,11 @@ export function previousQuickRecall(review: Review | null): Review | null {
   return canRevisitRecall(review) ? { ...review, index: review.index - 1 } : review;
 }
 
+export function revisitLastQuickRecall(review: Review | null): Review | null {
+  if (review?.kind !== 'feedback-ready') return review;
+  return { kind: 'recall', cards: review.cards, index: review.cards.length - 1, keepMissed: review.keepMissed };
+}
+
 export function startQuickFeedback(review: Review | null): Review | null {
   return review?.kind === 'feedback-ready' ? beginQuickReview(review.cards, review.keepMissed) : review;
 }
@@ -325,6 +330,13 @@ export function wireQuickReview() {
   recallPrevious.hidden = true;
   recallPrevious.disabled = true;
   recallNext.after(' ', recallPrevious);
+
+  const revisitLast = document.createElement('button');
+  revisitLast.type = 'button';
+  revisitLast.textContent = 'Revisit last recall prompt';
+  revisitLast.hidden = true;
+  revisitLast.disabled = true;
+  feedback.after(' ', revisitLast);
 
   // No name or form membership: this answer is a scratch field, not card data or a submission.
   const scratch = document.createElement('details');
@@ -572,6 +584,8 @@ export function wireQuickReview() {
     recallNext.textContent = view?.kind === 'recall' && view.number === view.total ? 'Finish recall pass' : 'Next recall prompt';
     feedback.hidden = view?.kind !== 'feedback-ready';
     feedback.disabled = feedback.hidden;
+    revisitLast.hidden = feedback.hidden;
+    revisitLast.disabled = revisitLast.hidden;
     const visibleAnswer = view?.kind === 'card' ? view.answer : undefined;
     const current = review?.kind === 'card' ? review.remaining[0] : undefined;
     if (current !== scratchCard) clearScratch();
@@ -901,6 +915,15 @@ export function wireQuickReview() {
     review = next;
     draw();
     (review?.kind === 'feedback-ready' ? feedback : prompt).focus();
+  });
+  revisitLast.addEventListener('click', event => {
+    if (!event.isTrusted || revisitLast.disabled || revisitLast.closest('[hidden], [inert]') ||
+        document.visibilityState !== 'visible' || !panel.contains(revisitLast)) return;
+    const last = revisitLastQuickRecall(review);
+    if (last === review) return;
+    review = last;
+    draw();
+    prompt.focus();
   });
   feedback.addEventListener('click', () => {
     if (panel.hidden || feedback.disabled) return;

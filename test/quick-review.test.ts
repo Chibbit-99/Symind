@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import {
   addQuickReviewHints, advanceQuickRecall, beginQuickReview, deferQuickReview, encodeMissedQuickReviewFile, encodeQuickReviewFile, parseQuickReview, parseQuickReviewFile,
   parseQuickReviewTextFile, parseStructuredQuickReview, quickReviewView, retryQuickReview, revealQuickReview, revealQuickReviewHint, scoreQuickReview,
-  previousQuickRecall, quickReviewLineRange, startQuickFeedback, validateEditedQuickReview,
+  previousQuickRecall, quickReviewLineRange, revisitLastQuickRecall, startQuickFeedback, validateEditedQuickReview,
 } from '../apps/web/src/quick-review.ts';
 
 test('accepts bounded manual pipes or pasted tab-separated pairs, preserving literal text', () => {
@@ -459,4 +459,37 @@ test('revisit a prior prompt only during recall without moving the feedback or r
   const retry = retryQuickReview(done);
   assert.equal(previousQuickRecall(retry), retry);
   assert.deepEqual(cards.map(card => card.prompt), ['One?', 'Two?', 'Three?']);
+});
+
+test('revisit the last prompt only before feedback, preserving order, direction and retry choice', () => {
+  const cards = [
+    { prompt: 'First?', answer: 'A', hint: 'First hint' },
+    { prompt: 'Last?', answer: 'B', hint: 'Last hint' },
+  ];
+  const start = beginQuickReview(cards, true, true);
+  const last = advanceQuickRecall(start);
+  const ready = advanceQuickRecall(last);
+  const again = revisitLastQuickRecall(ready);
+  assert.equal(revisitLastQuickRecall(null), null);
+  assert.equal(revisitLastQuickRecall(start), start);
+  assert.equal(revisitLastQuickRecall(last), last);
+  assert.equal(previousQuickRecall(ready), ready);
+  assert.deepEqual(again, last);
+  assert.equal(again?.kind === 'recall' && again.cards, cards);
+  assert.deepEqual(quickReviewView(again), { kind: 'recall', prompt: 'Last?', number: 2, total: 2 });
+  assert.deepEqual(advanceQuickRecall(again), ready);
+  const feedback = startQuickFeedback(advanceQuickRecall(again));
+  assert.equal(revisitLastQuickRecall(feedback), feedback);
+  assert.equal(feedback?.kind === 'card' && feedback.remaining[0].card, cards[0]);
+  assert.deepEqual(feedback?.kind === 'card' && feedback.retryQueue, []);
+
+  const swapped = beginQuickReview([cards[0]], false, true, 'swapped');
+  const swappedLast = revisitLastQuickRecall(advanceQuickRecall(swapped));
+  assert.deepEqual(swappedLast, swapped);
+  assert.equal(previousQuickRecall(swappedLast), swappedLast);
+  assert.deepEqual(quickReviewView(swappedLast), { kind: 'recall', prompt: 'A', number: 1, total: 1 });
+  const swappedFeedback = startQuickFeedback(advanceQuickRecall(swappedLast));
+  const revealed = revealQuickReview(swappedFeedback);
+  assert.deepEqual(quickReviewView(revealed), { kind: 'card', prompt: 'A', number: 1, total: 1, answer: 'First?' });
+  assert.equal(revisitLastQuickRecall(revealed), revealed);
 });

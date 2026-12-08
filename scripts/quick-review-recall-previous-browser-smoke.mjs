@@ -44,6 +44,12 @@ try {
     const next = button('Next recall prompt');
     const finish = button('Finish recall pass');
     const feedback = button('Start feedback');
+    const revisit = button('Revisit last recall prompt');
+    const revisitDOM = panel.locator('button').filter({ hasText: /^Revisit last recall prompt$/ });
+    const revisitUnavailable = async () => {
+      assert.equal(await revisit.isVisible(), false);
+      assert.equal(await revisitDOM.isDisabled(), true);
+    };
     const prompt = panel.locator('#quick-review-prompt');
     const answer = panel.locator('#quick-review-answer');
     const scratchToggle = panel.locator('summary').filter({ hasText: /^Type a private answer$/ });
@@ -260,9 +266,26 @@ try {
     await isUnavailable();
     await privateContentHidden();
     await previousDOM.dispatchEvent('click');
+    await revisitDOM.dispatchEvent('click');
     await expectText(panel, 'Recall pass complete. Start feedback when ready.');
+    await fit(revisit);
+    await page.keyboard.press('Tab');
+    assert.equal(await isFocused(revisit), true);
+    await page.keyboard.press('Space');
+    await at(3);
+    assert.equal(await previous.isVisible(), true);
+    await revisitUnavailable();
+    await previous.press('Enter');
+    await at(2);
+    await next.press('Enter');
+    await at(3);
+    await finish.press('Enter');
+    assert.equal(await isFocused(feedback), true);
+    await privateContentHidden();
     await feedback.press('Enter');
     await isUnavailable();
+    await revisitUnavailable();
+    await revisitDOM.dispatchEvent('click');
     for (const [i, expected] of prompts.entries()) {
       await expectText(panel, 'Card ' + (i + 1) + ' of 3.');
       assert.equal(await prompt.textContent(), expected);
@@ -282,6 +305,26 @@ try {
     await button('Clear review').press('Enter');
     assert.equal(await prompt.textContent(), '');
     await isUnavailable();
+    await input.fill('Synthetic original question? | Synthetic swapped prompt');
+    await hintInput.fill('Omitted swapped hint');
+    await recall.setChecked(true);
+    await panel.getByRole('checkbox', { name: 'Swap prompts and answers', exact: true }).check();
+    await button('Start review').press('Enter');
+    await expectText(panel, 'Recall prompt 1 of 1.');
+    await finish.press('Enter');
+    await revisit.press('Enter');
+    await expectText(panel, 'Recall prompt 1 of 1.');
+    await isUnavailable();
+    await revisitUnavailable();
+    assert.equal(await prompt.textContent(), 'Synthetic swapped prompt');
+    assert.doesNotMatch(await panel.innerHTML(), /Synthetic original question|Omitted swapped hint/);
+    await privateContentHidden();
+    await finish.press('Enter');
+    await button('Clear review').press('Enter');
+    await revisitUnavailable();
+    await revisitDOM.dispatchEvent('click');
+    assert.equal(await prompt.textContent(), '');
+
     await fill(true);
     await button('Start review').press('Enter');
     await next.press('Enter');
@@ -296,7 +339,9 @@ try {
     await emptyScratch();
     assert.equal(await panel.isVisible(), false);
     await isUnavailable();
+    await revisitUnavailable();
     await previousDOM.dispatchEvent('click');
+    await revisitDOM.dispatchEvent('click');
     assert.equal(await prompt.textContent(), '');
     assert.equal(await answer.textContent(), '');
     assert.equal(await hint.textContent(), '');
@@ -306,7 +351,7 @@ try {
     assert.equal(errors, 0);
     await context.close();
   }
-  console.log('Offline Quick Review: typed comparison and silent Previous, native 320px/200% keyboard and pointer, no early answer or scoring, scratch cleared on navigation/card/lock, unchanged missed-card export, zero additional I/O.');
+  console.log('Offline Quick Review: typed comparison, silent Previous and pre-feedback Revisit, native 320px/200% keyboard and pointer, no early answer or scoring, scratch cleared on navigation/card/lock, unchanged missed-card export, zero additional I/O.');
 } finally {
   await browser.close();
 }
