@@ -326,6 +326,56 @@ export function wireQuickReview() {
   recallPrevious.disabled = true;
   recallNext.after(' ', recallPrevious);
 
+  // No name or form membership: this answer is a scratch field, not card data or a submission.
+  const scratch = document.createElement('details');
+  scratch.className = 'desk-next-about';
+  scratch.hidden = true;
+  const scratchToggle = document.createElement('summary');
+  scratchToggle.textContent = 'Type a private answer';
+  const scratchLabel = document.createElement('label');
+  const scratchInput = document.createElement('textarea');
+  scratchInput.id = 'quick-review-scratch-input';
+  scratchLabel.htmlFor = scratchInput.id;
+  scratchLabel.textContent = 'Your answer (optional)';
+  scratchInput.rows = 2;
+  scratchInput.maxLength = MAX_FIELD;
+  scratchInput.autocomplete = 'off';
+  scratchInput.spellcheck = false;
+  scratchInput.setAttribute('autocapitalize', 'off');
+  scratchInput.setAttribute('autocorrect', 'off');
+  scratchInput.style.display = 'block';
+  scratchInput.style.inlineSize = '100%';
+  scratchInput.style.font = 'inherit';
+  const scratchHelp = document.createElement('p');
+  scratchHelp.id = 'quick-review-scratch-help';
+  scratchHelp.textContent = 'Not saved or scored. Clears when you leave the card or switch away.';
+  scratchInput.setAttribute('aria-describedby', scratchHelp.id);
+  const scratchReveal = document.createElement('button');
+  scratchReveal.type = 'button';
+  scratchReveal.textContent = 'Reveal answer to compare';
+  scratch.append(scratchToggle, scratchLabel, scratchInput, scratchHelp, scratchReveal);
+  defer.after(scratch);
+  const comparison = document.createElement('p');
+  comparison.id = 'quick-review-scratch-comparison';
+  comparison.style.overflowWrap = 'anywhere';
+  comparison.style.whiteSpace = 'pre-wrap';
+  comparison.hidden = true;
+  answer.after(comparison);
+  const clearScratch = () => {
+    scratch.open = false;
+    scratchInput.value = '';
+    comparison.textContent = '';
+    comparison.hidden = true;
+    answer.removeAttribute('aria-describedby');
+  };
+  scratchToggle.addEventListener('click', event => {
+    if (!event.isTrusted || scratch.closest('[hidden], [inert]') || document.hidden) {
+      event.preventDefault();
+    } else if (scratch.open) scratchInput.value = '';
+  });
+  window.addEventListener('hashchange', clearScratch);
+  let scratchCard: QueuedCard | undefined;
+
   const questionPreview = document.createElement('details');
   questionPreview.id = 'quick-review-question-preview';
   questionPreview.hidden = true;
@@ -523,6 +573,12 @@ export function wireQuickReview() {
     feedback.hidden = view?.kind !== 'feedback-ready';
     feedback.disabled = feedback.hidden;
     const visibleAnswer = view?.kind === 'card' ? view.answer : undefined;
+    const current = review?.kind === 'card' ? review.remaining[0] : undefined;
+    if (current !== scratchCard) clearScratch();
+    scratchCard = current;
+    scratch.hidden = !current || visibleAnswer !== undefined;
+    scratchInput.disabled = scratch.hidden;
+    scratchReveal.disabled = scratch.hidden;
     const visibleHint = view?.kind === 'card' ? view.hint : undefined;
     prompt.textContent = view?.kind === 'card' || view?.kind === 'recall' ? view.prompt : '';
     hint.textContent = visibleHint ?? '';
@@ -804,6 +860,7 @@ export function wireQuickReview() {
   files.addEventListener('toggle', () => { if (!files.open) clearFiles(); });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
+      clearScratch();
       clearFiles();
       clearMissedDownload();
     }
@@ -869,13 +926,24 @@ export function wireQuickReview() {
     draw(true);
     prompt.focus();
   });
-  reveal.addEventListener('click', () => {
+  const revealAnswer = () => {
     if (panel.hidden) return;
     const next = revealQuickReview(review);
     if (next === review) return;
+    const typed = scratch.open && !scratch.hidden ? scratchInput.value.slice(0, MAX_FIELD) : '';
+    clearScratch();
     review = next;
     draw();
+    if (typed.trim()) {
+      comparison.textContent = 'Your answer: ' + typed;
+      comparison.hidden = false;
+      answer.setAttribute('aria-describedby', comparison.id);
+    }
     answer.focus();
+  };
+  reveal.addEventListener('click', revealAnswer);
+  scratchReveal.addEventListener('click', event => {
+    if (event.isTrusted && scratch.open && !scratch.closest('[hidden], [inert]') && !document.hidden) revealAnswer();
   });
   const score = (choice: 'got' | 'needs-practice') => {
     if (panel.hidden) return;
