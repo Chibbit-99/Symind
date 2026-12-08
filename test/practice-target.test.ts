@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { parsePracticeTarget, stepPracticeTarget } from '../apps/web/src/practice-target.ts';
+import { changePracticeTargetCount, parsePracticeTarget, stepPracticeTarget } from '../apps/web/src/practice-target.ts';
 
 test('manual practice targets are bounded and retain literal activity text', () => {
   assert.deepEqual(parsePracticeTarget('  <Algebra> 📘  ', '30'), {
@@ -27,4 +27,19 @@ test('progress is reversible, bounded and does not change earlier state', () => 
   assert.equal(stepPracticeTarget(two, 1), two);
   assert.deepEqual(stepPracticeTarget(two, -1), one);
   assert.deepEqual(stepPracticeTarget(stepPracticeTarget(two, -1), -1), first);
+});
+
+test('adjusting a target does not edit or add repetitions, even when equality completes it', () => {
+  const current = { title: 'Literal <practice> 📘', target: 5, completed: 2 };
+  for (const count of ['', '0', '1', '31', '02', '3.2', ' 2', '2e0']) {
+    assert.equal(changePracticeTargetCount(current, count), null);
+  }
+  assert.equal(changePracticeTargetCount(current, '5'), current);
+  const equal = changePracticeTargetCount(current, '2');
+  assert.deepEqual(equal, { ...current, target: 2 });
+  assert(equal);
+  assert.equal(stepPracticeTarget(equal, 1), equal);
+  const increased = changePracticeTargetCount(equal, '8');
+  assert.deepEqual(increased, { ...current, target: 8 });
+  assert.deepEqual(current, { title: 'Literal <practice> 📘', target: 5, completed: 2 });
 });

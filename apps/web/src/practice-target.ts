@@ -1,10 +1,18 @@
 export type PracticeTarget = Readonly<{ title: string; target: number; completed: number }>;
 
+const repetitionCount = (value: string) => /^(?:[1-9]|[12][0-9]|30)$/.test(value) ? Number(value) : null;
+
 export function parsePracticeTarget(rawTitle: string, repetitions: string): PracticeTarget | null {
   const title = rawTitle.trim();
-  if (!title || rawTitle.length > 120 || /\p{Cc}/u.test(rawTitle) ||
-    !/^(?:[1-9]|[12][0-9]|30)$/.test(repetitions)) return null;
-  return { title, target: Number(repetitions), completed: 0 };
+  const target = repetitionCount(repetitions);
+  if (!title || rawTitle.length > 120 || /\p{Cc}/u.test(rawTitle) || target === null) return null;
+  return { title, target, completed: 0 };
+}
+
+export function changePracticeTargetCount(current: PracticeTarget, repetitions: string): PracticeTarget | null {
+  const count = repetitionCount(repetitions);
+  if (count === null || count < current.completed) return null;
+  return count === current.target ? current : { ...current, target: count };
 }
 
 export function stepPracticeTarget(target: PracticeTarget, delta: -1 | 1): PracticeTarget {
@@ -25,19 +33,42 @@ export function wirePracticeTarget() {
   const add = document.querySelector<HTMLButtonElement>('#practice-target-add');
   const undo = document.querySelector<HTMLButtonElement>('#practice-target-undo');
   const clear = document.querySelector<HTMLButtonElement>('#practice-target-clear');
-  if (!panel || !form || !title || !count || !active || !label || !meter || !status || !controls || !add || !undo || !clear) {
+  const edit = document.querySelector<HTMLButtonElement>('#practice-target-edit');
+  const adjust = document.querySelector<HTMLFormElement>('#practice-target-adjust-form');
+  const adjustment = adjust?.querySelector<HTMLInputElement>('#practice-target-adjust-count');
+  const adjustmentError = adjust?.querySelector('#practice-target-adjust-error');
+  const cancel = adjust?.querySelector('#practice-target-adjust-cancel');
+  if (!panel || !form || !title || !count || !active || !label || !meter || !status || !controls || !add || !undo ||
+      !clear || !edit || !adjust || !adjustment || !adjustmentError || !cancel) {
     return (_shown: boolean) => {};
   }
 
   let target: PracticeTarget | null = null;
   let repeat: HTMLButtonElement | undefined;
+  let editing: PracticeTarget | null = null;
   const allowed = () => !panel.hidden;
+  const clearAdjustmentError = () => {
+    adjustment.removeAttribute('aria-invalid');
+    adjustmentError.textContent = '';
+  };
+  const closeAdjustment = () => {
+    editing = null;
+    adjust.hidden = true;
+    adjustment.value = '';
+    adjustment.min = '1';
+    clearAdjustmentError();
+    edit.setAttribute('aria-expanded', 'false');
+    edit.disabled = false;
+  };
+  const canAdjust = () => editing !== null && editing === target && allowed() && !active.hidden && !adjust.hidden &&
+    adjust.isConnected && document.visibilityState === 'visible';
   const clearRepeat = () => {
     repeat?.remove();
     repeat = undefined;
   };
   const reset = () => {
     target = null;
+    closeAdjustment();
     clearRepeat();
     form.reset();
     form.hidden = false;
@@ -64,7 +95,7 @@ export function wirePracticeTarget() {
     button.type = 'button';
     button.textContent = 'Repeat this target';
     button.addEventListener('click', () => {
-      if (!allowed() || active.hidden || document.visibilityState !== 'visible' || target !== current ||
+      if (!allowed() || active.hidden || editing || document.visibilityState !== 'visible' || target !== current ||
           repeat !== button || button.parentElement !== controls || !button.isConnected) return;
       target = { ...current, completed: 0 };
       reflect(target);
@@ -89,8 +120,45 @@ export function wirePracticeTarget() {
     add.focus();
   });
 
+  edit.addEventListener('click', event => {
+    if (!event.isTrusted || !allowed() || !target || active.hidden || editing || edit.disabled ||
+        document.visibilityState !== 'visible') return;
+    editing = target;
+    adjustment.min = String(Math.max(1, target.completed));
+    adjustment.value = String(target.target);
+    adjust.hidden = false;
+    edit.setAttribute('aria-expanded', 'true');
+    edit.disabled = true;
+    add.disabled = true;
+    undo.disabled = true;
+    if (repeat) repeat.disabled = true;
+    adjustment.focus();
+  });
+  adjustment.addEventListener('input', () => { if (canAdjust()) clearAdjustmentError(); });
+  const finishAdjustment = (current: PracticeTarget) => {
+    closeAdjustment();
+    target = current;
+    reflect(current);
+    edit.focus();
+  };
+  cancel.addEventListener('click', event => {
+    if (event.isTrusted && canAdjust() && editing) finishAdjustment(editing);
+  });
+  adjust.addEventListener('submit', event => {
+    event.preventDefault();
+    if (!event.isTrusted || !canAdjust() || !editing) return;
+    const next = changePracticeTargetCount(editing, adjustment.value);
+    if (!next) {
+      adjustment.setAttribute('aria-invalid', 'true');
+      adjustmentError.textContent = 'Enter a whole target from ' + adjustment.min + ' to 30. Recorded repetitions will not change.';
+      adjustment.focus();
+      return;
+    }
+    finishAdjustment(next);
+  });
+
   const progress = (delta: -1 | 1) => {
-    if (!allowed() || !target || active.hidden) return;
+    if (!allowed() || !target || active.hidden || editing) return;
     const focused = document.activeElement;
     const changed = stepPracticeTarget(target, delta);
     if (changed === target) return;
