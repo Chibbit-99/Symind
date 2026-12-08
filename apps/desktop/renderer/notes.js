@@ -2,6 +2,7 @@
   const bridge = globalThis.symindNotesPreview;
   if (typeof bridge?.run !== 'function') return;
   const get = id => document.getElementById(id);
+  const click = (control, handler) => control.addEventListener('click', handler);
   const controls = (prefix, ids) => ids.split(' ').map(id => get(prefix + '-' + id));
   const [panel, status, results, pages, previous, next, restart] =
     controls('notes', 'preview status results pages previous next restart');
@@ -19,11 +20,9 @@
   const [conflict, review, latest, latestTitle, latestBody, useLatest] =
     controls('note', 'conflict review latest latest-title latest-body use-latest');
   const [content, hide, show, privacy] = controls('notes', 'content hide show privacy-status');
-  const say = text => { if (!concealed) status.textContent = text; };
+  const say = text => { if (!content.hidden) status.textContent = text; };
 
   let pending = false;
-  let concealed = false;
-  let presentation = 0;
   let selected;
   let noteOpener;
   let revision;
@@ -105,7 +104,7 @@
     markFind(true);
   }
 
-  findOpen.addEventListener('click', () => {
+  click(findOpen, () => {
     if (!readingNote()) return;
     findForm.hidden = false;
     findOpen.setAttribute('aria-expanded', 'true');
@@ -124,9 +123,9 @@
     }
   });
   findForm.addEventListener('submit', event => { event.preventDefault(); });
-  findClose.addEventListener('click', () => { resetFind(true); });
-  findPrevious.addEventListener('click', () => { moveFind(-1); });
-  findNext.addEventListener('click', () => { moveFind(1); });
+  click(findClose, () => { resetFind(true); });
+  click(findPrevious, () => { moveFind(-1); });
+  click(findNext, () => { moveFind(1); });
   window.addEventListener('pagehide', () => {
     searchView = undefined;
     resetFind();
@@ -164,7 +163,7 @@
     drawSearchSteps();
   }
 
-  function clearRemovedDetail() {
+  function clearNoteView() {
     clearReader();
     clearResults();
   }
@@ -215,7 +214,7 @@
   }
 
   for (const [button, direction] of [[searchPrevious, -1], [searchNext, 1]]) {
-    button.addEventListener('click', () => stepSearch(direction, button));
+    click(button, () => stepSearch(direction, button));
   }
 
   function dayRangeFor(date) {
@@ -245,13 +244,17 @@
     if (refocus) (search && !searchInDay.checked ? query : noteDay).focus();
   }
 
-  async function request(input, current = () => true) {
-    const attempt = presentation;
-    const canShow = () => !concealed && attempt === presentation && current();
+  // The controls cannot reopen until the enclosing action settles.
+  async function run(input, current = () => true) {
     let result;
     try { result = await bridge.run(input); }
-    catch (error) { if (canShow()) throw error; }
-    if (!canShow()) return null;
+    catch (error) { if (!content.hidden && current()) throw error; }
+    return !content.hidden && current() ? result : null;
+  }
+
+  async function request(input, current) {
+    const result = await run(input, current);
+    if (result === null) return null;
     if (result?.status === 'complete' || result?.status === 'conflict') return result;
     switch (result?.status) {
       case 'invalid':
@@ -300,7 +303,7 @@
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = note.title;
-      button.addEventListener('click', () => openResult(note.id, button, scope));
+      click(button, () => openResult(note.id, button, scope));
       entries.push({ id: note.id, button });
       item.append(button);
       return item;
@@ -346,21 +349,19 @@
   async function refreshListing(searchAlso) {
     const input = lastFilter;
     const scope = activeDay;
-    const attempt = presentation;
-    if (concealed || !input || (!searchAlso && input.operation !== 'browse')) return;
+    if (content.hidden || !input || (!searchAlso && input.operation !== 'browse')) return;
     if (scope && !dayStillCurrent(scope)) { invalidateDay(); return; }
     if (input.operation === 'browse') clearResults();
     try {
-      const listing = await bridge.run(input);
-      if (!concealed && attempt === presentation && listing?.status === 'complete' &&
-          input === lastFilter && (!scope || dayStillCurrent(scope))) {
+      const listing = await run(input);
+      if (listing?.status === 'complete' && input === lastFilter && (!scope || dayStillCurrent(scope))) {
         showListing(listing, input, scope);
       }
     } catch { /* Committed notes changes stay committed if a refresh fails. */ }
   }
 
   async function act(message, callback) {
-    if (pending || concealed) return;
+    if (pending || content.hidden) return;
     pending = true;
     panel.setAttribute('aria-busy', 'true');
     drawSearchSteps();
@@ -371,45 +372,31 @@
       panel.removeAttribute('aria-busy');
       pending = false;
       drawSearchSteps();
-      if (concealed) {
-        show.disabled = false;
-        if (document.activeElement === privacy) show.focus();
-      }
+      show.disabled = false;
+      if (document.activeElement === privacy) show.focus();
     }
   }
 
-  hide.addEventListener('click', () => {
-    if (concealed) return;
-    concealed = true;
-    presentation++;
-    lastFilter = undefined;
-    activeDay = undefined;
-    clearReader();
-    clearResults();
+  function conceal(hidden) {
+    content.inert = content.hidden = hide.hidden = hidden;
+    privacy.hidden = show.hidden = !hidden;
+  }
+
+  click(hide, () => {
+    if (content.hidden) return;
+    lastFilter = activeDay = undefined;
+    clearNoteView();
     finishEditing();
-    get('note-create').reset();
-    get('note-search').reset();
-    dayForm.reset();
+    for (const form of [get('note-create'), get('note-search'), dayForm]) form.reset();
     status.textContent = '';
-    content.inert = true;
-    content.hidden = true;
-    hide.hidden = true;
-    show.hidden = false;
+    conceal(true);
     show.disabled = pending;
-    privacy.textContent = 'Note preview cleared and hidden. Saved notes are unchanged by hiding.';
-    privacy.hidden = false;
     (pending ? privacy : show).focus();
   });
 
-  show.addEventListener('click', () => {
-    if (!concealed || pending) return;
-    concealed = false;
-    privacy.hidden = true;
-    privacy.textContent = '';
-    show.hidden = true;
-    hide.hidden = false;
-    content.hidden = false;
-    content.inert = false;
+  click(show, () => {
+    if (!content.hidden || pending) return;
+    conceal(false);
     recent.focus();
   });
 
@@ -434,7 +421,7 @@
     say('Trial note closed.');
     returnFocus.focus();
   };
-  close.addEventListener('click', closeReader);
+  click(close, closeReader);
   detail.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat ||
       event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !detail.contains(document.activeElement) ||
@@ -443,7 +430,7 @@
     closeReader();
   });
 
-  edit.addEventListener('click', () => {
+  click(edit, () => {
     if (pending || !selected || detail.hidden) return;
     clearRemoval();
     revision = selected.revision;
@@ -453,7 +440,7 @@
     editTitle.focus();
   });
 
-  remove.addEventListener('click', () => {
+  click(remove, () => {
     if (pending || !selected || detail.hidden || editing()) return;
     removal = { id: selected.id, revision: selected.revision };
     removeTitle.textContent = selected.title;
@@ -463,24 +450,24 @@
     removeCancel.focus();
   });
 
-  removeCancel.addEventListener('click', () => {
+  click(removeCancel, () => {
     if (pending || !removal || removeReview.hidden) return;
     clearRemoval();
     say('Removal canceled. No note was removed.');
     remove.focus();
   });
 
-  removeConfirm.addEventListener('click', () => {
+  click(removeConfirm, () => {
     if (pending || editing() || !selected || detail.hidden || !removal || removeReview.hidden ||
         selected.id !== removal.id || selected.revision !== removal.revision) return;
     const expected = removal;
     clearRemoval();
     recent.focus();
     void act('Removing the reviewed trial note…', async () => {
-      const result = await bridge.run({ operation: 'remove', id: expected.id, revision: expected.revision });
-      if (concealed) return;
+      const result = await run({ operation: 'remove', id: expected.id, revision: expected.revision });
+      if (result === null) return;
       if (result?.status === 'conflict') {
-        clearRemovedDetail();
+        clearNoteView();
         say('The trial note changed or is no longer available. Nothing was removed. Open it before reviewing removal again.');
         return;
       }
@@ -488,13 +475,13 @@
         say('The preview did not confirm removal. Reopen the trial note to check.');
         return;
       }
-      clearRemovedDetail();
+      clearNoteView();
       await refreshListing(true);
       say('Reviewed trial note removed.');
     });
   });
 
-  get('note-edit-cancel').addEventListener('click', () => {
+  click(get('note-edit-cancel'), () => {
     if (pending) return;
     if (reviewed) showNote(reviewed, false);
     finishEditing();
@@ -506,8 +493,7 @@
     event.preventDefault();
     if (!selected || !editing() || editSave.disabled) return;
     void act('Saving changes…', async () => {
-      editTitle.readOnly = true;
-      editBody.readOnly = true;
+      editTitle.readOnly = editBody.readOnly = true;
       try {
         const result = await request({
           operation: 'update', id: selected.id, revision, title: editTitle.value, body: editBody.value,
@@ -527,13 +513,12 @@
         await refreshListing(true);
         say('Changes saved.');
       } finally {
-        editTitle.readOnly = false;
-        editBody.readOnly = false;
+        editTitle.readOnly = editBody.readOnly = false;
       }
     });
   });
 
-  review.addEventListener('click', () => void act('Loading latest version…', async () => {
+  click(review, () => void act('Loading latest version…', async () => {
     const result = await request({ operation: 'read', id: selected.id });
     if (!result) return;
     reviewed = result.note;
@@ -544,7 +529,7 @@
     useLatest.focus();
   }));
 
-  useLatest.addEventListener('click', () => {
+  click(useLatest, () => {
     if (pending || !reviewed) return;
     revision = reviewed.revision;
     showNote(reviewed, false);
@@ -617,15 +602,15 @@
   noteDay.addEventListener('input', () => {
     if (activeDay && !dayStillCurrent(activeDay)) invalidateDay();
   });
-  clearDay.addEventListener('click', () => {
+  click(clearDay, () => {
     if (pending) return;
     noteDay.value = '';
     searchInDay.checked = false;
     browse(null);
   });
-  recent.addEventListener('click', () => browse(null));
-  restart.addEventListener('click', () => browse(null, activeDay));
-  previous.addEventListener('click', () => { if (previousPage) browse(previousPage, activeDay); });
-  next.addEventListener('click', () => { if (nextPage) browse(nextPage, activeDay); });
+  click(recent, () => browse(null));
+  click(restart, () => browse(null, activeDay));
+  click(previous, () => { if (previousPage) browse(previousPage, activeDay); });
+  click(next, () => { if (nextPage) browse(nextPage, activeDay); });
   panel.hidden = false;
 })();

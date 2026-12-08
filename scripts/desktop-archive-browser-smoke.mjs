@@ -265,7 +265,7 @@ try {
         button.contains(document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2));
     }), true);
     await hide.press('Enter');
-    await statusPrivacy.getByText('Note preview cleared and hidden. Saved notes are unchanged by hiding.', { exact: true }).waitFor();
+    await statusPrivacy.getByText('Notes hidden.', { exact: true }).waitFor();
     await assertClearedNotes();
     assert.equal(await show.evaluate(el => el === document.activeElement), true);
     await oldRow.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));

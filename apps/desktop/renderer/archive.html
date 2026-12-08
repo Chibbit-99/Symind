@@ -1,160 +1,158 @@
 <!doctype html>
-<html lang="en">
+<html lang=en>
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta charset=utf-8>
+<meta name=viewport content="width=device-width, initial-scale=1">
+<meta http-equiv=Content-Security-Policy content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <title>Local archive · Symind</title>
-<link rel="stylesheet" href="archive.css">
-<script src="archive.js" defer></script>
-<script src="notes.js" defer></script>
+<link rel=stylesheet href=archive.css>
+<script src=archive.js defer></script>
+<script src=notes.js defer></script>
 </head>
 <body>
 <main>
-  <header>
-    <p class="brand">Symind <span>Desktop</span></p>
-    <h1>Local archive</h1>
-    <p>Back up and recover the study notes saved on this computer. This screen does not upload your notes.</p>
-  </header>
+ <header>
+  <p class=brand>Symind <span>Desktop</span></p>
+  <h1>Local archive</h1>
+  <p>Back up and recover the study notes saved on this computer. This screen does not upload your notes.</p>
+ </header>
 
-  <section id="notes-preview" aria-labelledby="notes-title" hidden>
-    <h2 id="notes-title">Study notes preview</h2>
-    <p>Use made-up notes only. Closing the preview discards its temporary offline database.</p>
-    <div class="actions">
-      <button id="notes-hide" type="button" aria-describedby="notes-privacy-help">Clear and hide notes</button>
-      <button id="notes-show" type="button" aria-controls="notes-content" hidden>Show notes controls</button>
+ <section id=notes-preview aria-labelledby=notes-title hidden>
+  <h2 id=notes-title>Study notes preview</h2>
+  <p>Use made-up notes only. Closing the preview discards its temporary offline database.</p>
+  <button id=notes-hide aria-describedby=notes-help>Clear and hide notes</button>
+  <button id=notes-show aria-controls=notes-content hidden>Show notes controls</button>
+  <p id=notes-help>Clears visible notes and drafts. Saved notes and pending actions are unaffected.</p>
+  <p id=notes-privacy-status role=status tabindex=-1 hidden>Notes hidden.</p>
+  <div id=notes-content>
+  <form id=note-create class=note-form>
+   <label for=note-title>Title</label>
+   <input id=note-title required maxlength=160>
+   <label for=note-body>Note text</label>
+   <textarea id=note-body maxlength=65536 rows=4></textarea>
+   <button class=primary type=submit>Save trial note</button>
+  </form>
+  <form id=note-search class=note-form>
+   <label for=note-query>Search titles and note text</label>
+   <input id=note-query required maxlength=160>
+   <label><input id=note-search-in-day type=checkbox aria-describedby=note-search-day-help> Only search the selected last-edited date</label>
+   <p id=note-search-day-help>Search the chosen Last-edited date in this device’s time zone. Leave off for all dates.</p>
+   <div class=actions>
+    <button type=submit>Search</button>
+    <button type=button id=note-list>Show recent notes</button>
+   </div>
+  </form>
+  <form id=note-day-form class=note-form aria-describedby=note-day-help>
+   <label for=note-day>Last-edited date</label>
+   <input id=note-day type=date min=1970-01-01 max=9999-12-31 required>
+   <p id=note-day-help>Browse a last-edited date in this device’s time zone, newest first, without a text search.</p>
+   <div class=actions>
+    <button type=submit id=note-day-submit>Find notes by date</button>
+    <button type=button id=note-day-clear>Show all dates</button>
+   </div>
+  </form>
+  <p id=notes-status role=status></p>
+  <ul id=notes-results aria-label="Study notes results"></ul>
+  <div id=notes-pages hidden>
+   <p>Browse 30 titles per page. If notes change, restart from the newest notes.</p>
+   <div class=actions role=group aria-label="Recent note pages">
+    <button id=notes-previous>Newer notes</button>
+    <button id=notes-next>Older notes</button>
+    <button id=notes-restart>Start from newest</button>
+   </div>
+  </div>
+  <article id=note-detail aria-labelledby=note-detail-title tabindex=-1 hidden>
+   <h3 id=note-detail-title></h3>
+   <div id=note-search-steps role=group aria-label="Move between displayed search results" hidden>
+    <p id=note-search-position></p>
+    <button id=note-search-previous aria-describedby=note-search-position disabled>Previous search result</button>
+    <button id=note-search-next aria-describedby=note-search-position disabled>Next search result</button>
+   </div>
+   <button id=note-find-open aria-controls=note-find-form aria-expanded=false>Find in this note</button>
+   <form id=note-find-form class=note-form aria-label="Find in open note" aria-describedby=note-find-help autocomplete=off hidden>
+    <label for=note-find-input>Find exact text</label>
+    <input id=note-find-input type=search maxlength=160 autocomplete=off spellcheck=false>
+    <p id=note-find-help>Case-sensitive, in this open note only. Enter moves forward, Shift+Enter moves back, and Escape closes Find.</p>
+    <div class=actions>
+     <button id=note-find-previous type=button disabled>Previous match</button>
+     <button id=note-find-next type=button disabled>Next match</button>
+     <button id=note-find-close type=button>Close Find</button>
     </div>
-    <p id="notes-privacy-help">Clears visible notes, search text and unsaved drafts from this window. It does not delete saved notes or cancel an operation you already requested.</p>
-    <p id="notes-privacy-status" role="status" tabindex="-1" hidden></p>
-    <div id="notes-content">
-      <form id="note-create" class="note-form">
-        <label for="note-title">Title</label>
-        <input id="note-title" required maxlength="160">
-        <label for="note-body">Note text</label>
-        <textarea id="note-body" maxlength="65536" rows="4"></textarea>
-        <button class="primary" type="submit">Save trial note</button>
-      </form>
-      <form id="note-search" class="note-form">
-        <label for="note-query">Search titles and note text</label>
-        <input id="note-query" required maxlength="160">
-        <label><input id="note-search-in-day" type="checkbox" aria-describedby="note-search-day-help"> Only search the selected last-edited date</label>
-        <p id="note-search-day-help">Search the chosen Last-edited date in this device’s time zone. Leave off for all dates.</p>
-        <div class="actions">
-          <button type="submit">Search</button>
-          <button type="button" id="note-list">Show recent notes</button>
-        </div>
-      </form>
-      <form id="note-day-form" class="note-form" aria-describedby="note-day-help">
-        <label for="note-day">Last-edited date</label>
-        <input id="note-day" type="date" min="1970-01-01" max="9999-12-31" required>
-        <p id="note-day-help">Browse a last-edited date in this device’s time zone, newest first, without a text search.</p>
-        <div class="actions">
-          <button type="submit" id="note-day-submit">Find notes by date</button>
-          <button type="button" id="note-day-clear">Show all dates</button>
-        </div>
-      </form>
-      <p id="notes-status" role="status" aria-live="polite" aria-atomic="true"></p>
-      <ul id="notes-results" aria-label="Study notes results"></ul>
-      <div id="notes-pages" hidden>
-        <p>Browse 30 titles per page. If notes change, restart from the newest notes.</p>
-        <div class="actions" role="group" aria-label="Recent note pages">
-          <button type="button" id="notes-previous">Newer notes</button>
-          <button type="button" id="notes-next">Older notes</button>
-          <button type="button" id="notes-restart">Start from newest</button>
-        </div>
-      </div>
-      <article id="note-detail" aria-labelledby="note-detail-title" tabindex="-1" hidden>
-        <h3 id="note-detail-title"></h3>
-        <div id="note-search-steps" role="group" aria-label="Move between displayed search results" hidden>
-          <p id="note-search-position"></p>
-          <button id="note-search-previous" type="button" aria-describedby="note-search-position" disabled>Previous search result</button>
-          <button id="note-search-next" type="button" aria-describedby="note-search-position" disabled>Next search result</button>
-        </div>
-        <button type="button" id="note-find-open" aria-controls="note-find-form" aria-expanded="false">Find in this note</button>
-        <form id="note-find-form" class="note-form" aria-label="Find in open note" aria-describedby="note-find-help" autocomplete="off" hidden>
-          <label for="note-find-input">Find exact text</label>
-          <input id="note-find-input" type="search" maxlength="160" autocomplete="off" spellcheck="false">
-          <p id="note-find-help">Case-sensitive, in this open note only. Enter moves forward, Shift+Enter moves back, and Escape closes Find.</p>
-          <div class="actions">
-            <button id="note-find-previous" type="button" disabled>Previous match</button>
-            <button id="note-find-next" type="button" disabled>Next match</button>
-            <button id="note-find-close" type="button">Close Find</button>
-          </div>
-          <p id="note-find-status" role="status"></p>
-        </form>
-        <p id="note-detail-body"></p>
-        <div class="actions">
-          <button type="button" id="note-edit">Edit trial note</button>
-          <button type="button" id="note-remove">Review trial note removal</button>
-          <button type="button" id="note-close" aria-keyshortcuts="Escape">Close trial note</button>
-        </div>
-        <div id="note-remove-review" hidden>
-          <p id="note-remove-help">Permanently remove this trial note from the temporary archive?
-            Existing backups and exports are not removed.</p>
-          <p id="note-remove-title"></p>
-          <div class="actions">
-            <button type="button" id="note-remove-cancel">Cancel removal</button>
-            <button type="button" id="note-remove-confirm" aria-describedby="note-remove-help note-remove-title">Remove reviewed trial note</button>
-          </div>
-        </div>
-        <form id="note-edit-form" class="note-form" hidden>
-          <label for="note-edit-title">Updated title</label>
-          <input id="note-edit-title" required maxlength="160">
-          <label for="note-edit-body">Updated note text</label>
-          <textarea id="note-edit-body" maxlength="65536" rows="4"></textarea>
-          <div class="actions">
-            <button type="submit" id="note-edit-save" class="primary">Save changes</button>
-            <button type="button" id="note-edit-cancel">Discard draft</button>
-          </div>
-        </form>
-        <div id="note-conflict" hidden>
-          <p>This note changed since you opened it. Your draft is still in the editor.</p>
-          <button type="button" id="note-review">Review latest saved version</button>
-          <div id="note-latest" hidden>
-            <h4>Latest saved version</h4>
-            <p id="note-latest-title"></p>
-            <p id="note-latest-body"></p>
-            <p>Use the latest revision only if you’re ready to replace it on your next save.</p>
-            <button type="button" id="note-use-latest">Use latest revision as basis</button>
-          </div>
-        </div>
-      </article>
+    <p id=note-find-status role=status></p>
+   </form>
+   <p id=note-detail-body></p>
+   <div class=actions>
+    <button id=note-edit>Edit trial note</button>
+    <button id=note-remove>Review trial note removal</button>
+    <button id=note-close aria-keyshortcuts=Escape>Close trial note</button>
+   </div>
+   <div id=note-remove-review hidden>
+    <p id=note-remove-help>Permanently remove this trial note from the temporary archive?
+     Existing backups and exports are not removed.</p>
+    <p id=note-remove-title></p>
+    <div class=actions>
+     <button id=note-remove-cancel>Cancel removal</button>
+     <button id=note-remove-confirm aria-describedby="note-remove-help note-remove-title">Remove reviewed trial note</button>
     </div>
-  </section>
+   </div>
+   <form id=note-edit-form class=note-form hidden>
+    <label for=note-edit-title>Updated title</label>
+    <input id=note-edit-title required maxlength=160>
+    <label for=note-edit-body>Updated note text</label>
+    <textarea id=note-edit-body maxlength=65536 rows=4></textarea>
+    <div class=actions>
+     <button type=submit id=note-edit-save class=primary>Save changes</button>
+     <button type=button id=note-edit-cancel>Discard draft</button>
+    </div>
+   </form>
+   <div id=note-conflict hidden>
+    <p>This note changed since you opened it. Your draft is still in the editor.</p>
+    <button id=note-review>Review latest saved version</button>
+    <div id=note-latest hidden>
+     <h4>Latest saved version</h4>
+     <p id=note-latest-title></p>
+     <p id=note-latest-body></p>
+     <p>Use the latest revision only if you’re ready to replace it on your next save.</p>
+     <button id=note-use-latest>Use latest revision as basis</button>
+    </div>
+   </div>
+  </article>
+  </div>
+ </section>
 
-  <aside aria-label="Backup privacy note">
-    Backups and exports are not encrypted. Choose a private location and avoid shared or automatically synced folders.
-  </aside>
+ <aside aria-label="Backup privacy note">
+  Backups and exports are not encrypted. Choose a private location and avoid shared or automatically synced folders.
+ </aside>
 
-  <section aria-labelledby="copy-title">
-    <h2 id="copy-title">Make a copy</h2>
-    <div class="action">
-      <div>
-        <h3>Archive backup</h3>
-        <p id="backup-detail">Save a SQLite copy in a new dated folder inside the location you choose.</p>
-      </div>
-      <button type="button" class="primary" data-command="backup" aria-describedby="backup-detail" disabled>Back up archive</button>
-    </div>
-    <div class="action">
-      <div>
-        <h3>Portable notes</h3>
-        <p id="export-detail">Save notes as JSON. For a large library, back up the archive instead.</p>
-      </div>
-      <button type="button" data-command="export" aria-describedby="export-detail" disabled>Export notes</button>
-    </div>
-  </section>
+ <section aria-labelledby=copy-title>
+  <h2 id=copy-title>Make a copy</h2>
+  <div class=action>
+   <div>
+    <h3>Archive backup</h3>
+    <p id=backup-detail>Save a SQLite copy in a new dated folder inside the location you choose.</p>
+   </div>
+   <button type=button class=primary data-command=backup aria-describedby=backup-detail disabled>Back up archive</button>
+  </div>
+  <div class=action>
+   <div>
+    <h3>Portable notes</h3>
+    <p id=export-detail>Save notes as JSON. For a large library, back up the archive instead.</p>
+   </div>
+   <button type=button data-command=export aria-describedby=export-detail disabled>Export notes</button>
+  </div>
+ </section>
 
-  <section aria-labelledby="recover-title">
-    <h2 id="recover-title">Recover notes</h2>
-    <p id="recover-detail">Choose a backup or export and recover to a separate new archive. The current archive stays unchanged and open.</p>
-    <div class="actions">
-      <button type="button" data-command="verify-backup" disabled>Check detached SQLite backup</button>
-      <button type="button" data-command="restore-sqlite" aria-describedby="recover-detail" disabled>Recover from SQLite backup</button>
-      <button type="button" data-command="restore-json" aria-describedby="recover-detail" disabled>Recover from JSON export</button>
-    </div>
-  </section>
+ <section aria-labelledby=recover-title>
+  <h2 id=recover-title>Recover notes</h2>
+  <p id=recover-detail>Choose a backup or export and recover to a separate new archive. The current archive stays unchanged and open.</p>
+  <div class=actions>
+   <button type=button data-command=verify-backup disabled>Check detached SQLite backup</button>
+   <button type=button data-command=restore-sqlite aria-describedby=recover-detail disabled>Recover from SQLite backup</button>
+   <button type=button data-command=restore-json aria-describedby=recover-detail disabled>Recover from JSON export</button>
+  </div>
+ </section>
 
-  <p id="archive-status" class="status" role="status" aria-live="polite" aria-atomic="true">Open this screen in the Symind desktop app to use archive controls.</p>
+ <p id=archive-status class=status role=status>Open this screen in the Symind desktop app to use archive controls.</p>
 </main>
 </body>
 </html>
