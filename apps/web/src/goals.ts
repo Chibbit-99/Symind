@@ -39,6 +39,11 @@ export function wireGoals() {
   confirm.setAttribute('aria-describedby', reviewDescription);
   let version = 0;
   let pending = false;
+  let pausePending = false;
+  let pauseFocusHash: string | null = null;
+  const releasePauseFocus = () => { pauseFocusHash = null; };
+  pause.addEventListener('blur', releasePauseFocus);
+  window.addEventListener('hashchange', releasePauseFocus);
   let last: State | null = null;
   let readyForReview = false;
   let review: Review | null = null;
@@ -82,7 +87,10 @@ export function wireGoals() {
   window.addEventListener('pagehide', clearElapsed);
   const reflect = () => {
     fields.disabled = pending || !readyForReview || !last?.sourceReady;
-    pause.disabled = pending;
+    // Keep the initiating control focusable while its real Pause request is pending.
+    pause.disabled = pending && !pausePending;
+    if (pausePending) pause.setAttribute('aria-disabled', 'true');
+    else pause.removeAttribute('aria-disabled');
     pause.hidden = last?.goal?.status !== 'active';
     const showSourceAction = !panel.hidden && !pending && readyForReview && last?.sourceReady === false;
     sourceAction.hidden = !showSourceAction;
@@ -125,6 +133,9 @@ export function wireGoals() {
     clearReview(true);
     const ticket = ++version;
     pending = true;
+    pausePending = change?.action === 'pause';
+    pauseFocusHash = pausePending && document.activeElement === pause ? location.hash : null;
+    let handoffPauseFocus = false;
     readyForReview = false;
     clearElapsed();
     reflect();
@@ -136,7 +147,10 @@ export function wireGoals() {
         response.status === 409 ? 'Save an approved Canvas feed first.' : 'Goal settings are unavailable.');
       const state: State = await response.json();
       if (ticket === version) {
+        const shouldHandoffPause = pausePending && state.goal?.status === 'paused' && pauseFocusHash === location.hash &&
+          document.activeElement === pause && document.hasFocus() && !document.hidden;
         draw(state);
+        handoffPauseFocus = shouldHandoffPause;
         if (change) document.dispatchEvent(new Event('symind-goal-settings'));
       }
     } catch (error) {
@@ -145,7 +159,16 @@ export function wireGoals() {
         status.textContent = message + ' Reload this page before reviewing another schedule change.';
       }
     } finally {
-      if (ticket === version) { pending = false; reflect(); }
+      if (ticket === version) {
+        pending = false;
+        pausePending = false;
+        releasePauseFocus();
+        reflect();
+        const active = document.activeElement;
+        if (handoffPauseFocus && !panel.hidden && (active === pause || active === document.body)) {
+          (fields.disabled ? panel : submit).focus();
+        }
+      }
     }
   };
   form.addEventListener('submit', event => {
@@ -221,12 +244,16 @@ export function wireGoals() {
     }
     void request(shown.change);
   });
-  pause.addEventListener('click', () => { void request({ action: 'pause' }); });
+  pause.addEventListener('click', () => {
+    if (!pause.hidden && !pending) void request({ action: 'pause' });
+  });
   document.addEventListener('symind-canvas-settings', () => { void request(); });
   return (show: boolean) => {
     version++;
     panel.hidden = !show;
     pending = false;
+    pausePending = false;
+    releasePauseFocus();
     readyForReview = false;
     last = null;
     clearElapsed();
