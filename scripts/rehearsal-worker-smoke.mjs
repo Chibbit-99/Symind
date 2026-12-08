@@ -79,11 +79,14 @@ async function setupThroughOwnerUI(db) {
     const page = await context.newPage();
     page.setDefaultTimeout(8_000);
     page.on('pageerror', () => pageErrors++);
-    const post = path => page.waitForResponse(response => response.url() === origin + path &&
-      response.request().method() === 'POST');
+    const apiResponse = (path, method) => page.waitForResponse(response => response.url() === origin + path &&
+      response.request().method() === method);
+    const post = path => apiResponse(path, 'POST');
+    const goalLink = page.getByRole('link', { name: 'Review weekday schedule in Goals', exact: true });
     await page.goto(origin);
     await page.getByText('Worker connected', { exact: true }).waitFor();
     await page.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    assert.equal(await goalLink.isVisible(), false);
     await page.getByLabel('Owner access token').evaluate((input, testToken) => { input.value = testToken; }, token);
     const signedIn = post(loginPath);
     await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
@@ -94,21 +97,79 @@ async function setupThroughOwnerUI(db) {
     const saveFeed = page.getByRole('button', { name: 'Save private feed', exact: true });
     const feed = page.getByLabel('Private Canvas calendar feed URL', { exact: true });
     const wrongFeed = 'https://other-fixture.instructure.com/feeds/calendars/synthetic-only_123456.ics';
+    await page.getByText('No private feed is saved.', { exact: true }).waitFor();
+    await page.getByText('Save an approved Canvas feed first.', { exact: true }).waitFor();
+    await page.getByText('No Canvas feed connected. Add one in Connections.', { exact: true }).waitFor();
+    assert.equal(await goalLink.isVisible(), false);
     await feed.fill(wrongFeed);
     const rejected = post(connectionPath);
     await saveFeed.press('Enter');
     assert.equal((await rejected).status(), 400);
     await page.getByText('Use the HTTPS calendar feed link from this deployment’s approved Canvas school.', { exact: true }).waitFor();
+    assert.equal(await goalLink.isVisible(), false);
     await feed.fill(REHEARSAL_FEED);
     const accepted = post(connectionPath);
+    const readsAfterSave = Promise.all([connectionPath, goalPath, todayPath].map(path => apiResponse(path, 'GET')));
     await saveFeed.press('Enter');
     const feedResponse = await accepted;
     assert.equal(feedResponse.status(), 200);
     assert.equal(feedResponse.headers()['x-symind-mode'], 'synthetic-rehearsal');
     assert.deepEqual(feedResponse.request().postDataJSON(), { action: 'save', url: REHEARSAL_FEED });
     await page.getByText('Private feed saved. Manage automatic checks in Goals.', { exact: true }).waitFor();
-    await nav.getByRole('link', { name: 'Goals', exact: true }).press('Enter');
+    for (const response of await readsAfterSave) {
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    }
     await page.getByText('No weekday schedule is saved.', { exact: true }).waitFor();
+    const dirty = page.locator('#draft-form input[name="title"]');
+    await dirty.fill('Unsubmitted synthetic planner draft');
+    const remove = page.getByRole('button', { name: 'Disconnect Canvas', exact: true });
+    const handoffRequests = [];
+    const observe = request => handoffRequests.push(request.method());
+    await context.setOffline(true);
+    await page.getByText('Browser offline', { exact: true }).waitFor();
+    page.on('request', observe);
+    await page.evaluate(() => {
+      globalThis.canvasGoalHandoffIO = [];
+      for (const [proto, methods] of [[IDBFactory.prototype, ['open']], [IDBDatabase.prototype, ['transaction']],
+        [Storage.prototype, ['getItem', 'setItem', 'removeItem']]]) {
+        for (const method of methods) {
+          const original = proto[method];
+          proto[method] = function (...args) {
+            globalThis.canvasGoalHandoffIO.push(method);
+            return original.apply(this, args);
+          };
+        }
+      }
+    });
+    for (const size of [100, 200]) {
+      await page.evaluate(percent => { document.documentElement.style.fontSize = percent + '%'; }, size);
+      await goalLink.evaluate(link => link.scrollIntoView({ block: 'center' }));
+      assert.equal(await goalLink.evaluate(link => {
+        const text = document.createRange();
+        text.selectNodeContents(link);
+        const lines = [...text.getClientRects()];
+        return lines.length > 0 && lines.every(line => line.left >= 0 && line.right <= innerWidth &&
+          link.contains(document.elementFromPoint((line.left + line.right) / 2, (line.top + line.bottom) / 2)));
+      }), true);
+      await remove.focus();
+      await page.keyboard.press('Tab');
+      assert.equal(await goalLink.evaluate(link => link === document.activeElement && link.matches(':focus-visible')), true);
+      await page.keyboard.press('Enter');
+      await page.waitForURL(url => url.hash === '#school-goal');
+      assert.equal(await page.locator('#school-goal').evaluate(el => el === document.activeElement), true);
+      assert.equal(await page.locator('#goal-review').isVisible(), false);
+      assert.equal(await dirty.inputValue(), 'Unsubmitted synthetic planner draft');
+      if (size === 100) {
+        await page.goBack();
+        await page.waitForURL(url => url.hash === '#canvas-connection');
+      }
+    }
+    assert.deepEqual(await page.evaluate(() => globalThis.canvasGoalHandoffIO), []);
+    assert.deepEqual(handoffRequests, []);
+    page.off('request', observe);
+    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+    await context.setOffline(false);
 
     const goalRow = db.prepare("SELECT status, time_zone, schedule_json, revision, next_run_at FROM goals WHERE id = 'canvas-school-day'");
     const runs = db.prepare('SELECT count(*) AS n FROM run_history');
@@ -161,6 +222,7 @@ async function setupThroughOwnerUI(db) {
     assert.equal((await signedOut).status(), 200);
     await page.getByText('Signed out.', { exact: true }).waitFor();
     assert.equal(await nav.isVisible(), false);
+    assert.equal(await goalLink.isVisible(), false);
     assert.equal(sessions.get().n, 0);
     assert.deepEqual(goalRow.get(), persisted);
     assert.equal(runs.get().n, 0);
@@ -385,7 +447,11 @@ async function witnessScheduledInbox(expected) {
     assert.equal(await schedule.textContent(), reviewed);
     assert.equal(await page.locator('#desk-recent-checks-items').textContent(), recent);
 
+    const connectionHandoff = page.locator('#canvas-goal-next');
+    assert.equal(await connectionHandoff.getAttribute('hidden'), null);
     await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    assert.equal(await connectionHandoff.isVisible(), false);
+    assert.notEqual(await connectionHandoff.getAttribute('hidden'), null);
     assert.equal(await panel.isVisible(), false);
     assert.equal(await viewInbox.isVisible(), false);
     assert.equal(await review.isVisible(), false);

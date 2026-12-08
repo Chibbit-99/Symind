@@ -7,8 +7,9 @@ export function wireCanvasConnection() {
   const input = document.querySelector<HTMLInputElement>('#canvas-url');
   const remove = document.querySelector<HTMLButtonElement>('#canvas-remove');
   const disconnectHelp = document.getElementById('canvas-disconnect-help');
+  const goalNext = document.getElementById('canvas-goal-next');
   const save = form?.querySelector('button');
-  if (!panel || !status || !form || !input || !remove || !disconnectHelp || !save) return (_visible: boolean) => {};
+  if (!panel || !status || !form || !input || !remove || !disconnectHelp || !goalNext || !save) return (_visible: boolean) => {};
 
   let cycle = 0;
   const setBusy = (busy: boolean) => { remove.disabled = busy; save.disabled = busy; };
@@ -20,6 +21,7 @@ export function wireCanvasConnection() {
     form.hidden = !state.available;
     remove.hidden = !state.saved;
     disconnectHelp.hidden = !state.saved;
+    goalNext.hidden = !(state.available === true && state.saved === true && state.ready === true);
     status.textContent = message ?? (state.ready ? 'Private feed saved. Manage automatic checks in Goals.' :
       state.saved ? 'The saved feed must be re-entered or disconnected after a configuration change.' :
       state.available ? 'No private feed is saved.' : 'Canvas is not configured for this deployment.');
@@ -28,6 +30,7 @@ export function wireCanvasConnection() {
     if (panel.hidden || save.disabled) return;
     const attempt = ++cycle;
     setBusy(true);
+    goalNext.hidden = true;
     status.textContent = 'Updating Canvas settings…';
     try {
       const response = await fetch(path, {
@@ -69,6 +72,7 @@ export function wireCanvasConnection() {
     form.hidden = true;
     remove.hidden = true;
     disconnectHelp.hidden = true;
+    goalNext.hidden = true;
     input.value = '';
     setBusy(true);
     if (!visible) return;
