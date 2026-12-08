@@ -83,6 +83,7 @@ async function setupThroughOwnerUI(db) {
       response.request().method() === method);
     const post = path => apiResponse(path, 'POST');
     const goalLink = page.getByRole('link', { name: 'Review weekday schedule in Goals', exact: true });
+    const todayLinks = page.locator('#today-canvas-links');
     await page.goto(origin);
     await page.getByText('Worker connected', { exact: true }).waitFor();
     await page.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
@@ -101,6 +102,10 @@ async function setupThroughOwnerUI(db) {
     await page.getByText('Save an approved Canvas feed first.', { exact: true }).waitFor();
     await page.getByText('No Canvas feed connected. Add one in Connections.', { exact: true }).waitFor();
     assert.equal(await goalLink.isVisible(), false);
+    assert.equal(await todayLinks.isVisible(), false);
+    const disconnectedLocation = page.url();
+    await todayLinks.locator('a').first().evaluate(anchor => anchor.click());
+    assert.equal(page.url(), disconnectedLocation);
     await feed.fill(wrongFeed);
     const rejected = post(connectionPath);
     await saveFeed.press('Enter');
@@ -121,6 +126,7 @@ async function setupThroughOwnerUI(db) {
       assert.equal(await response.finished(), null);
     }
     await page.getByText('No weekday schedule is saved.', { exact: true }).waitFor();
+    await todayLinks.waitFor();
     const dirty = page.locator('#draft-form input[name="title"]');
     await dirty.fill('Unsubmitted synthetic planner draft');
     const remove = page.getByRole('button', { name: 'Disconnect Canvas', exact: true });
@@ -324,6 +330,9 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
     const items = page.locator('#inbox-items');
     const today = page.locator('#canvas-today');
     const deadlines = today.locator('#today-canvas-deadlines');
+    const todayLinks = today.getByRole('navigation', { name: 'Canvas check links', exact: true });
+    const todaySchedule = todayLinks.getByRole('link', { name: 'View Canvas schedule', exact: true });
+    const todayHistory = todayLinks.getByRole('link', { name: 'View Canvas check history', exact: true });
     const activity = page.getByRole('region', { name: 'Activity', exact: true });
     const refreshActivity = activity.getByRole('button', { name: 'Refresh activity', exact: true });
     const canvasFilter = activity.getByLabel('Filter scheduled checks', { exact: true });
@@ -336,6 +345,7 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
     await page.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
     assert.equal(await panel.isVisible(), false);
     assert.equal(await today.isVisible(), false);
+    assert.equal(await todayLinks.count(), 0);
     assert.equal(await deadlines.textContent(), '');
     assert.equal(requests.some(([, path]) => path === todayPath), false);
     assert.equal(await viewInbox.isVisible(), false);
@@ -370,6 +380,7 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
       has: page.getByText(movedDeadline.title, { exact: true }),
     });
     await deadline.waitFor();
+    await todayLinks.waitFor();
     const [snapshot] = snapshots;
     assert.equal(snapshot.schedule, 'armed');
     const freshness = today.locator('#today-canvas-freshness');
@@ -433,6 +444,7 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
     assert.equal(await freshness.locator('time').getAttribute('datetime'), synced);
     assert.equal(await todayLink.getAttribute('href'), entry.sourceUrl);
     assert.equal(await copy.count(), 0);
+    assert.equal(await todayLinks.isVisible(), true);
     await scheduleRead({ ...snapshot, schedule: 'unscheduled', state: 'paused', nextCheckAt: null },
       'No next Canvas check is scheduled.');
     assert.equal(await freshness.locator('time').getAttribute('datetime'), synced);
@@ -617,6 +629,58 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
     assert.equal(await schedule.textContent(), reviewed);
     assert.equal(await page.locator('#desk-recent-checks-items').textContent(), recent);
 
+    assert.equal(await todaySchedule.getAttribute('href'), '#school-goal');
+    assert.equal(await todayHistory.getAttribute('href'), '#activity');
+    const seenDraft = [await draftTitle.inputValue(), await draftDate.inputValue()];
+    const openToday = async () => {
+      await nav.getByRole('link', { name: 'Today', exact: true }).press('Enter');
+      await hashIs('#planner');
+      await refreshToday.focus();
+      await page.keyboard.press('Tab');
+      assert.equal(await focused(todaySchedule), true);
+    };
+    const fits = anchor => anchor.evaluate(element => {
+      const text = document.createRange();
+      text.selectNodeContents(element);
+      const boxes = [...text.getClientRects()];
+      return boxes.length > 0 && boxes.every(box => box.width > 0 && box.left >= 0 && box.right <= innerWidth &&
+        element.contains(document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2)));
+    });
+    try {
+      await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+      for (const colorScheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme });
+        await openToday();
+        await todaySchedule.evaluate(anchor => anchor.scrollIntoView({ block: 'center' }));
+        assert.equal(await fits(todaySchedule), true);
+        assert.equal(await todaySchedule.evaluate(anchor => anchor.matches(':focus-visible')), true);
+        await page.keyboard.press('Enter');
+        await hashIs('#school-goal');
+        assert.equal(await focused(goals), true);
+        assert.equal(await review.isVisible(), true);
+        assert.equal(await schedule.textContent(), reviewed);
+        await openToday();
+        await page.keyboard.press('Tab');
+        assert.equal(await focused(todayHistory), true);
+        await todayHistory.evaluate(anchor => anchor.scrollIntoView({ block: 'center' }));
+        assert.equal(await fits(todayHistory), true);
+        await page.keyboard.press('Enter');
+        await hashIs('#activity');
+        assert.equal(await focused(activity), true);
+        assert.equal(await canvasFilter.inputValue(), 'updated');
+        assert.equal(await history.textContent(), filtered);
+        assert.equal(await page.locator('#desk-recent-checks-items').textContent(), recent);
+        assert.deepEqual([await draftTitle.inputValue(), await draftDate.inputValue()], seenDraft);
+        assert.equal(await todayLink.getAttribute('href'), entry.sourceUrl);
+      }
+    } finally {
+      await page.emulateMedia({ colorScheme: 'light' });
+      await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+    }
+
+    const staleTodayLink = await todaySchedule.elementHandle();
+    assert.ok(staleTodayLink);
+    const lockedLocation = page.url();
     const connectionHandoff = page.locator('#canvas-goal-next');
     assert.equal(await connectionHandoff.getAttribute('hidden'), null);
     await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
@@ -626,6 +690,10 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
     assert.equal(await viewInbox.isVisible(), false);
     assert.equal(await review.isVisible(), false);
     assert.equal(await today.isVisible(), false);
+    assert.equal(await todayLinks.count(), 0);
+    await staleTodayLink.evaluate(anchor => anchor.click());
+    await staleTodayLink.dispose();
+    assert.equal(page.url(), lockedLocation);
     assert.equal(await deadlines.textContent(), '');
     await activeCopy.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     await activeCopy.dispose();

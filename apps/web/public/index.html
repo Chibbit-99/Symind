@@ -399,13 +399,19 @@
               without automatic retries or a switch to paid inference.</p>
           </details>
         </section>
-        <section id="canvas-today" aria-labelledby="today-canvas-heading" hidden>
+        <section id="canvas-today" tabindex="-1" aria-labelledby="today-canvas-heading" hidden>
           <div class="section-heading">
             <h3 id="today-canvas-heading">Canvas deadlines</h3>
             <button id="today-canvas-refresh" type="button">Refresh from Symind</button>
           </div>
           <p id="today-canvas-status" role="status"></p>
           <p id="today-canvas-freshness"></p>
+          <nav id="today-canvas-links" aria-label="Canvas check links" hidden>
+            <div class="draft-controls">
+              <a class="desk-quiet-link" href="#school-goal">View Canvas schedule</a>
+              <a class="desk-quiet-link" href="#activity">View Canvas check history</a>
+            </div>
+          </nav>
           <ul id="today-canvas-deadlines"></ul>
         </section>
         <section id="subjects" tabindex="-1" aria-labelledby="subjects-heading">
