@@ -92,13 +92,14 @@ test('missing setup, cross-origin access, incorrect tokens and expired or rotate
   assert(!local.headers.get('Set-Cookie')?.includes('; Secure'));
 });
 
-test('Canvas disconnect and schedule pause require a current owner session and exact same origin', async t => {
+test('current student-data routes deny anonymous reads and require owner and exact origin for writes', async t => {
   const { raw, env } = fixture();
   t.after(() => raw.close());
   const canvas = 'https://symind-fixture.instructure.com';
   const local = { ...env, CANVAS_ORIGIN: canvas, CONNECTOR_ENCRYPTION_KEY: secret() };
   const connection = '/api/owner/connections/canvas';
   const goal = '/api/owner/goals/school-day';
+  const inbox = '/api/owner/inbox';
   // Call the actual Worker directly; no bound scheduler, live feed or network.
   const send = (path: string, body: object, headers: Record<string, string>) =>
     worker.fetch(new Request(origin + path, { method: 'POST',
@@ -122,39 +123,57 @@ test('Canvas disconnect and schedule pause require a current owner session and e
       VALUES ('canvas-pilot', 1, 42, 42, '[{"title":"Synthetic cached deadline"}]');
     INSERT INTO run_history (id, goal_id, goal_revision, scheduled_at, status, created_at, finished_at, summary, source_revision)
       VALUES ('fixture-run', 'canvas-school-day', 1, 40, 'completed', 40, 42, 'deadline_added', 1);
-    INSERT INTO inbox_items (id, run_id, change_id, title, created_at)
-      VALUES ('fixture-notice', 'fixture-run', 'fixture-change', 'Synthetic unread notice', 42);
+    INSERT INTO inbox_items (id, run_id, change_id, title, created_at, read_at) VALUES
+      ('fixture-notice', 'fixture-run', 'fixture-change', 'Synthetic unread notice', 42, NULL),
+      ('fixture-read', 'fixture-run', 'fixture-read-change', 'Synthetic read notice', 42, 43);
   `);
   const snapshot = () => ({
+    settings: raw.prepare('SELECT * FROM owner_settings').all(),
     connection: { ...raw.prepare("SELECT * FROM connections WHERE id = 'canvas-pilot'").get() },
     goal: { ...raw.prepare("SELECT * FROM goals WHERE id = 'canvas-school-day'").get() },
     cache: raw.prepare('SELECT * FROM canvas_working_cache').all(),
     history: raw.prepare('SELECT * FROM run_history').all(),
-    inbox: raw.prepare('SELECT * FROM inbox_items').all(),
+    inbox: raw.prepare('SELECT * FROM inbox_items ORDER BY id').all(),
   });
   const before = snapshot();
   assert.equal(before.connection?.enabled, 1);
   assert.equal(before.goal?.status, 'active');
   assert.equal(before.cache.length, 1);
-  assert.equal(before.inbox[0]?.read_at, null);
-  const remove = (headers: Record<string, string>) => send(connection, { action: 'remove' }, headers);
+  assert.deepEqual(before.inbox.map(row => [row.id, row.read_at]), [['fixture-notice', null], ['fixture-read', 43]]);
+  const reads = ['/api/owner/settings', connection, goal, inbox, '/api/owner/activity', '/api/owner/today/canvas'];
+  for (const path of reads) {
+    const response = await worker.fetch(new Request(origin + path), local);
+    assert.equal(response.status, 401, `GET ${path} requires an owner session`);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.deepEqual(await response.json(), { error: 'unauthorized' });
+    assert.deepEqual(snapshot(), before);
+  }
   const denied: [Record<string, string>, number, string][] = [
     [{ Origin: origin }, 401, 'unauthorized'],
     [{ Cookie }, 403, 'origin_not_allowed'],
     [{ Cookie, Origin: 'https://elsewhere.example.test' }, 403, 'origin_not_allowed'],
   ];
-  for (const [path, action] of [[connection, 'remove'], [goal, 'pause']] as const) {
+  const writes = [
+    [connection, { action: 'save', url: `${canvas}/feeds/calendars/synthetic-replacement_123456.ics` }],
+    [connection, { action: 'remove' }],
+    [goal, { action: 'save', localTime: '09:30', timeZone: 'UTC' }],
+    [goal, { action: 'pause' }],
+    [inbox, { id: 'fixture-notice', read: true }],
+    [inbox, { id: 'fixture-read', read: false }],
+  ] as const;
+  for (const [path, body] of writes) {
+    const operation = 'action' in body ? body.action : body.read ? 'mark read' : 'mark unread';
     for (const [headers, status, error] of denied) {
-      const response = await send(path, { action }, headers);
-      assert.equal(response.status, status, `${action} must return ${error}`);
+      const response = await send(path, body, headers);
+      assert.equal(response.status, status, `POST ${path} (${operation}) must return ${error}`);
       assert.equal(response.headers.get('Cache-Control'), 'no-store');
       assert.deepEqual(await response.json(), { error });
-      assert.deepEqual(snapshot(), before, `Denied ${action} must leave every stored row unchanged`);
+      assert.deepEqual(snapshot(), before, `Denied ${operation} must leave every stored row unchanged`);
     }
   }
 
   // Contrast with the ordinary authorized behavior on precisely these rows.
-  const removed = await remove(owner);
+  const removed = await send(connection, { action: 'remove' }, owner);
   assert.equal(removed.status, 200);
   assert.deepEqual(await removed.json(), { saved: false });
   assert.deepEqual(snapshot(), {

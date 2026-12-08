@@ -11,7 +11,7 @@ Start with **one calendar feed → one recurring goal → one source-linked upda
 - [ ] Configure Wrangler for local development and the personal deployment. Serve compiled web assets alongside the Worker API.
 - [ ] Create and bind D1. Add migrations for owner settings, connections, source records, goals, run history, and inbox items. Index due goals and per-source record IDs.
 - [x] Implement owner sign-in and expiring sessions. Verify that an unauthenticated request cannot read owner settings, mutations reject an untrusted origin, and sign-out invalidates the session.
-- [ ] Require owner authorization and same-origin mutation checks for each new student-data endpoint, with unauthenticated read and write tests.
+- [x] Require owner authorization and exact same-origin mutation checks for the shipped student-data endpoints. [Synthetic Worker/SQLite tests](test/auth.test.ts) cover anonymous reads of settings, Canvas connection, weekday goal, Inbox, Activity and Today, and deny anonymous or missing/wrong-origin Canvas save/disconnect, goal save/pause and Inbox read/unread mutations without changing stored rows. Keep the same requirement and tests for each new student-data endpoint. This verifies the app boundary, not a hosted access policy.
 - [x] Define local owner authentication configuration and a separate encryption key for the private Canvas subscription URL. No live secrets are required for tests.
 - [ ] Add BYOK, OAuth, Browser Run, and Web Push settings when their features ship.
 - [ ] Document a fresh install, migration, deployment, and smoke test on the default Worker hostname where supported. Record which steps are provisioning, configuration, and local installs.
