@@ -380,8 +380,17 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
     assert.equal(await todayLink.getAttribute('rel'), 'noopener noreferrer');
     const copy = deadline.getByRole('button', { name: `Copy to manual draft: ${movedDeadline.title}`, exact: true });
     await copy.waitFor();
-    assert.ok(await deadlines.locator('li:has(time[datetime*="T"])').count(), 'Fixture has a timed deadline.');
-    assert.equal(await deadlines.locator('li:has(time[datetime*="T"]) [data-canvas-draft]').count(), 0);
+    const timed = deadlines.locator('li:has(time[datetime*="T"])');
+    assert.ok(await timed.count(), 'Fixture has a timed deadline.');
+    assert.equal(await timed.getByRole('button', { name: /^Copy to manual draft:/ }).count(), 0);
+    const timedTitle = await timed.first().locator('strong').textContent();
+    const timedInstant = await timed.first().locator(':scope > time').getAttribute('datetime');
+    assert.ok(timedInstant);
+    const timedDate = timedInstant.slice(0, 10); // This rehearsal explicitly uses UTC.
+    const reviewTimed = timed.first().getByRole('button', { name: `Review date-only draft: ${timedTitle}`, exact: true });
+    const timedReview = today.getByRole('region', { name: 'Review date-only draft', exact: true });
+    const timedConfirm = timedReview.getByRole('button', { name: 'Copy date-only to draft', exact: true });
+    const timedCancel = timedReview.getByRole('button', { name: 'Cancel review', exact: true });
     const draftForm = page.getByRole('form', { name: 'Add a manual deadline', exact: true });
     const draftTitle = draftForm.getByLabel('Title', { exact: true });
     const draftDate = draftForm.getByLabel('Due date', { exact: true });
@@ -395,10 +404,19 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
       await refreshToday.press('Enter');
       await response;
     };
+    await reviewTimed.press('Enter');
+    assert.equal(await focused(timedCancel), true);
+    const staleConfirm = await timedConfirm.elementHandle();
+    assert.ok(staleConfirm);
+    assert.deepEqual([await draftTitle.inputValue(), await draftDate.inputValue()], initialDraft);
     failToday = true;
     await refreshSnapshot(503);
     await today.getByText('Could not refresh Canvas deadlines. The list may be out of date.', { exact: true }).waitFor();
     assert.equal(await copy.isDisabled(), true);
+    assert.equal(await reviewTimed.isDisabled(), true);
+    assert.equal(await timedReview.isVisible(), false);
+    await staleConfirm.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await staleConfirm.dispose();
     await previousCopy.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     assert.deepEqual([await draftTitle.inputValue(), await draftDate.inputValue()], initialDraft);
     failToday = false;
@@ -451,6 +469,39 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
     });
     await nav.getByRole('link', { name: 'Today', exact: true }).press('Enter');
     await hashIs('#planner');
+    await reviewTimed.press('Enter');
+    assert.equal(await focused(timedCancel), true);
+    assert.equal(await reviewTimed.getAttribute('aria-expanded'), 'true');
+    const timedDue = await timed.first().locator(':scope > time').innerText();
+    await timedReview.getByText(`Canvas due time shown in UTC: ${timedDue}.`, { exact: true }).waitFor();
+    assert.equal(await timedReview.locator('time').innerText(), timedInstant);
+    assert.equal(await timedReview.locator('time').getAttribute('datetime'), timedInstant);
+    await timedReview.getByText(`Use ${timedDate} as the manual due date. The due time, time zone and source link will not be copied. Nothing is saved until you choose Add draft.`, { exact: true }).waitFor();
+    assert.deepEqual([await draftTitle.inputValue(), await draftDate.inputValue()], initialDraft);
+    await timedCancel.press('Enter');
+    assert.equal(await focused(reviewTimed), true);
+    assert.equal(await timedReview.isVisible(), false);
+    assert.equal(await reviewTimed.getAttribute('aria-expanded'), 'false');
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    await draftTitle.fill('Other unsaved synthetic work');
+    await draftDate.fill('2027-03-12');
+    await reviewTimed.press('Enter');
+    await timedConfirm.evaluate(button => button.scrollIntoView({ block: 'center' }));
+    assert.equal(await timedConfirm.evaluate(button => {
+      const box = button.getBoundingClientRect();
+      return box.left >= 0 && box.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth &&
+        button.contains(document.elementFromPoint((box.left + box.right) / 2, (box.top + box.bottom) / 2));
+    }), true);
+    await timedConfirm.press('Enter');
+    await timedReview.getByText('The manual draft has unsaved changes. Nothing was copied.', { exact: true }).waitFor();
+    assert.deepEqual([await draftTitle.inputValue(), await draftDate.inputValue()], ['Other unsaved synthetic work', '2027-03-12']);
+    await draftTitle.fill('');
+    await draftDate.fill(initialDraft[1]);
+    await timedConfirm.press('Enter');
+    assert.equal(await focused(draftTitle), true);
+    assert.equal(await timedReview.isVisible(), false);
+    assert.deepEqual([await draftTitle.inputValue(), await draftDate.inputValue()], [timedTitle, timedDate]);
+
     await draftTitle.fill('Other unsaved synthetic work');
     await draftDate.fill('2027-03-12');
     await copy.press('Enter');
@@ -617,6 +668,6 @@ try {
   assert.equal(receipt.read_at, null);
   await witnessScheduledPlanner(inbox, after);
   assert.deepEqual(inboxState.all(), [receipt]);
-  console.log('Real browser Today and Inbox showed the moved date and one linked unread receipt. Date-only review worked offline; stale and dirty copy attempts were refused, and locking cleared the draft without saving or changing the receipt.');
+  console.log('Real browser Today and Inbox showed the moved date and one linked unread receipt. Date-only and confirmed timed-to-date drafts worked offline; stale and dirty copy attempts were refused, and locking cleared the draft without saving or changing the receipt.');
   console.log('Enabled synthetic rehearsal: real local Cron, Workflow and D1 produced exactly one linked deadline move.');
 } finally { db.close(); }
