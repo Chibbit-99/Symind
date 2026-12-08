@@ -14,7 +14,7 @@ Start with **one calendar feed → one recurring goal → one source-linked upda
 - [x] Require owner authorization and exact same-origin mutation checks for the shipped student-data endpoints. [Synthetic Worker/SQLite tests](test/auth.test.ts) cover anonymous reads of settings, Canvas connection, weekday goal, Inbox, Activity and Today, and deny anonymous or missing/wrong-origin Canvas save/disconnect, goal save/pause and Inbox read/unread mutations without changing stored rows. Keep the same requirement and tests for each new student-data endpoint. This verifies the app boundary, not a hosted access policy.
 - [x] Define local owner authentication configuration and a separate encryption key for the private Canvas subscription URL. No live secrets are required for tests.
 - [ ] Add BYOK, OAuth, Browser Run, and Web Push settings when their features ship.
-- [ ] Document a fresh install, migration, deployment, and smoke test on the default Worker hostname where supported. Record which steps are provisioning, configuration, and local installs.
+- [x] Document a fresh install, migration, deployment, and smoke test on the default Worker hostname where supported. The [owner runbook](docs/engineering/owner-worker-runbook.md) separates local ZIP checks, hosted provisioning/configuration, database migrations, deployment, and both sign-in layers. Documentation only; no hosted smoke or pilot is verified.
 
 Initial foundation: the local D1 binding applies `0001_foundation.sql` with the required planner tables and indexes. Remote D1 has not been provisioned. Access stays closed to student data until owner sign-in is implemented. CI builds and tests only; it does not deploy.
 
