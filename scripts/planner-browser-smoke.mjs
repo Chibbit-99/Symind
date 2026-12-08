@@ -5873,13 +5873,15 @@ try {
         const chooser = restore.getByLabel('Choose a manual planner copy to restore', { exact: true });
         const cancel = restore.getByRole('button', { name: 'Cancel restore', exact: true });
         const confirm = restore.getByRole('button', { name: 'Restore reviewed copy in this browser', exact: true });
-        const status = restore.getByRole('status');
+        const status = restore.locator('#manual-planner-restore-status');
+        const destinationCheck = restore.getByRole('button', { name: 'Check this browser for saved planner data', exact: true });
+        const destinationStatus = target.locator('#manual-planner-restore-check-status');
         const pick = async (buffer = downloadedBytes) => {
           await chooser.focus();
           await chooser.setInputFiles({ name: 'synthetic-owned-manual-copy.json', mimeType: 'application/json', buffer });
         };
         const form = target.getByRole('form', { name: 'Add a manual deadline', exact: true });
-        await check({ targetContext, target, chooser, cancel, confirm, status, pick, form });
+        await check({ targetContext, target, chooser, cancel, confirm, status, destinationCheck, destinationStatus, pick, form });
         assert.deepEqual(outside, []);
       } finally { await targetContext.close(); }
     };
@@ -5890,12 +5892,14 @@ try {
       blocks: target.locator('#manual-planner-restore-blocks'),
       moreBlocks: target.locator('#manual-planner-restore-more-blocks'),
       hours: target.locator('#manual-planner-restore-hours'),
+      destination: target.locator('#manual-planner-restore-check-status'),
     });
     const assertRestoreDetailsCleared = async target => {
       for (const element of Object.values(restoreDetails(target))) assert.equal(await element.textContent(), '');
     };
 
-    await withRestoreTarget(async ({ targetContext, target, chooser, cancel, confirm, status, pick, form }) => {
+    await withRestoreTarget(async ({ targetContext, target, chooser, cancel, confirm, status, destinationCheck,
+      destinationStatus, pick, form }) => {
       // Authorize and load the empty planner online; recovery itself must not
       // depend on a reachable Worker or unlock a cold offline page.
       await target.setViewportSize({ width: 320, height: 780 });
@@ -6006,6 +6010,45 @@ try {
       assert.equal(await target.evaluate(() => window.manualRestoreOpens), 0);
       await titleInput.fill('');
       assert.equal(await target.evaluate(() => navigator.onLine), false);
+      // Checking the destination is optional, does not read values, and is
+      // independent of the earlier file-only review and subsequent restore.
+      assert.equal(await destinationStatus.textContent(), '');
+      const readProbe = await target.evaluateHandle(() => {
+        const calls = [];
+        const names = ['count', 'get', 'getAll', 'openCursor', 'add', 'put', 'delete', 'clear'];
+        const original = names.map(name => IDBObjectStore.prototype[name]);
+        names.forEach((name, index) => {
+          IDBObjectStore.prototype[name] = function (...args) {
+            calls.push([name, args[0]]);
+            return original[index].apply(this, args);
+          };
+        });
+        return { calls, restore: () => names.forEach((name, i) => { IDBObjectStore.prototype[name] = original[i]; }) };
+      });
+      try {
+        await target.bringToFront();
+        await target.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+        for (const colorScheme of ['light', 'dark']) {
+          await target.emulateMedia({ colorScheme });
+          await assertNarrowOwnerReflow(target, [destinationCheck]);
+          await destinationCheck.press('Enter');
+          await destinationStatus.getByText('Found no saved planner entries at this check.', { exact: false }).waitFor();
+          await assertFocused(destinationCheck);
+          assert.equal(await destinationStatus.locator('time').getAttribute('datetime'), '2027-03-10T09:00:00.000Z');
+          await assertNarrowOwnerReflow(target, [destinationCheck, destinationStatus]);
+        }
+        assert.deepEqual(await readProbe.evaluate(probe => probe.calls), [
+          ['count', 'drafts'], ['count', 'study-blocks'], ['count', 'study-hours'],
+          ['count', 'drafts'], ['count', 'study-blocks'], ['count', 'study-hours'],
+        ]);
+        assert.deepEqual(await target.evaluate(() => window.manualRestoreTransactions), ['readonly', 'readonly']);
+        assert.equal(await target.evaluate(() => window.manualRestoreOpens), 0);
+      } finally {
+        await readProbe.evaluate(probe => probe.restore());
+        await readProbe.dispose();
+        await target.emulateMedia({ colorScheme: 'light' });
+        await target.evaluate(() => document.documentElement.style.removeProperty('font-size'));
+      }
       await confirm.press('Enter');
       await status.getByText('Reviewed manual planner copy restored in this browser only.', { exact: true }).waitFor();
       await assertRestoreDetailsCleared(target);
@@ -6013,7 +6056,7 @@ try {
       const hours = target.getByRole('form', { name: 'Preferred study hours', exact: true });
       assert.equal(await hours.getByLabel('Start time', { exact: true }).inputValue(), '14:00');
       assert.equal(await hours.getByLabel('End time', { exact: true }).inputValue(), '16:00');
-      assert.deepEqual(await target.evaluate(() => window.manualRestoreTransactions), ['readwrite']);
+      assert.deepEqual(await target.evaluate(() => window.manualRestoreTransactions), ['readonly', 'readonly', 'readwrite']);
       assert.equal(await target.evaluate(() => navigator.onLine), false);
       assert.deepEqual(calls, [], 'Selecting, canceling, blocking and confirming the offline restore stay local.');
       target.off('request', observe);
@@ -6029,9 +6072,12 @@ try {
       console.log('Browser fresh planner restore: already authorized, genuine offline file review and singleton local restore, no requests, then reconnect/reload.');
     });
 
-    await withRestoreTarget(async ({ targetContext, target, confirm, status, pick, form }) => {
+    await withRestoreTarget(async ({ targetContext, target, confirm, status, destinationCheck, destinationStatus, pick, form }) => {
       await pick();
       await target.getByRole('button', { name: 'Cancel restore', exact: true }).waitFor();
+      await target.bringToFront();
+      await destinationCheck.press('Enter');
+      await destinationStatus.getByText('Found no saved planner entries at this check.', { exact: false }).waitFor();
       const other = await targetContext.newPage();
       try {
         await other.goto(origin);
@@ -6039,6 +6085,8 @@ try {
         await add.getByLabel('Title', { exact: true }).fill('Synthetic cross-tab occupant');
         await add.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
         await other.getByRole('button', { name: 'Mark done: Synthetic cross-tab occupant', exact: true }).waitFor();
+        await target.bringToFront();
+        await destinationStatus.getByText('Found no saved planner entries at this check.', { exact: false }).waitFor();
         await confirm.press('Enter');
         await status.getByText('This browser planner already has saved data. Nothing was restored.', { exact: true }).waitFor();
         await assertRestoreDetailsCleared(target);
@@ -6049,6 +6097,8 @@ try {
 
       await pick();
       await confirm.waitFor();
+      await destinationCheck.press('Enter');
+      await destinationStatus.getByText('Found saved planner entries (an empty saved list still counts).', { exact: false }).waitFor();
       await target.evaluate(() => {
         const native = IDBDatabase.prototype.transaction;
         IDBDatabase.prototype.transaction = function (names, mode, options) {
@@ -6073,6 +6123,58 @@ try {
       await assertOwnerPresentationCleared(target);
     });
     console.log('Browser fresh planner restore: actual reviewed download, atomic empty-only write, cross-tab refusal, no HTTP and stale result lock passed.');
+
+    await withRestoreTarget(async ({ targetContext, target, confirm, destinationCheck, destinationStatus, pick }) => {
+      await target.bringToFront();
+      await targetContext.setOffline(true);
+      await target.getByText('Browser offline', { exact: true }).waitFor();
+      const calls = [];
+      target.on('request', request => calls.push(request.method()));
+      const holdRead = () => target.evaluate(() => {
+        const stock = IDBDatabase.prototype.transaction;
+        window.restoreDestinationReads = 0;
+        delete window.releaseRestoreDestination;
+        IDBDatabase.prototype.transaction = function (names, mode, options) {
+          const real = stock.call(this, names, mode, options);
+          if (this.name !== 'symind-browser-drafts' || mode !== 'readonly') return real;
+          window.restoreDestinationReads++;
+          const held = { objectStore: real.objectStore.bind(real) };
+          real.oncomplete = () => {
+            window.releaseRestoreDestination = () => {
+              IDBDatabase.prototype.transaction = stock;
+              held.oncomplete?.();
+            };
+          };
+          real.onabort = () => held.onabort?.();
+          return held;
+        };
+      });
+      const holdCheck = async () => {
+        await holdRead();
+        await destinationCheck.press('Enter');
+        await target.waitForFunction(() => typeof window.releaseRestoreDestination === 'function');
+        assert.equal(await destinationCheck.getAttribute('aria-disabled'), 'true');
+        await destinationCheck.dispatchEvent('click');
+        assert.equal(await target.evaluate(() => window.restoreDestinationReads), 1);
+      };
+      await pick();
+      await confirm.waitFor();
+      assert.equal(await destinationStatus.textContent(), '');
+      await holdCheck();
+      await pick();
+      await confirm.waitFor();
+      assert.equal(await destinationCheck.getAttribute('aria-disabled'), null);
+      await target.evaluate(() => window.releaseRestoreDestination());
+      assert.equal(await destinationStatus.textContent(), '');
+      await holdCheck();
+      await target.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+      await target.evaluate(() => window.releaseRestoreDestination());
+      await assertOwnerPresentationCleared(target);
+      assert.equal(await destinationStatus.textContent(), '');
+      assert.equal(await destinationCheck.isVisible(), false);
+      assert.deepEqual(calls, []);
+      console.log('Browser restore destination: explicit read-only check, exact keys counted, no storage values or HTTP; replacement, cross-tab occupancy and late lock guarded.');
+    });
 
     // A second genuine UI export supplies two selected rows and a third excluded row.
     await copyPage.bringToFront();

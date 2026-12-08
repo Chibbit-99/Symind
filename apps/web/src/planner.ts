@@ -2,6 +2,7 @@ import {
   inspectManualPlannerCopy, isLocalDay, localDay, MAX_DEADLINES_FROM_COPY, MAX_DRAFTS, MAX_MANUAL_PLANNER_COPY_BYTES, MAX_STUDY_BLOCKS,
   openDraftStore, orderedStudyBlocks, overlappingStudyBlocks, tasksForView, validateSubjectRename, weeklyStudyBlockCopyDates,
 } from './planner-store.ts';
+import type { ManualRestoreDestination } from './planner-store.ts';
 import type { DraftChange, DraftDetails, DraftTask, ReviewedSubjectRename, StudyBlock, StudyBlockChange, StudyHours } from './planner-store.ts';
 import type { SavedFileDeadlineScope } from './calendar.ts';
 import { MAX_FOCUS_MINUTES } from './focus-timer.ts';
@@ -1155,21 +1156,32 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
 
 type ConfirmLocalRestore = (bytes: Uint8Array) => Promise<'blocked' | 'occupied' | 'restored' | 'failed' | 'stale'>;
 
-function wireManualPlannerRestore(panel: HTMLElement, restore: ConfirmLocalRestore) {
+function wireManualPlannerRestore(
+  panel: HTMLElement, restore: ConfirmLocalRestore, checkDestination: () => Promise<ManualRestoreDestination | null>,
+) {
   const chooser = panel.querySelector<HTMLInputElement>('#manual-planner-restore-file');
   const review = panel.querySelector<HTMLElement>('#manual-planner-restore-review');
   const cancel = panel.querySelector<HTMLButtonElement>('#manual-planner-restore-cancel');
   const confirm = panel.querySelector<HTMLButtonElement>('#manual-planner-restore-confirm');
   const status = panel.querySelector<HTMLElement>('#manual-planner-restore-status');
+  const check = panel.querySelector<HTMLButtonElement>('#manual-planner-restore-check');
+  const checkStatus = panel.querySelector<HTMLElement>('#manual-planner-restore-check-status');
   const details = wirePlannerCopyDetails(panel, 'manual-planner-restore');
-  if (!chooser || !review || !cancel || !confirm || !status || !details) return () => {};
+  if (!chooser || !review || !cancel || !confirm || !status || !details || !check || !checkStatus) return () => {};
 
   let generation = 0;
   let reviewed: { bytes: Uint8Array; copy: ManualPlannerInspection } | undefined;
   let sending = false;
+  let destinationCheck: symbol | null = null;
+  const clearCheck = () => {
+    destinationCheck = null;
+    check.removeAttribute('aria-disabled');
+    checkStatus.textContent = '';
+  };
   const clear = () => {
     generation++;
     reviewed = undefined;
+    clearCheck();
     sending = false;
     chooser.disabled = false;
     chooser.value = '';
@@ -1207,6 +1219,29 @@ function wireManualPlannerRestore(panel: HTMLElement, restore: ConfirmLocalResto
       }
     }
   });
+  check.addEventListener('click', async () => {
+    if (!reviewed || review.hidden || panel.hidden || sending || destinationCheck ||
+        document.visibilityState !== 'visible') return;
+    const token = Symbol();
+    destinationCheck = token;
+    check.setAttribute('aria-disabled', 'true');
+    checkStatus.textContent = 'Checking this browser planner…';
+    const result = await checkDestination();
+    if (destinationCheck !== token || review.hidden || panel.hidden || sending) return;
+    clearCheck();
+    if (document.visibilityState !== 'visible') return;
+    if (!result) {
+      checkStatus.textContent = 'Could not check browser planner storage. Nothing was restored.';
+      return;
+    }
+    const time = document.createElement('time');
+    time.dateTime = new Date(result.checkedAt).toISOString();
+    time.textContent = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' }).format(result.checkedAt);
+    const summary = result.kind === 'occupied' ?
+      'Found saved planner entries (an empty saved list still counts). Restore will not overwrite them.' :
+      'Found no saved planner entries at this check.';
+    checkStatus.append('Checked ', time, '. ', summary);
+  });
   cancel.addEventListener('click', () => {
     if (review.hidden || panel.hidden || sending) return;
     const moveFocus = document.activeElement === cancel;
@@ -1219,6 +1254,7 @@ function wireManualPlannerRestore(panel: HTMLElement, restore: ConfirmLocalResto
     const snapshot = reviewed;
     const attempt = generation;
     sending = true;
+    clearCheck();
     chooser.disabled = true;
     review.hidden = true;
     details.clear();
@@ -2238,6 +2274,13 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
         updateCleanupControls();
       }
     }
+  }, async () => {
+    if (panel.hidden || !store || opening) return null;
+    const attempt = session;
+    try {
+      const destination = await store.checkManualRestoreDestination();
+      return attempt === session && !panel.hidden ? destination : null;
+    } catch { return null; }
   });
 
   const show = (visible: boolean) => {
