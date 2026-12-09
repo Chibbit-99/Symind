@@ -252,4 +252,56 @@ try {
     await context.close();
   }
   console.log('Offline manual Activity filter: native keyboard at 320px/200% both themes, actual saves and failed save, cap/order and empty distinction, untouched Canvas/drafts, Lock, zero filter I/O.');
+  // Keep this case separate from the Activity row-count fixture. Both pages
+  // use the same disposable origin/profile, then work entirely offline.
+  const shared = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC', viewport: { width: 320, height: 800 } });
+  try {
+    await shared.route('**/*', route => {
+      const { origin: requested, pathname } = new URL(route.request().url());
+      const method = route.request().method();
+      return requested === origin.origin && (method === 'GET' || (method === 'POST' && pathname === '/api/owner/login'))
+        ? route.continue() : route.abort();
+    });
+    const first = await shared.newPage();
+    const second = await shared.newPage();
+    for (const tab of [first, second]) {
+      tab.setDefaultTimeout(8_000);
+      await tab.clock.setFixedTime(new Date('2027-03-10T12:00:00Z'));
+    }
+    const readOwner = tab => Promise.all(expectedReads.map(path => tab.waitForResponse(response =>
+      response.url() === origin.origin + path && response.status() === 200).then(response => response.finished())));
+    await first.goto(origin.href);
+    await first.getByLabel('Owner access token').evaluate((field, synthetic) => { field.value = synthetic; }, token);
+    await Promise.all([readOwner(first), first.getByRole('button', { name: 'Sign in', exact: true }).press('Enter')]);
+    const draft = first.getByRole('form', { name: 'Add a manual deadline', exact: true });
+    const label = 'Synthetic deadline completion review';
+    await draft.getByLabel('Title', { exact: true }).fill(label);
+    await draft.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
+    const action = (tab, text) => tab.getByRole('button', { name: text + ': ' + label, exact: true });
+    const stale = action(first, 'Mark done');
+    await stale.waitFor();
+    await Promise.all([readOwner(second), second.goto(origin.href)]);
+    const snooze = action(second, 'Snooze until tomorrow');
+    await snooze.waitFor();
+    await shared.setOffline(true);
+    const afterLoad = [];
+    for (const tab of [first, second]) tab.on('request', request => afterLoad.push(request.method()));
+    await snooze.press('Enter');
+    await action(second, 'Unsnooze').waitFor();
+    await first.evaluate(() => {
+      globalThis.completionReviewWrites = 0;
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (...args) {
+        globalThis.completionReviewWrites++;
+        return put.apply(this, args);
+      };
+    });
+    await stale.press('Enter');
+    await first.locator('#draft-status').getByText(
+      'This deadline changed in another tab. Nothing was changed. Reload and try again.', { exact: true }).waitFor();
+    assert.equal(await first.evaluate(() => globalThis.completionReviewWrites), 0);
+    assert.equal(await action(second, 'Unsnooze').isVisible(), true);
+    assert.deepEqual(afterLoad, []);
+  } finally { await shared.close(); }
+  console.log('Offline deadline completion: stale reviewed row refused the newer snooze without a storage write or request.');
 } finally { await browser.close(); }
