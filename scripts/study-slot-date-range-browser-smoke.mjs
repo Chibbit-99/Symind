@@ -44,6 +44,7 @@ try {
     const duration = slot.getByLabel('Duration (minutes)', { exact: true });
     const find = slot.getByRole('button', { name: 'Find slot', exact: true });
     const use = slot.getByRole('button', { name: 'Use these times', exact: true });
+    const clearResult = slot.getByRole('button', { name: 'Clear result', exact: true });
     const slotStatus = slot.locator('#study-slot-status');
     const status = message => slotStatus.getByText(message, { exact: true }).waitFor();
     const ready = Promise.all(expectedReads.map(path => page.waitForResponse(origin.origin + path)));
@@ -92,7 +93,7 @@ try {
       }
     });
     const agenda = page.getByRole('region', { name: 'Next 7 days', exact: true });
-    const agendaSlot = agenda.getByRole('button', { name: 'Find a slot on this date: 2027-03-16', exact: true });
+    const agendaSlot = agenda.getByRole('button', { name: 'Set slot search date: 2027-03-16', exact: true });
     const navigationStatus = agenda.locator('#weekly-agenda-navigation-status');
     const retiredSlot = await agendaSlot.elementHandle();
     assert.ok(retiredSlot);
@@ -108,10 +109,12 @@ try {
     assert.equal(await by.inputValue(), '');
     await page.clock.setFixedTime(new Date('2027-03-13T17:08:10Z'));
 
-    const refused = 'Clear the current study slot dates or result first. Nothing was changed.';
+    const refusedDates = 'Clear the current study slot dates first. Nothing was changed.';
+    const refusedResult = 'Clear the current study slot result first. Nothing was changed.';
+    const cleared = 'Result cleared. Search preferences were kept.';
     await by.fill('2027-03-19');
     await agendaSlot.press('Enter');
-    await navigationStatus.getByText(refused, { exact: true }).waitFor();
+    await navigationStatus.getByText(refusedDates, { exact: true }).waitFor();
     assert.equal(await from.inputValue(), '');
     assert.equal(await by.inputValue(), '2027-03-19');
     await by.fill('');
@@ -123,6 +126,7 @@ try {
     }
     assert.deepEqual(await from.evaluate(input => [input.value, input.validity.badInput]), ['', true]);
     await agendaSlot.press('Enter');
+    await navigationStatus.getByText(refusedDates, { exact: true }).waitFor();
     assert.deepEqual(await from.evaluate(input => [input.value, input.validity.badInput]), ['', true]);
     assert.equal(await by.inputValue(), '');
     await from.fill('2027-03-16');
@@ -157,10 +161,32 @@ try {
       await page.keyboard.press('Enter');
       await status(today);
       await agendaSlot.press('Enter');
-      await navigationStatus.getByText(refused, { exact: true }).waitFor();
+      await navigationStatus.getByText(refusedResult, { exact: true }).waitFor();
       await status(today); // A shown result with blank date fields must be preserved too.
       assert.equal(await from.inputValue(), '');
       assert.equal(await by.inputValue(), '');
+      const retiredUse = await use.elementHandle();
+      assert.ok(retiredUse);
+      await clearResult.evaluate(button => button.scrollIntoView({ block: 'center', inline: 'nearest' }));
+      assert.equal(await clearResult.evaluate(button => {
+        const { left, right, top, height } = button.getBoundingClientRect();
+        const region = button.closest('#study-slot').getBoundingClientRect();
+        return left >= Math.max(0, region.left) && right <= Math.min(innerWidth, region.right) &&
+          document.elementFromPoint((left + right) / 2, top + height / 2) === button;
+      }), true, 'Clear result must fit and be usable at the current text size.');
+      await clearResult.press('Enter');
+      await status(cleared);
+      assert.equal(await focused(find), true);
+      assert.equal(await duration.inputValue(), '25');
+      assert.equal(await from.inputValue(), '');
+      assert.equal(await by.inputValue(), '');
+      assert.equal(await clearResult.isVisible(), false);
+      assert.equal(await use.isVisible(), false);
+      await retiredUse.evaluate(button => button.click());
+      await retiredUse.dispose();
+      assert.equal(await start.inputValue(), '');
+      assert.equal(await end.inputValue(), '');
+      await status(cleared);
       await duration.fill('35');
       await agendaSlot.evaluate(button => button.scrollIntoView({ block: 'center', inline: 'nearest' }));
       assert.equal(await agendaSlot.evaluate(button => {
@@ -198,7 +224,23 @@ try {
     await exclusion.waitFor();
     assert.equal(await use.isVisible(), false);
     await find.press('Enter');
-    await status('2027-03-16 · 10:00–10:25 local time. Checked 2027-03-13 at 09:08. Nothing was added.');
+    const afterAvoidance = '2027-03-16 · 10:00–10:25 local time. Checked 2027-03-13 at 09:08. Nothing was added.';
+    await status(afterAvoidance);
+    await title.fill('Synthetic unsaved study block');
+    await clearResult.press('Enter');
+    await status(cleared);
+    await exclusion.waitFor();
+    assert.equal(await focused(find), true);
+    assert.equal(await title.inputValue(), 'Synthetic unsaved study block');
+    assert.equal(await from.inputValue(), '2027-03-16');
+    assert.equal(await by.inputValue(), '2027-03-16');
+    assert.equal(await duration.inputValue(), '25');
+    await agendaSlot.press('Enter');
+    await navigationStatus.getByText(refusedDates, { exact: true }).waitFor();
+    await status(cleared);
+    await find.press('Enter');
+    await status(afterAvoidance);
+    await title.fill('');
     await page.locator('#calendar-clear-preview').press('Enter');
     assert.equal(await exclusion.isVisible(), false);
     await from.fill('');
@@ -285,13 +327,18 @@ try {
     await use.waitFor();
     const oldUse = await use.elementHandle();
     const oldAgendaSlot = await agendaSlot.elementHandle();
-    assert.ok(oldUse && oldAgendaSlot);
+    const oldClear = await clearResult.elementHandle();
+    assert.ok(oldUse && oldAgendaSlot && oldClear);
     await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
     assert.equal(await slot.isVisible(), false);
     assert.equal(await page.locator('#study-slot-form [name=from]').inputValue(), '');
     assert.equal(await page.locator('#study-slot-status').textContent(), '');
     await oldUse.evaluate(e => e.click());
     await oldUse.dispose();
+    await oldClear.evaluate(button => button.click());
+    await oldClear.dispose();
+    assert.equal(await page.locator('#study-slot-clear-result').isVisible(), false);
+    assert.equal(await page.locator('#study-slot-status').textContent(), '');
     await oldAgendaSlot.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     await oldAgendaSlot.dispose();
     assert.equal(await page.locator('#study-slot-form [name=from]').inputValue(), '');
