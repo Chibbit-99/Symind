@@ -934,19 +934,21 @@ export function wireDeadlinePrepPlan(panel: HTMLElement, prepare: PrepareSlot) {
 export function wireStudySlot(panel: HTMLElement, prepare: PrepareSlot) {
   const form = panel.querySelector<HTMLFormElement>('#study-slot-form');
   const fieldset = form?.querySelector('fieldset');
+  const find = form?.querySelector<HTMLButtonElement>('button[type=submit]');
   const duration = form?.querySelector<HTMLInputElement>('[name=duration]');
   const from = form?.querySelector<HTMLInputElement>('[name=from]');
   const by = form?.querySelector<HTMLInputElement>('[name=by]');
   const status = panel.querySelector<HTMLElement>('#study-slot-status');
   const details = panel.querySelector<HTMLAnchorElement>('#study-slot-details');
   const use = panel.querySelector<HTMLButtonElement>('#study-slot-use');
+  const clearSuggestion = panel.querySelector<HTMLButtonElement>('#study-slot-clear-result');
   const choices = panel.querySelector<HTMLFieldSetElement>('#study-slot-choices');
   const options = choices?.querySelector<HTMLElement>('#study-slot-options');
   const avoidance = panel.querySelector<HTMLElement>('#study-slot-avoidance');
   const avoidedTime = avoidance?.querySelector<HTMLElement>('#study-slot-avoided-time');
   const clearAvoidance = avoidance?.querySelector<HTMLButtonElement>('button');
-  if (!form || !fieldset || !duration || !from || !by || !status || !details || !use || !choices || !options ||
-      !avoidance || !avoidedTime || !clearAvoidance) return null;
+  if (!form || !fieldset || !find || !duration || !from || !by || !status || !details || !use || !clearSuggestion ||
+      !choices || !options || !avoidance || !avoidedTime || !clearAvoidance) return null;
   let conflict: TemporaryCalendarConflict | undefined;
   let hours: StudyHours | null | undefined;
   let blocks: StudyBlock[] | undefined;
@@ -960,6 +962,7 @@ export function wireStudySlot(panel: HTMLElement, prepare: PrepareSlot) {
     status.textContent = text;
     details.hidden = !showDetails;
     use.hidden = true;
+    clearSuggestion.hidden = true;
     choices.hidden = true;
     options.replaceChildren();
   };
@@ -1006,6 +1009,7 @@ export function wireStudySlot(panel: HTMLElement, prepare: PrepareSlot) {
       describeSelection(review);
       details.hidden = false;
       use.hidden = false;
+      clearSuggestion.hidden = false;
       choices.hidden = result.slots.length < 2;
       options.replaceChildren(...(choices.hidden ? [] : result.slots.map((slot, index) => {
         const row = document.createElement('div');
@@ -1035,6 +1039,12 @@ export function wireStudySlot(panel: HTMLElement, prepare: PrepareSlot) {
     } else {
       message('Choose a duration between 5 and 120 whole minutes.');
     }
+  });
+
+  clearSuggestion.addEventListener('click', event => {
+    if (!event.isTrusted || !shown || !canAct(clearSuggestion) || !canAct(find) || find.disabled) return;
+    message('Result cleared. Search preferences were kept.');
+    find.focus();
   });
 
   use.addEventListener('click', () => {
@@ -1079,8 +1089,9 @@ export function wireStudySlot(panel: HTMLElement, prepare: PrepareSlot) {
           date < localDay(now) || date > localDay(now, 6)) {
         return 'The study slot search is unavailable for this date. Nothing was changed.';
       }
-      if (shown || from.value !== '' || by.value !== '' || from.validity.badInput || by.validity.badInput) {
-        return 'Clear the current study slot dates or result first. Nothing was changed.';
+      if (shown) return 'Clear the current study slot result first. Nothing was changed.';
+      if (from.value !== '' || by.value !== '' || from.validity.badInput || by.validity.badInput) {
+        return 'Clear the current study slot dates first. Nothing was changed.';
       }
       from.value = date;
       by.value = date;
