@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 
 const origin = new URL(process.env.SYMIND_SMOKE_ORIGIN || 'http://127.0.0.1:8787');
@@ -69,6 +70,10 @@ try {
   const list = preview.locator('ol');
   const rows = list.locator('li');
   const start = tools.getByRole('button', { name: 'Start file review', exact: true });
+  const editSelected = tools.getByRole('button', { name: 'Edit selected cards', exact: true });
+  const subsetControl = page.locator('#quick-review-file-edit-selected');
+  const editor = tools.getByRole('region', { name: 'Edit a local review copy', exact: true });
+  const editorFields = page.locator('#quick-review-copy-fields textarea');
   const swap = panel.getByLabel('Swap prompts and answers');
   const prompt = panel.locator('#quick-review-prompt');
   const answer = panel.locator('#quick-review-answer');
@@ -187,6 +192,7 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await range.getByText('No cards selected. Keep at least one card to start.', { exact: true }).waitFor();
   assert.equal(await start.isDisabled(), true);
+  assert.equal(await editSelected.isVisible(), false);
   assert.equal(await prompt.textContent(), '');
   await rows.nth(2).getByRole('checkbox').press('Space');
   await rows.nth(0).getByRole('checkbox').press('Space');
@@ -213,6 +219,61 @@ try {
   assert.equal(await answer.textContent(), 'Answer A3');
   await panel.getByRole('button', { name: 'Got it', exact: true }).press('Enter');
   await panel.getByText('Review complete. Got it: 2. Needs practice: 0.', { exact: true }).waitFor();
+  await panel.getByRole('button', { name: 'Start over', exact: true }).press('Enter');
+
+  await openTools.press('Enter');
+  await chooseOriginal();
+  await range.getByText('4 of 4 cards selected.', { exact: true }).waitFor();
+  assert.equal(await editSelected.isVisible(), false);
+  await first.selectOption('2');
+  const retiredEdit = await editSelected.elementHandle();
+  assert.ok(retiredEdit);
+  await chooseReplacement();
+  await range.getByText('3 of 3 cards selected.', { exact: true }).waitFor();
+  await retiredEdit.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  await retiredEdit.dispose();
+  assert.equal(await editSelected.isVisible(), false);
+  assert.equal(await editorFields.count(), 0);
+  await chooseOriginal();
+  await range.getByText('4 of 4 cards selected.', { exact: true }).waitFor();
+  await show(1);
+  await rows.nth(1).getByRole('checkbox').press('Space');
+  await rows.nth(3).getByRole('checkbox').press('Space');
+  await range.getByText('2 of 4 cards selected.', { exact: true }).waitFor();
+  assert.equal(await tools.getByRole('button', { name: 'Edit a copy', exact: true }).isVisible(), true);
+  assert.doesNotMatch(await tools.innerHTML(), /Answer A\d|Hint A\d/);
+  await subsetControl.evaluate(button => button.click());
+  assert.equal(await editorFields.count(), 0);
+  await editSelected.press('Enter');
+  await tools.getByText('Editing a copy of 2 selected card(s). The original file is unchanged.', { exact: true }).waitFor();
+  const firstCopyPrompt = editor.getByLabel('Copy prompt 1', { exact: true });
+  assert.equal(await firstCopyPrompt.evaluate(field => field === document.activeElement), true);
+  assert.deepEqual(await editorFields.evaluateAll(fields => fields.map(field => field.value)),
+    [authored[0].prompt, authored[0].answer, authored[0].hint, authored[2].prompt, authored[2].answer, authored[2].hint]);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  assert.equal(await prompt.textContent(), '', 'Opening the editor does not start a review.');
+  await editor.getByLabel('Copy answer 1', { exact: true }).fill('Edited selected answer');
+  let downloads = 0;
+  page.on('download', () => { downloads++; });
+  await editor.getByRole('button', { name: 'Prepare edited copy', exact: true }).press('Enter');
+  const download = editor.getByRole('link', { name: 'Download edited review JSON', exact: true });
+  await download.waitFor();
+  assert.equal(downloads, 0);
+  const [exported] = await Promise.all([page.waitForEvent('download'), download.press('Enter')]);
+  assert.deepEqual(JSON.parse(await readFile(await exported.path(), 'utf8')), {
+    kind: 'symind-quick-review', version: 1, cards: [{ ...authored[0], answer: 'Edited selected answer' }, authored[2]],
+  });
+  await editor.getByRole('button', { name: 'Practice this edited copy', exact: true }).press('Enter');
+  assert.equal(await editorFields.count(), 0);
+  for (const [question, expected] of [[authored[0].prompt, 'Edited selected answer'], [authored[2].prompt, authored[2].answer]]) {
+    assert.equal(await prompt.textContent(), question);
+    assert.equal(await answer.textContent(), '');
+    await panel.getByRole('button', { name: 'Reveal answer', exact: true }).press('Enter');
+    assert.equal(await answer.textContent(), expected);
+    await panel.getByRole('button', { name: 'Got it', exact: true }).press('Enter');
+  }
+  await panel.getByText('Review complete. Got it: 2. Needs practice: 0.', { exact: true }).waitFor();
+  assert.equal(downloads, 1);
   await panel.getByRole('button', { name: 'Start over', exact: true }).press('Enter');
   await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
 
@@ -249,7 +310,13 @@ try {
   assert.deepEqual(lockedDisclosure, { before: closed, canceled: true, sameTask: closed, nextTask: closed });
   await empty({ hidden: true });
   assert.equal(await prompt.textContent(), '');
-  assert.deepEqual(await reads(), ['original.json', 'replacement.tsv', 'replacement.tsv', 'original.json', 'original.json']);
+  await subsetControl.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  assert.equal(await editorFields.count(), 0);
+  assert.equal(await subsetControl.isDisabled(), true);
+  assert.deepEqual(await reads(), [
+    'original.json', 'replacement.tsv', 'replacement.tsv', 'original.json',
+    'original.json', 'replacement.tsv', 'original.json', 'original.json',
+  ]);
   assert.deepEqual(await page.evaluate(() => globalThis.questionPreviewStorageCalls), []);
   assert.deepEqual(requests, []);
   assert.deepEqual(blocked, []);
