@@ -91,6 +91,43 @@ try {
         }
       }
     });
+    const agenda = page.getByRole('region', { name: 'Next 7 days', exact: true });
+    const agendaSlot = agenda.getByRole('button', { name: 'Find a slot on this date: 2027-03-16', exact: true });
+    const navigationStatus = agenda.locator('#weekly-agenda-navigation-status');
+    const retiredSlot = await agendaSlot.elementHandle();
+    assert.ok(retiredSlot);
+    await agenda.getByRole('button', { name: 'Refresh preferred time estimates', exact: true }).press('Enter');
+    await retiredSlot.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await retiredSlot.dispose();
+    assert.equal(await from.inputValue(), '');
+    assert.equal(await by.inputValue(), '');
+    await page.clock.setFixedTime(new Date('2027-03-14T08:05:00Z'));
+    await agendaSlot.press('Enter');
+    await navigationStatus.getByText('The local date changed. Switch away and back to refresh the agenda.', { exact: true }).waitFor();
+    assert.equal(await from.inputValue(), '');
+    assert.equal(await by.inputValue(), '');
+    await page.clock.setFixedTime(new Date('2027-03-13T17:08:10Z'));
+
+    const refused = 'Clear the current study slot dates or result first. Nothing was changed.';
+    await by.fill('2027-03-19');
+    await agendaSlot.press('Enter');
+    await navigationStatus.getByText(refused, { exact: true }).waitFor();
+    assert.equal(await from.inputValue(), '');
+    assert.equal(await by.inputValue(), '2027-03-19');
+    await by.fill('');
+    await from.fill('2027-03-16');
+    await from.focus();
+    for (let i = 0; i < 3 && !await from.evaluate(input => input.validity.badInput); i++) {
+      await page.keyboard.press('ArrowLeft');
+      await page.keyboard.press('Backspace');
+    }
+    assert.deepEqual(await from.evaluate(input => [input.value, input.validity.badInput]), ['', true]);
+    await agendaSlot.press('Enter');
+    assert.deepEqual(await from.evaluate(input => [input.value, input.validity.badInput]), ['', true]);
+    assert.equal(await by.inputValue(), '');
+    await from.fill('2027-03-16');
+    await from.fill('');
+
     const today = '2027-03-13 · 09:09–09:34 local time. Checked 2027-03-13 at 09:08. Nothing was added.';
     const later = '2027-03-16 · 09:30–09:55 local time. Checked 2027-03-13 at 09:08. Nothing was added.';
     for (const zoom of [100, 200]) {
@@ -119,7 +156,54 @@ try {
       await tabTo(by, find);
       await page.keyboard.press('Enter');
       await status(today);
+      await agendaSlot.press('Enter');
+      await navigationStatus.getByText(refused, { exact: true }).waitFor();
+      await status(today); // A shown result with blank date fields must be preserved too.
+      assert.equal(await from.inputValue(), '');
+      assert.equal(await by.inputValue(), '');
+      await duration.fill('35');
+      await agendaSlot.evaluate(button => button.scrollIntoView({ block: 'center', inline: 'nearest' }));
+      assert.equal(await agendaSlot.evaluate(button => {
+        const { left, right, top, height } = button.getBoundingClientRect();
+        const text = document.createRange();
+        text.selectNodeContents(button);
+        return left >= 0 && right <= innerWidth && document.elementFromPoint((left + right) / 2, top + height / 2) === button &&
+          Array.from(text.getClientRects()).every(glyph => glyph.left >= left && glyph.right <= right);
+      }), true, 'The exact agenda day action must fit and be hit-testable at the current text size.');
+      await agendaSlot.press('Enter');
+      await navigationStatus.getByText('Date copied to Study slot search. Nothing was searched or saved.', { exact: true }).waitFor();
+      assert.equal(await focused(duration), true);
+      assert.equal(await duration.inputValue(), '35');
+      assert.equal(await from.inputValue(), '2027-03-16');
+      assert.equal(await by.inputValue(), '2027-03-16');
+      assert.equal(await use.isVisible(), false);
+      await status('Dates filled. Use Find slot to search this date. Nothing was added.');
+      assert.deepEqual(await above(), []);
+      assert.deepEqual(requests, []);
+      await find.press('Enter');
+      await status('2027-03-16 · 09:30–10:05 local time. Checked 2027-03-13 at 09:08. Nothing was added.');
+      await from.fill('');
+      await by.fill('');
+      await duration.fill('25');
     }
+
+    await page.locator('#calendar-file').setInputFiles({ name: 'agenda-synthetic.ics', mimeType: 'text/calendar',
+      buffer: Buffer.from(['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:synthetic-agenda-busy',
+        'SUMMARY:Synthetic agenda exclusion', 'DTSTART:20270316T163000Z', 'DTEND:20270316T170000Z',
+        'END:VEVENT', 'END:VCALENDAR', ''].join('\r\n')) });
+    await page.getByRole('button', { name: 'Avoid in study slots: Synthetic agenda exclusion', exact: true }).press('Enter');
+    const exclusion = slot.getByText('Temporarily avoiding 2027-03-16 · 09:30–10:00 local time.', { exact: true });
+    await exclusion.waitFor();
+    await agendaSlot.press('Enter');
+    await exclusion.waitFor();
+    assert.equal(await use.isVisible(), false);
+    await find.press('Enter');
+    await status('2027-03-16 · 10:00–10:25 local time. Checked 2027-03-13 at 09:08. Nothing was added.');
+    await page.locator('#calendar-clear-preview').press('Enter');
+    assert.equal(await exclusion.isVisible(), false);
+    await from.fill('');
+    await by.fill('');
+
     await by.fill('2027-03-12');
     await find.press('Enter');
     await status(noFit);
@@ -200,13 +284,18 @@ try {
     await find.press('Enter');
     await use.waitFor();
     const oldUse = await use.elementHandle();
-    assert.ok(oldUse);
+    const oldAgendaSlot = await agendaSlot.elementHandle();
+    assert.ok(oldUse && oldAgendaSlot);
     await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
     assert.equal(await slot.isVisible(), false);
     assert.equal(await page.locator('#study-slot-form [name=from]').inputValue(), '');
     assert.equal(await page.locator('#study-slot-status').textContent(), '');
     await oldUse.evaluate(e => e.click());
     await oldUse.dispose();
+    await oldAgendaSlot.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await oldAgendaSlot.dispose();
+    assert.equal(await page.locator('#study-slot-form [name=from]').inputValue(), '');
+    assert.equal(await page.locator('#study-slot-form [name=by]').inputValue(), '');
     assert.equal(await page.locator('#study-block-form [name=start]').inputValue(), '');
     assert.deepEqual(await above(), savedIO);
     assert.deepEqual(requests, []);

@@ -1525,7 +1525,10 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   const agenda = wireWeeklyAgenda(panel, draft => findDisplayedDeadline(draft), date => {
     if (opening || busy || !studyBlocks) return 'The manual study block form is unavailable. Nothing was changed.';
     return studyBlocks.prepareDay(date);
-  }, findDisplayedBlock);
+  }, findDisplayedBlock, date => {
+    if (opening || busy || !slot) return 'The study slot search is unavailable. Nothing was changed.';
+    return slot.prepareDay(date);
+  });
   const nextAction = wireNextStudyAction(panel, draft => findDisplayedDeadline(draft), (block, day, timing) => {
     const now = new Date();
     const current = agendaBlocks !== null && agendaTasksReady && day === localDay(now)

@@ -1073,6 +1073,21 @@ export function wireStudySlot(panel: HTMLElement, prepare: PrepareSlot) {
   });
 
   return {
+    prepareDay(date: string) {
+      const now = new Date();
+      if (!canAct(duration) || !hours || blocks === undefined || !isLocalDay(date) ||
+          date < localDay(now) || date > localDay(now, 6)) {
+        return 'The study slot search is unavailable for this date. Nothing was changed.';
+      }
+      if (shown || from.value !== '' || by.value !== '' || from.validity.badInput || by.validity.badInput) {
+        return 'Clear the current study slot dates or result first. Nothing was changed.';
+      }
+      from.value = date;
+      by.value = date;
+      message('Dates filled. Use Find slot to search this date. Nothing was added.');
+      duration.focus();
+      return 'Date copied to Study slot search. Nothing was searched or saved.';
+    },
     clearCalendarConflict: dropConflict,
     avoidCalendarEvent(interval: TemporaryCalendarConflict) {
       if (!canAct(duration)) return false;
