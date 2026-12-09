@@ -248,7 +248,7 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
       if (hours !== null) {
         const slot = document.createElement('button');
         slot.type = 'button';
-        slot.textContent = 'Find a slot on this date';
+        slot.textContent = 'Set slot search date';
         slot.setAttribute('aria-label', `${slot.textContent}: ${day.date}`);
         slot.addEventListener('click', event => {
           if (!event.isTrusted || loaded !== snapshot || panel.hidden || document.visibilityState !== 'visible' ||
