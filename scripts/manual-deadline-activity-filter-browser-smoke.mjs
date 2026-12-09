@@ -275,9 +275,18 @@ try {
     await Promise.all([readOwner(first), first.getByRole('button', { name: 'Sign in', exact: true }).press('Enter')]);
     const draft = first.getByRole('form', { name: 'Add a manual deadline', exact: true });
     const label = 'Synthetic deadline completion review';
-    await draft.getByLabel('Title', { exact: true }).fill(label);
-    await draft.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
-    const action = (tab, text) => tab.getByRole('button', { name: text + ': ' + label, exact: true });
+    const customLabel = 'Synthetic deadline custom date review';
+    const unsnoozeLabel = 'Synthetic deadline unsnooze review';
+    const action = (tab, text, title = label) => tab.getByRole('button', { name: text + ': ' + title, exact: true });
+    for (const title of [label, customLabel, unsnoozeLabel]) {
+      await draft.getByLabel('Title', { exact: true }).fill(title);
+      await draft.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
+      await action(first, 'Mark done', title).waitFor();
+      if (title !== label) {
+        await action(first, 'Snooze until tomorrow', title).press('Enter');
+        await action(first, 'Unsnooze', title).waitFor();
+      }
+    }
     const stale = action(first, 'Mark done');
     await stale.waitFor();
     await Promise.all([readOwner(second), second.goto(origin.href)]);
@@ -286,22 +295,79 @@ try {
     await shared.setOffline(true);
     const afterLoad = [];
     for (const tab of [first, second]) tab.on('request', request => afterLoad.push(request.method()));
-    await snooze.press('Enter');
-    await action(second, 'Unsnooze').waitFor();
-    await first.evaluate(() => {
-      globalThis.completionReviewWrites = 0;
+    const snoozeForm = tab => tab.getByRole('form', { name: 'Snooze a manual deadline', exact: true });
+    const snoozeDate = tab => snoozeForm(tab).getByLabel('Show again on', { exact: true });
+    const saveDate = tab => snoozeForm(tab).getByRole('button', { name: 'Save snooze date', exact: true });
+    const cancelDate = tab => snoozeForm(tab).getByRole('button', { name: 'Cancel snooze', exact: true });
+    const byStatus = (tab, text) => tab.locator('#draft-status').getByText(text, { exact: true }).waitFor();
+    const receipts = tab => tab.locator('#manual-deadline-activity-items > li').count();
+    const staleMessage = 'This deadline changed in another tab. Nothing was changed. Reload and try again.';
+    for (const tab of [first, second]) await tab.evaluate(() => {
+      globalThis.reviewWrites = 0;
+      globalThis.reviewAborts = 0;
+      const transaction = IDBDatabase.prototype.transaction;
+      IDBDatabase.prototype.transaction = function (...args) {
+        const tx = transaction.apply(this, args);
+        if (this.name === 'symind-browser-drafts' && tx.mode === 'readwrite') {
+          tx.addEventListener('abort', () => { globalThis.reviewAborts++; });
+        }
+        return tx;
+      };
       const put = IDBObjectStore.prototype.put;
       IDBObjectStore.prototype.put = function (...args) {
-        globalThis.completionReviewWrites++;
+        globalThis.reviewWrites++;
         return put.apply(this, args);
       };
     });
-    await stale.press('Enter');
-    await first.locator('#draft-status').getByText(
-      'This deadline changed in another tab. Nothing was changed. Reload and try again.', { exact: true }).waitFor();
-    assert.equal(await first.evaluate(() => globalThis.completionReviewWrites), 0);
+    const writes = tab => tab.evaluate(() => globalThis.reviewWrites);
+    await first.bringToFront();
+    await action(first, 'Snooze to date', customLabel).press('Enter');
+    await snoozeDate(first).fill('2027-03-14');
+    const firstReceipts = await receipts(first);
+
+    await second.bringToFront();
+    await snooze.press('Enter');
+    await action(second, 'Unsnooze').waitFor();
+    for (const title of [customLabel, unsnoozeLabel]) {
+      await action(second, 'Snooze to date', title).press('Enter');
+      await snoozeDate(second).fill('2027-03-15');
+      await saveDate(second).press('Enter');
+      await byStatus(second, 'Snoozed until 2027-03-15 in this browser.');
+    }
+    const secondReceipts = await receipts(second);
+    const secondWrites = await writes(second);
+    await action(second, 'Snooze to date', customLabel).press('Enter');
+    assert.equal(await snoozeDate(second).inputValue(), '2027-03-15');
+    await saveDate(second).press('Enter');
+    await byStatus(second, 'The snooze date is unchanged. Nothing was saved.');
+    assert.equal(await snoozeDate(second).inputValue(), '2027-03-15');
+    assert.equal(await focusOn(snoozeDate(second)), true);
+    assert.equal(await receipts(second), secondReceipts);
+    assert.equal(await writes(second), secondWrites);
+    await cancelDate(second).press('Enter');
+
+    await first.bringToFront();
+    let refusalCount = 0;
+    const refuse = async control => {
+      await control.press('Enter');
+      await first.waitForFunction(count => globalThis.reviewAborts === count, ++refusalCount);
+      await byStatus(first, staleMessage);
+    };
+    await refuse(saveDate(first));
+    assert.equal(await snoozeDate(first).inputValue(), '2027-03-14');
+    assert.equal(await focusOn(snoozeDate(first)), true);
+    await cancelDate(first).press('Enter');
+    for (const control of [stale, action(first, 'Snooze until tomorrow'), action(first, 'Unsnooze', unsnoozeLabel)]) {
+      await refuse(control);
+    }
+    assert.equal(await writes(first), 0);
+    assert.equal(await receipts(first), firstReceipts);
     assert.equal(await action(second, 'Unsnooze').isVisible(), true);
+    await second.bringToFront();
+    await action(second, 'Unsnooze', unsnoozeLabel).press('Enter');
+    await action(second, 'Snooze until tomorrow', unsnoozeLabel).waitFor();
+    assert.equal(await writes(second), secondWrites + 1);
     assert.deepEqual(afterLoad, []);
   } finally { await shared.close(); }
-  console.log('Offline deadline completion: stale reviewed row refused the newer snooze without a storage write or request.');
+  console.log('Offline deadline actions: stale completion, tomorrow, Unsnooze and custom date refused; typed dates retained without storage writes, Activity receipts or requests.');
 } finally { await browser.close(); }
