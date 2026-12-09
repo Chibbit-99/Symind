@@ -465,6 +465,12 @@ test('splits one exact overnight UTC event into two half-open busy dates without
       { kind: 'choices', slots: [slot('2027-12-31', '23:00', '23:30')] });
     assert.deepEqual(compareStudySlots({ start: '00:00', end: '01:30' }, busy, 30, '2028-01-01', now, '2028-01-01', avoid),
       { kind: 'choices', slots: [slot('2028-01-01', '00:50', '01:20')] });
+    const afterMidnight = new Date('2028-01-01T00:15:00');
+    const active = temporaryCalendarConflict(entry, afterMidnight);
+    assert.deepEqual(active, avoid);
+    assert.deepEqual(compareStudySlots({ start: '00:00', end: '01:30' }, [], 30, '2028-01-01', afterMidnight, '', active),
+      { kind: 'choices', slots: [slot('2028-01-01', '00:45', '01:15')] });
+    assert.equal(temporaryCalendarConflict(entry, new Date('2028-01-01T00:45:00')), null);
     const midnight = temporaryCalendarConflict(event('2028-01-01T07:30:00Z', '2028-01-01T08:00:00Z'), now);
     assert.deepEqual(compareStudySlots({ start: '00:00', end: '00:30' }, [], 30, '2028-01-01', now, '2028-01-01', midnight),
       { kind: 'choices', slots: [slot('2028-01-01', '00:00', '00:30')] });
