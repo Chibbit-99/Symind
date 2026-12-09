@@ -5814,9 +5814,11 @@ try {
     await reviewContents.press('Enter');
     await copyDeadlines.getByText(label + ' · Due 2027-03-10 · General · Open', { exact: true }).waitFor();
     await copyPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
-    assert.equal(await preview.getAttribute('open'), null);
-    assert.equal(await copyDeadlines.locator('li').count(), 0);
-    assert.equal(await copyHours.textContent(), '');
+    const lockedPreview = copyPage.locator('#manual-planner-copy-preview');
+    assert.equal(await lockedPreview.isVisible(), false);
+    assert.equal(await lockedPreview.getAttribute('open'), null);
+    assert.equal(await lockedPreview.locator('#manual-planner-copy-deadlines li').count(), 0);
+    assert.equal(await lockedPreview.locator('#manual-planner-copy-hours').textContent(), '');
     await assertOwnerPresentationCleared(copyPage);
     assert.match(await copyPage.locator('#owner-status').textContent(), /locked locally/);
     assert.equal(await copyPage.locator('#manual-planner-copy-download').getAttribute('href'), null);
