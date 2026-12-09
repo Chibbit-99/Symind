@@ -191,3 +191,44 @@ test('an elapsed focus or any break cannot be extended', () => {
   assert.equal(timer.extendFocus(), false);
   assert.equal(timer.snapshot().phase, 'complete');
 });
+
+test('ending a running or paused focus early makes break available without changing the next duration', () => {
+  for (const pause of [false, true]) {
+    let now = 0;
+    const timer = createFocusTimer(() => now);
+    timer.reset(15);
+    assert.equal(timer.endFocusEarly(), false);
+    timer.start();
+    now += 30_000;
+    assert.equal(timer.extendFocus(), true);
+    if (pause) timer.pause();
+    assert.equal(timer.endFocusEarly(), true);
+    assert.equal(timer.endedFocusEarly(), true);
+    assert.deepEqual(timer.snapshot(), { phase: 'complete', remainingMs: 0, minutes: 20 });
+    assert.equal(timer.endFocusEarly(), false);
+    now += 300_000;
+    assert.equal(timer.kind(), 'focus', 'A break never starts without an explicit action');
+    assert.equal(timer.startBreak(2), true);
+    assert.equal(timer.endedFocusEarly(), false);
+    assert.equal(timer.endFocusEarly(), false);
+    timer.pause();
+    assert.equal(timer.endFocusEarly(), false);
+    timer.start();
+    now += 120_000;
+    assert.equal(timer.snapshot().phase, 'complete');
+    timer.start();
+    assert.deepEqual(timer.snapshot(), { phase: 'running', remainingMs: 900_000, minutes: 15 });
+    assert.equal(timer.endedFocusEarly(), false);
+  }
+});
+
+test('a stale early-end action cannot relabel a focus session that already elapsed', () => {
+  let now = 0;
+  const timer = createFocusTimer(() => now);
+  timer.reset(1);
+  timer.start();
+  now = 60_000;
+  assert.equal(timer.endFocusEarly(), false);
+  assert.equal(timer.endedFocusEarly(), false);
+  assert.equal(timer.snapshot().phase, 'complete');
+});
