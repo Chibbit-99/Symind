@@ -12,8 +12,8 @@ const browser = await chromium.launch(executablePath ? { executablePath, chromiu
 const expectedReads = ['/api/owner/connections/canvas', '/api/owner/goals/school-day', '/api/owner/inbox',
   '/api/owner/activity', '/api/owner/today/canvas'];
 const compare = (section, selector, text) => section.locator(selector).getByText(text, { exact: true }).waitFor();
-const options = ['all', 'add', 'edit', 'complete', 'reopen', 'snooze', 'unsnooze', 'remove'];
-const label = 'Filter deadline saves';
+const options = ['all', 'add', 'edit', 'complete', 'reopen', 'snooze', 'unsnooze', 'add-week', 'remove'];
+const label = 'Filter local planner activity';
 const count = (shown, total) => `Showing ${shown} of ${total} recent saves in this tab.`;
 const resultsId = '#manual-deadline-activity-results';
 const focusOn = control => control.evaluate(e => e === document.activeElement);
@@ -55,7 +55,7 @@ try {
     const filter = card.getByLabel(label, { exact: true });
     const rows = page.locator('#manual-deadline-activity-items > li');
     const visible = () => card.getByRole('listitem').allTextContents();
-    const empty = card.getByText('No individual deadline saves recorded in this tab.', { exact: true });
+    const empty = card.getByText('No local planner actions recorded in this tab.', { exact: true });
     const nav = page.getByRole('navigation', { name: 'Study desk', exact: true });
     const openActivity = async () => {
       await nav.getByRole('link', { name: 'Activity', exact: true }).press('Enter');
