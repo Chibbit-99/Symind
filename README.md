@@ -26,6 +26,40 @@ remote settings, and deployment will be separate owner-approved steps.
 See the [owner Worker runbook](docs/engineering/owner-worker-runbook.md) for
 first install, update, and recovery checkpoints.
 
+### Verify browser-managed installation locally
+
+This installs the web app through a browser, not the separate Windows or
+Linux desktop companion. The web manifest and a browser's installability
+report do not prove an installation or a standalone launch.
+
+1. Start the local Worker as above. In a new, disposable browser profile on a
+   test desktop without an existing Symind install, open
+   `http://127.0.0.1:8787/` in a normal tab. Keep that origin throughout.
+   Stay signed out. No credentials, production deployment, or real study
+   data are needed.
+   If developer tools are available, record that the normal tab returns
+   `false` for `matchMedia('(display-mode: standalone)').matches`.
+2. Use the browser's install control **if offered** and confirm the install.
+   Record the browser and OS versions, tested commit or bundle digest, and
+   whether the OS app list or launcher now lists Symind. If the control or
+   launcher entry is missing, record that separately; do not substitute a
+   bookmark, a browser app-list launch, or an app-mode command-line flag
+   for OS launcher evidence.
+3. Close Symind and the browser windows for that profile. While the local
+   Worker is still running, launch Symind from its OS entry. Verify that it
+   opens the loopback home page in its own window, not in a browser tab.
+   If developer tools are available, verify the same standalone query now
+   returns `true`.
+4. After that successful online visit, stop the local Worker and reload
+   the installed app. Record whether it shows the public offline shell,
+   with no private planner view. Report this separately from install and
+   relaunch. Uninstall only the test app and discard the disposable profile
+   afterward.
+
+Record each browser/OS combination separately, with passes, failures, or
+not run for install, OS entry, relaunch, and offline reload. This is a test
+procedure, not a list of verified platforms.
+
 ### Try owner sign-in locally
 
 Copy `.dev.vars.example` to `.dev.vars`, then generate your own random
