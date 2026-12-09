@@ -140,7 +140,7 @@ Local calendar export: review and download up to ten selected manual deadlines a
 ## 4. Add cloud browsing, local fallback, and tab capture
 
 - [ ] Add the Browser Run binding and a bounded, read-only Playwright runner for approved sites. Use connector or HTTP reads first where available.
-- [ ] Define a shared browser job contract for objective, starting URL, allowed sites and actions, time limit, checkpoint, status, and source-linked result. Keep page content separate from tool permissions.
+- [x] Define a [shared browser job contract](docs/engineering/browser-job-contract.md) for objective, starting URL, allowed sites and actions, time limit, checkpoint, status, and source-linked result. The passive v1 parser keeps page content separate from permissions and validates bounded synthetic records; it neither runs a browser nor enforces runtime approval.
 - [ ] Add visible run status, stop controls, and short-lived Live View handoff for the authenticated owner. Pause at sign-in or consent and permit human takeover.
 - [ ] Meter cloud browser time and close sessions promptly. Use the plan's eight-minute soft budget as an initial setting. Distinguish a daily cap from transient rate limiting.
 - [ ] Build the Windows and Linux desktop companion with a visible local Chromium window through Playwright. Add pause, stop, takeover, and a separate profile that keeps sign-ins on the device.
