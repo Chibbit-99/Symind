@@ -719,17 +719,20 @@ function wireNextStudyAction(panel: HTMLElement, findDeadline: (draft: DraftTask
 
 
 
-function wireManualDeadlineActivity() {
+type ManualPlannerActivityKind = DraftAction['kind'] | 'add-week';
+
+function wireManualPlannerActivity() {
   const list = document.getElementById('manual-deadline-activity-items');
   const empty = document.getElementById('manual-deadline-activity-empty');
   const filter = document.querySelector<HTMLSelectElement>('#manual-deadline-activity-filter');
   const results = document.getElementById('manual-deadline-activity-results');
-  const labels: Record<DraftAction['kind'], string> = {
+  const labels: Record<ManualPlannerActivityKind, string> = {
     add: 'Add deadline', edit: 'Edit deadline', complete: 'Mark deadline done', reopen: 'Reopen deadline',
     snooze: 'Snooze deadline', unsnooze: 'Unsnooze deadline', remove: 'Remove deadline',
+    'add-week': 'Add reviewed study sessions',
   };
   let generation = 0;
-  let selected: DraftAction['kind'] | 'all' = 'all';
+  let selected: ManualPlannerActivityKind | 'all' = 'all';
 
   const draw = () => {
     if (!list || !empty) return;
@@ -765,7 +768,7 @@ function wireManualDeadlineActivity() {
 
   return {
     clear,
-    begin(kind: DraftAction['kind']) {
+    begin(kind: ManualPlannerActivityKind) {
       const current = generation;
       return () => {
         if (current !== generation || !list || !empty) return;
@@ -1480,6 +1483,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     if (opening || busy || !studyBlocks?.restoreReady()) return 'unavailable';
     return studyBlocks.dirty() ? 'dirty' : studyBlocks.prepare(proposal);
   });
+  const plannerActivity = wireManualPlannerActivity();
   const manualWeek = wireManualStudyWeek(panel, async (review, mayWrite) => {
     if (panel.hidden || !mayWrite()) return 'stale';
     if (!store || opening || busy || !agendaTasksReady || fieldset.disabled || !studyHours?.restoreReady() ||
@@ -1487,6 +1491,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       titleInput.value !== '' || subjectInput.value !== '' || due.value !== defaultDraftDay || due.validity.badInput ||
       studyHours.dirty() || studyBlocks.dirty()) return 'blocked';
     const attempt = session;
+    const recordAcknowledgment = plannerActivity.begin('add-week');
     busy = true;
     fieldset.disabled = true;
     studyHours.lockRestore(true);
@@ -1496,8 +1501,11 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       const result = await store.saveStudyWeek(review, () => attempt === session && !panel.hidden && mayWrite() &&
         titleInput.value === '' && subjectInput.value === '' && due.value === defaultDraftDay && !due.validity.badInput &&
         !studyHours.dirty() && !studyBlocks.dirty());
-      if (attempt !== session) return 'stale';
-      if (result.kind === 'added') studyBlocks.acceptSavedBlocks(result.blocks);
+      if (attempt !== session || panel.hidden) return 'stale';
+      if (result.kind === 'added') {
+        studyBlocks.acceptSavedBlocks(result.blocks);
+        recordAcknowledgment();
+      }
       return result.kind;
     } catch { return attempt === session ? 'failed' : 'stale'; }
     finally {
@@ -1528,7 +1536,6 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     return findDisplayedBlock(block);
   });
   const updateDeadlineCalendar = wireManualDeadlineCalendar(panel);
-  const deadlineActivity = wireManualDeadlineActivity();
   let tasks: DraftTask[] = [];
   let agendaTasksReady = false;
   let agendaBlocks: StudyBlock[] | null = null;
@@ -2119,7 +2126,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     editFields.disabled = true;
     snoozeFields.disabled = true;
     status.textContent = '';
-    const recordAcknowledgment = deadlineActivity.begin(change.kind);
+    const recordAcknowledgment = plannerActivity.begin(change.kind);
     let keepSnoozeFocus = false;
     try {
       const result = change.kind === 'remove'
@@ -2445,7 +2452,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     drawRailProgress(null);
     showManualCopy(null);
     updateDeadlineCalendar(null);
-    deadlineActivity.clear();
+    plannerActivity.clear();
     clearCopyInspection();
     clearRestore();
     studyHours?.reset();
