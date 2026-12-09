@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { IDBFactory, IDBObjectStore as FakeObjectStore } from 'fake-indexeddb';
 import {
-  inspectManualPlannerCopy, isLocalDay, localDay, MAX_DRAFTS, MAX_MANUAL_PLANNER_COPY_BYTES, MAX_STUDY_BLOCKS, openDraftStore,
+  DeadlineReviewConflict, inspectManualPlannerCopy, isLocalDay, localDay, MAX_DRAFTS, MAX_MANUAL_PLANNER_COPY_BYTES, MAX_STUDY_BLOCKS, openDraftStore,
   orderedStudyBlocks, overlappingStudyBlocks, tasksForView, validateStudyHours, weeklyStudyBlockCopyDates,
 } from '../apps/web/src/planner-store.ts';
 
@@ -65,6 +65,42 @@ test('row and custom snooze actions reject stale reviews without saving, and fre
     FakeObjectStore.prototype.put = put;
     first.close();
     second.close();
+  }
+});
+
+test('a local snooze review reads the current revision but a second intervening write still refuses it', async () => {
+  const factory = new IDBFactory();
+  const reviewer = await openDraftStore(factory);
+  const other = await openDraftStore(factory);
+  const id = 'offline-snooze-recovery';
+  const today = '2027-03-10';
+  try {
+    const [initial] = await reviewer.update(make(id));
+    assert.ok(initial);
+    const [first] = await other.update({ kind: 'snooze', id, reviewed: initial, today, until: '2027-03-15' });
+    assert.ok(first);
+    await assert.rejects(reviewer.update({ kind: 'snooze', id, reviewed: initial, today, until: '2027-03-14' }),
+      DeadlineReviewConflict);
+    const [review] = await reviewer.read();
+    assert.deepEqual(review, first);
+    const [second] = await other.update({ kind: 'snooze', id, reviewed: first, today, until: '2027-03-16' });
+    assert.ok(second);
+    assert.ok(review);
+    await assert.rejects(reviewer.update({ kind: 'snooze', id, reviewed: review, today, until: '2027-03-14' }),
+      DeadlineReviewConflict);
+    assert.deepEqual(await reviewer.read(), [second]);
+    const latestReview = (await reviewer.read())[0];
+    assert.ok(latestReview);
+    const [saved] = await reviewer.update({ kind: 'snooze', id, reviewed: latestReview, today, until: '2027-03-14' });
+    assert.ok(saved);
+    assert.equal(saved.snoozedUntil, '2027-03-14');
+    await other.removeReviewed(saved, () => true);
+    await assert.rejects(reviewer.update({ kind: 'snooze', id, reviewed: saved, today, until: '2027-03-17' }),
+      DeadlineReviewConflict);
+    assert.deepEqual(await reviewer.read(), []);
+  } finally {
+    reviewer.close();
+    other.close();
   }
 });
 

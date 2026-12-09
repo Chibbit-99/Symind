@@ -1,5 +1,5 @@
 import {
-  inspectManualPlannerCopy, isLocalDay, localDay, MAX_DEADLINES_FROM_COPY, MAX_DRAFTS, MAX_MANUAL_PLANNER_COPY_BYTES, MAX_STUDY_BLOCKS,
+  DeadlineReviewConflict, inspectManualPlannerCopy, isLocalDay, localDay, MAX_DEADLINES_FROM_COPY, MAX_DRAFTS, MAX_MANUAL_PLANNER_COPY_BYTES, MAX_STUDY_BLOCKS,
   openDraftStore, orderedStudyBlocks, overlappingStudyBlocks, tasksForView, validateSubjectRename, weeklyStudyBlockCopyDates,
 } from './planner-store.ts';
 import type { ManualRestoreDestination } from './planner-store.ts';
@@ -1334,6 +1334,9 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   const snoozeFields = snoozeForm?.querySelector('fieldset');
   const snoozeTitle = snoozeForm?.querySelector<HTMLElement>('#draft-snooze-title');
   const snoozeDate = snoozeForm?.querySelector<HTMLInputElement>('[name=until]');
+  const saveSnooze = snoozeForm?.querySelector<HTMLButtonElement>('#draft-snooze-save');
+  const reviewSnooze = snoozeForm?.querySelector<HTMLButtonElement>('#draft-snooze-review');
+  const snoozeReviewSummary = snoozeForm?.querySelector<HTMLElement>('#draft-snooze-review-summary');
   const cancelSnooze = snoozeForm?.querySelector<HTMLButtonElement>('#draft-snooze-cancel');
   const filter = document.querySelector<HTMLSelectElement>('#draft-subject-filter');
   const search = document.querySelector<HTMLInputElement>('#draft-search');
@@ -1361,6 +1364,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   if (!panel || !form || !fieldset || !due || !titleInput || !subjectInput ||
     !editForm || !editFields || !editTitle || !editSubject ||
     !editDue || !cancelEdit || !snoozeForm || !snoozeFields || !snoozeTitle || !snoozeDate || !cancelSnooze ||
+    !saveSnooze || !reviewSnooze || !snoozeReviewSummary ||
     !filter || !search || !clearSearch || !searchStatus ||
     !renameForm || !renameFields || !renameName || !renameReviewPanel || !renameScope || !renameItems ||
     !renameCancel || !renameConfirm || !status || !retry || !draftCapacity || !blockCapacity || !content ||
@@ -1565,6 +1569,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   let store: PlannerStore | null = null;
   let editing: DraftTask | null = null;
   let snoozing: DraftTask | null = null;
+  let snoozeReviewState: 'ready' | 'needed' | 'reading' | 'unavailable' = 'ready';
   let cleanupReview: { subject: string; tasks: DraftTask[] } | null = null;
   let renameReview: ReviewedSubjectRename | null = null;
   let appliedQuery: string | null = '';
@@ -1663,8 +1668,22 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     if (wasOpen && !panel.hidden && store && !busy) fieldset.disabled = false;
     updateCleanupControls();
   };
+  const setSnoozeReviewState = (state: typeof snoozeReviewState) => {
+    snoozeReviewState = state;
+    reviewSnooze.hidden = state !== 'needed' && state !== 'reading';
+    reviewSnooze.disabled = state !== 'needed';
+    saveSnooze.disabled = state !== 'ready';
+    snoozeDate.readOnly = state === 'unavailable';
+    if (state === 'needed') {
+      snoozeReviewSummary.hidden = true;
+      snoozeReviewSummary.textContent = '';
+    }
+  };
   const clearSnooze = () => {
     snoozing = null;
+    setSnoozeReviewState('ready');
+    snoozeReviewSummary.hidden = true;
+    snoozeReviewSummary.textContent = '';
     snoozeForm.hidden = true;
     snoozeFields.disabled = true;
     snoozeForm.reset();
@@ -2117,7 +2136,10 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       }
     } catch (error) {
       if (attempt === session) {
-        status.textContent = error instanceof Error ? error.message : 'Could not save the draft.';
+        if (customSnooze && error instanceof DeadlineReviewConflict) {
+          setSnoozeReviewState('needed');
+          status.textContent = 'The saved deadline changed. Nothing was saved. Review it here or cancel; your proposed date is still in the form.';
+        } else status.textContent = error instanceof Error ? error.message : 'Could not save the draft.';
         keepSnoozeFocus = customSnooze;
       }
     } finally {
@@ -2132,9 +2154,52 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     }
   };
 
+  reviewSnooze.addEventListener('click', async event => {
+    if (!event.isTrusted || snoozeReviewState !== 'needed' || !snoozing || !store ||
+        busy || panel.hidden || snoozeForm.hidden || document.visibilityState !== 'visible') return;
+    const original = snoozing;
+    const local = store;
+    const attempt = session;
+    const currentEditor = () => session === attempt && store === local && snoozing === original &&
+      !panel.hidden && !snoozeForm.hidden && snoozeReviewState === 'reading';
+    setSnoozeReviewState('reading');
+    status.textContent = 'Reading the current deadline from this browser…';
+    try {
+      const matches = (await local.read()).filter(task => task.id === original.id);
+      if (!currentEditor()) return;
+      const latest = matches.length === 1 ? matches[0] : undefined;
+      if (!latest) {
+        setSnoozeReviewState('unavailable');
+        status.textContent = 'The saved deadline is no longer available. Nothing was saved. Cancel to close the editor.';
+        if (document.visibilityState === 'visible') cancelSnooze.focus();
+        return;
+      }
+      const savedSnooze = latest.snoozedUntil ? `Snoozed until ${latest.snoozedUntil}.` : 'Not snoozed.';
+      snoozeReviewSummary.textContent = `Current saved deadline: ${latest.title} · Due ${latest.dueDate}` +
+        (latest.subject ? ` · ${latest.subject}.` : '.') + ` ${latest.completed ? 'Completed.' : savedSnooze}`;
+      snoozeReviewSummary.hidden = false;
+      if (latest.completed) {
+        setSnoozeReviewState('unavailable');
+        status.textContent = 'This deadline is completed. Nothing was saved. Cancel to close the editor.';
+        if (document.visibilityState === 'visible') cancelSnooze.focus();
+        return;
+      }
+      snoozing = { ...latest };
+      snoozeTitle.textContent = latest.title;
+      setSnoozeReviewState('ready');
+      status.textContent = 'Your proposed date is still in the form. Save snooze date to apply it, or cancel.';
+      if (document.visibilityState === 'visible') snoozeDate.focus();
+    } catch {
+      if (!currentEditor()) return;
+      setSnoozeReviewState('needed');
+      status.textContent = 'The saved deadline could not be read. Your date is still here. Review again or cancel.';
+      if (document.visibilityState === 'visible') reviewSnooze.focus();
+    }
+  });
+
   snoozeForm.addEventListener('submit', event => {
     event.preventDefault();
-    if (snoozing === null || busy || panel.hidden || snoozeForm.hidden) return;
+    if (snoozing === null || snoozeReviewState !== 'ready' || busy || panel.hidden || snoozeForm.hidden) return;
     const now = new Date();
     const today = localDay(now);
     const until = snoozeDate.value;
