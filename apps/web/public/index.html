@@ -543,10 +543,11 @@
           <h3 id="manual-planner-copy-heading">Copy saved manual planner data</h3>
           <p id="manual-planner-copy-help">Prepare an inspectable JSON copy of saved manual deadlines, study blocks and preferred hours in this browser.
             This file contains private study details in plain text and is not encrypted. Keep it somewhere safe.
+            Discarding a prepared copy or locking this tab does not delete files you already downloaded.
             Unsaved inputs, calendar files and connected sources are excluded. This does not restore or sync data or back up the desktop archive.</p>
           <div class="draft-controls">
             <button id="manual-planner-copy-prepare" type="button" aria-describedby="manual-planner-copy-help" disabled>Prepare local copy</button>
-            <a id="manual-planner-copy-download" download="symind-manual-planner.json" hidden>Download prepared JSON copy</a>
+            <a id="manual-planner-copy-download" aria-describedby="manual-planner-copy-help" hidden>Download prepared JSON copy</a>
             <button id="manual-planner-copy-cancel" type="button" hidden>Discard prepared copy</button>
           </div>
           <p id="manual-planner-copy-status" role="status"></p>
