@@ -178,6 +178,31 @@ try {
   assert.equal(await source.getAttribute('href'), 'https://example.test/synthetic-source');
   assert.equal(await source.getAttribute('target'), '_blank');
   assert.equal(await source.getAttribute('rel'), 'noopener noreferrer');
+  const mark = notice('Synthetic unread <label>').getByRole('button', { name: 'Mark read', exact: true });
+  for (const width of [320, 430]) {
+    await page.setViewportSize({ width, height: 780 });
+    for (const zoom of [100, 200]) {
+      await page.evaluate(value => { document.documentElement.style.fontSize = value + '%'; }, zoom);
+      for (const action of [source, mark]) {
+        assert.equal(await action.evaluate(el => {
+          el.scrollIntoView({ block: 'center', inline: 'nearest' });
+          const box = el.getBoundingClientRect();
+          const x = box.left + box.width / 2;
+          return box.width >= 43 && box.height >= 43 && box.left >= 0 && box.right <= innerWidth &&
+            document.documentElement.scrollWidth <= innerWidth &&
+            [box.top + 4, box.bottom - 4].every(y => el.contains(document.elementFromPoint(x, y)));
+        }), true, `Inbox target is contained and hit-testable at ${width}px and ${zoom}% text.`);
+      }
+      await mark.focus();
+      await page.keyboard.press('Shift+Tab');
+      assert.equal(await source.evaluate(el => el === document.activeElement && el.matches(':focus-visible')), true);
+      await page.keyboard.press('Tab');
+      assert.equal(await mark.evaluate(el => el === document.activeElement && el.matches(':focus-visible')), true);
+    }
+  }
+  await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+  await page.setViewportSize({ width: 320, height: 780 });
+  await filter.focus();
   await detachedRead.evaluate(button => button.click());
   assert.deepEqual(inboxCalls, [['get', null]]);
   assert.deepEqual(offlineRequests, []);
