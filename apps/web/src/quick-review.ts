@@ -313,6 +313,7 @@ export function wireQuickReview() {
   const editFile = files?.querySelector<HTMLButtonElement>('#quick-review-file-edit');
   const copyEditor = files?.querySelector<HTMLElement>('#quick-review-copy-editor');
   const copyFields = copyEditor?.querySelector<HTMLElement>('#quick-review-copy-fields');
+  const practiceCopy = copyEditor?.querySelector<HTMLButtonElement>('#quick-review-copy-practice');
   const prepareCopy = copyEditor?.querySelector<HTMLButtonElement>('#quick-review-copy-prepare');
   const discardCopy = copyEditor?.querySelector<HTMLButtonElement>('#quick-review-copy-discard');
   const copyDownload = copyEditor?.querySelector<HTMLAnchorElement>('#quick-review-copy-download');
@@ -321,8 +322,8 @@ export function wireQuickReview() {
       !recallNext || !feedback || !hint || !revealHint || !answer || !reveal || !defer || !scoring || !got ||
       !needsPractice || !clear || !retry || !missedFile || !prepareMissed || !downloadMissed || !missedStatus ||
       !files || !prepareFile || !download || !fileInput || !startFile || !range || !rangeControls || !rangeStatus ||
-      !cancelFile || !fileStatus || !editFile || !copyEditor || !copyFields || !prepareCopy || !discardCopy ||
-      !copyDownload) return (_visible: boolean) => {};
+      !cancelFile || !fileStatus || !editFile || !copyEditor || !copyFields || !practiceCopy || !prepareCopy ||
+      !discardCopy || !copyDownload) return (_visible: boolean) => {};
 
   const recallPrevious = document.createElement('button');
   recallPrevious.type = 'button';
@@ -532,6 +533,7 @@ export function wireQuickReview() {
     editFile.disabled = editFile.hidden || active;
     cancelFile.hidden = editing || (!loading && imported === null);
     copyEditor.hidden = !editing || active;
+    practiceCopy.disabled = copyEditor.hidden;
     download.hidden = downloadUrl === null || active || editing;
     copyDownload.hidden = downloadUrl === null || active || !editing;
   };
@@ -765,6 +767,13 @@ export function wireQuickReview() {
       return;
     }
     prepareCards(cards, download);
+  });
+  practiceCopy.addEventListener('click', event => {
+    if (!event.isTrusted || practiceCopy.disabled || !copyEditor.contains(practiceCopy) ||
+        practiceCopy.closest('[hidden], [inert]') || !fileToolsAvailable() || !editingCopy() ||
+        !editorClean() || loading || imported !== null) return;
+    const cards = readCopy(true);
+    if (cards) start(cards);
   });
   prepareCopy.addEventListener('click', () => {
     if (!fileToolsAvailable() || !editingCopy() || !editorClean()) return;
