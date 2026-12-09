@@ -492,12 +492,14 @@
             <button id="draft-edit-cancel" type="button">Cancel edit</button>
           </fieldset>
         </form>
-        <form id="draft-snooze-form" aria-label="Snooze a manual deadline" aria-describedby="draft-status" novalidate hidden>
+        <form id="draft-snooze-form" aria-label="Snooze a manual deadline" aria-describedby="draft-status draft-snooze-review-summary" novalidate hidden>
           <fieldset disabled>
             <legend>Choose a snooze date</legend>
             <p id="draft-snooze-title"></p>
             <label>Show again on <input required type="date" name="until" max="9999-12-31"></label>
-            <button type="submit">Save snooze date</button>
+            <p id="draft-snooze-review-summary" hidden></p>
+            <button id="draft-snooze-review" type="button" hidden>Review current deadline</button>
+            <button id="draft-snooze-save" type="submit">Save snooze date</button>
             <button id="draft-snooze-cancel" type="button">Cancel snooze</button>
           </fieldset>
         </form>
