@@ -185,20 +185,68 @@ try {
   await valueIs(a, '120:00');
   await reset(a).press('Enter');
 
+  const endFocus = which(a, 'End focus early');
+  const anotherFocus = which(a, 'Start another focus session');
+  const breakStart = which(a, 'Start break timer');
+  await field(a).fill('15');
+  assert.equal(await endFocus.isVisible(), false);
+  await start(a).press('Enter');
+  const retiredEnd = await endFocus.elementHandle();
+  assert.ok(retiredEnd);
+  await endFocus.evaluate(button => button.scrollIntoView({ block: 'center', inline: 'nearest' }));
+  assert.equal(await endFocus.evaluate(button => {
+    const box = button.getBoundingClientRect();
+    const text = document.createRange();
+    text.selectNodeContents(button);
+    return box.width > 0 && box.left >= 0 && box.right <= innerWidth &&
+      document.elementFromPoint(box.left + 3, box.top + box.height / 2) === button &&
+      Array.from(text.getClientRects()).every(row => row.left >= box.left && row.right <= box.right);
+  }), true, 'The early-end control must fit the 320px view at 200% text.');
+  await endFocus.focus();
+  await a.keyboard.down('Enter');
+  await confirm(a, 'Focus ended early.');
+  assert.equal(await focusIs(anotherFocus), true);
+  await a.keyboard.down('Enter'); // Real repeated keydown, now focused on Start another focus session.
+  await a.keyboard.up('Enter');
+  await valueIs(a, '00:00');
+  assert.equal(await time(a).getAttribute('aria-label'), 'Time remaining');
+  assert.equal(await breakStart.isVisible(), true);
+  assert.equal(await endFocus.isVisible(), false);
+  await a.clock.fastForward(20_000);
+  await valueIs(a, '00:00');
+  await anotherFocus.press('Enter');
+  await valueIs(a, '15:00');
+  await retiredEnd.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  await retiredEnd.dispose();
+  assert.equal(await endFocus.isVisible(), true);
+  await pause(a).press('Enter');
+  await endFocus.press('Space');
+  await confirm(a, 'Focus ended early.');
+  await breakStart.press('Enter');
+  await valueIs(a, '05:00');
+  assert.equal(await time(a).getAttribute('aria-label'), 'Break time remaining');
+  assert.equal(await endFocus.isVisible(), false);
+  await which(a, 'Pause break timer').press('Enter');
+  assert.equal(await endFocus.isVisible(), false);
+  await which(a, 'Reset to focus timer').press('Enter');
+  await valueIs(a, '15:00');
+
   await field(a).fill('1');
   await start(a).press('Enter');
   await valueIs(a, '01:00');
-  await add(a).focus();
+  await endFocus.focus();
   // Advance the real model's monotonic reading without letting the scheduled
   // repaint run, emulating a delayed display callback at the exact expiry.
   await a.evaluate(() => {
     const read = performance.now.bind(performance);
     Object.defineProperty(performance, 'now', { value: () => read() + 60_000 });
   });
-  assert.equal(await add(a).isVisible(), true, 'Old control is still rendered.');
+  assert.equal(await add(a).isVisible(), true, 'The delayed repaint leaves old controls in the DOM.');
+  assert.equal(await endFocus.isVisible(), true);
   await a.keyboard.press('Space');
   await valueIs(a, '00:00');
   await confirm(a, 'Focus session complete.');
+  assert.equal(await endFocus.isVisible(), false);
   const another = which(a, 'Start another focus session');
   assert.equal(await focusIs(another), true);
   assert.equal(await add(a).isVisible(), false);
@@ -218,8 +266,13 @@ try {
   assert.equal(await add(a).isVisible(), true);
   assert.equal(await draft(a).inputValue(), 'Unsaved focus task');
 
+  const endBeforeLock = await endFocus.elementHandle();
+  assert.ok(endBeforeLock);
   await a.locator('a[href="#owner-heading"]').filter({ visible: true }).first().press('Enter');
   await a.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+  await endBeforeLock.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  await endBeforeLock.dispose();
+  assert.equal(await endFocus.isVisible(), false);
   assert.equal(await add(a).isVisible(), false);
   const stale = a.locator('#focus-timer button').filter({ hasText: /^Add 5 minutes$/ });
   assert.equal(await stale.isDisabled(), true);
