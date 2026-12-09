@@ -143,7 +143,8 @@ function wireAgendaDayFilter(content: HTMLElement) {
 }
 
 export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft: DraftTask) => string,
-  prepareBlockDay: (day: string) => string, findStudyBlock: (block: StudyBlock) => string) {
+  prepareBlockDay: (day: string) => string, findStudyBlock: (block: StudyBlock) => string,
+  prepareSlotDay: (day: string) => string) {
   const content = panel.querySelector<HTMLElement>('#weekly-agenda-days');
   const refresh = panel.querySelector<HTMLButtonElement>('#weekly-preferred-refresh');
   const status = panel.querySelector<HTMLElement>('#weekly-preferred-status');
@@ -244,6 +245,18 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
         navigationStatus.textContent = today === localDay(new Date()) ? prepareBlockDay(day.date) : staleDay;
       });
       section.append(heading, plan);
+      if (hours !== null) {
+        const slot = document.createElement('button');
+        slot.type = 'button';
+        slot.textContent = 'Find a slot on this date';
+        slot.setAttribute('aria-label', `${slot.textContent}: ${day.date}`);
+        slot.addEventListener('click', event => {
+          if (!event.isTrusted || loaded !== snapshot || panel.hidden || document.visibilityState !== 'visible' ||
+              !content.contains(slot) || slot.closest('[hidden], [inert]')) return;
+          navigationStatus.textContent = today === localDay(new Date()) ? prepareSlotDay(day.date) : staleDay;
+        });
+        section.append(' ', slot);
+      }
       const minutes = unallocatedPreferredMinutes(day.date, day.blocks, hours, now);
       if (minutes !== null) {
         const estimate = document.createElement('p');
