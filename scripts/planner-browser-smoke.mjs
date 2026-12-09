@@ -6068,6 +6068,12 @@ try {
       const chooser = inspection.getByLabel('Choose an original manual planner copy', { exact: true });
       const clear = inspection.getByRole('button', { name: 'Clear file preview', exact: true });
       const previewRows = inspection.locator('#manual-planner-inspect-deadlines');
+      const copyHours = inspection.getByRole('button', { name: 'Copy hours to planner form', exact: true });
+      const hoursForm = inspectPage.getByRole('form', { name: 'Preferred study hours', exact: true });
+      const hoursStart = hoursForm.getByLabel('Start time', { exact: true });
+      const hoursEnd = hoursForm.getByLabel('End time', { exact: true });
+      const saveHours = hoursForm.getByRole('button', { name: 'Save study hours', exact: true });
+      const inspectTrace = () => inspectPage.evaluate(() => window.plannerInspectionIO);
       const selected = 'synthetic-file-name-not-echoed.json';
       const pick = (buffer = downloadedBytes) => chooser.setInputFiles({ name: selected, mimeType: 'application/json', buffer });
       const rowText = label + ' · Due 2027-03-10 · General · Completed';
@@ -6078,6 +6084,11 @@ try {
         window.plannerInspectionIO = [];
         const open = IDBFactory.prototype.open;
         const transaction = IDBDatabase.prototype.transaction;
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (value, key) {
+          if (this.transaction.db.name === 'symind-browser-drafts') window.plannerInspectionIO.push('put:' + key);
+          return put.call(this, value, key);
+        };
         IDBFactory.prototype.open = function (name, ...args) {
           window.plannerInspectionIO.push('open');
           return open.call(this, name, ...args);
@@ -6097,6 +6108,17 @@ try {
       assert.equal(rendered.includes(id) || rendered.includes(selected), false);
       assert.equal(await chooser.inputValue(), '');
       assert.equal(await inspectPage.locator('#draft-groups').getByText(label, { exact: false }).count(), 0);
+
+      const retiredHours = await copyHours.elementHandle();
+      assert.ok(retiredHours);
+      const encode = copy => Buffer.from(JSON.stringify(copy, null, 2) + '\n', 'utf8');
+      await pick(encode({ ...result, preferredStudyHours: null }));
+      await inspection.getByText('No preferred study hours in the file.', { exact: true }).waitFor();
+      await retiredHours.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      await retiredHours.dispose();
+      assert.equal(await copyHours.isVisible(), false);
+      assert.equal(await hoursStart.inputValue(), '');
+      assert.equal(await hoursEnd.inputValue(), '');
 
       await pick(Buffer.from('{"kind":"foreign","secret":"synthetic-invalid-marker"}'));
       await inspection.getByText('Could not read this copy. Choose an original, unedited export of 512 KiB or less.',
@@ -6124,17 +6146,72 @@ try {
       await previewRows.getByText(rowText, { exact: true }).waitFor();
       assert.deepEqual(await inspectPage.evaluate(() => window.plannerInspectionIO), []);
       assert.deepEqual(localRequests, [], 'Inspection must not contact the Worker, use browser storage or upload a file.');
-      inspectPage.off('request', observeInspection);
       await inspectPage.evaluate(() => { window.dispatchEvent(new PageTransitionEvent('pagehide')); });
       assert.equal(await previewRows.textContent(), '');
       assert.equal(await chooser.inputValue(), '');
       await pick();
       await previewRows.getByText(rowText, { exact: true }).waitFor();
-      await inspectPage.getByRole('button', { name: 'Sign out', exact: true }).click();
+      await inspectPage.setViewportSize({ width: 320, height: 780 });
+      await inspectPage.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+      await assertNarrowOwnerReflow(inspectPage, [inspection]);
+      await inspectContext.setOffline(true);
+      await inspectPage.getByText('Browser offline', { exact: true }).waitFor();
+      const dirtyHours = 'Finish or clear your unsaved study hours first. Nothing was changed.';
+      await hoursStart.fill('11:30');
+      await copyHours.press('Enter');
+      await inspection.getByText(dirtyHours, { exact: true }).waitFor();
+      assert.equal(await hoursStart.inputValue(), '11:30');
+      assert.equal(await hoursEnd.inputValue(), '');
+      await hoursStart.focus();
+      for (let i = 0; i < 3 && !await hoursStart.evaluate(input => input.validity.badInput); i++) {
+        await inspectPage.keyboard.press('ArrowLeft');
+        await inspectPage.keyboard.press('Backspace');
+      }
+      assert.deepEqual(await hoursStart.evaluate(input => [input.value, input.validity.badInput]), ['', true]);
+      await copyHours.press('Enter');
+      await inspection.getByText(dirtyHours, { exact: true }).waitFor();
+      assert.deepEqual(await hoursStart.evaluate(input => [input.value, input.validity.badInput]), ['', true]);
+      await hoursStart.fill('11:30');
+      await hoursStart.fill('');
+      const copiedHours = 'Copied to the Preferred study hours form. Nothing was saved.';
+      await copyHours.press('Enter');
+      await inspection.getByText(copiedHours, { exact: true }).waitFor();
+      await assertFocused(hoursStart);
+      assert.equal(await hoursStart.inputValue(), '14:00');
+      assert.equal(await hoursEnd.inputValue(), '16:00');
+      assert.equal(await inspectPage.locator('#study-slot-form fieldset').isDisabled(), true);
+      assert.deepEqual(await inspectTrace(), []);
+      await saveHours.press('Enter');
+      await hoursForm.getByText('Preferred study hours saved in this browser.', { exact: true }).waitFor();
+      assert.equal(await inspectPage.locator('#study-slot-form fieldset').isEnabled(), true);
+      assert.deepEqual(await inspectTrace(), ['readwrite', 'put:study-hours']);
+      await copyHours.press('Enter');
+      await inspection.getByText('Those study hours are already saved in this browser. Nothing was changed.', { exact: true }).waitFor();
+
+      await pick(encode({ ...result, preferredStudyHours: { start: '12:00', end: '13:00' } }));
+      await inspection.getByText('Preferred study hours in the file: 12:00–13:00.', { exact: true }).waitFor();
+      await copyHours.press('Enter');
+      await inspection.getByText(copiedHours, { exact: true }).waitFor();
+      assert.equal(await hoursStart.inputValue(), '12:00');
+      assert.equal(await hoursEnd.inputValue(), '13:00');
+      assert.deepEqual(await inspectTrace(), ['readwrite', 'put:study-hours']);
+      const staleAfterLock = await copyHours.elementHandle();
+      assert.ok(staleAfterLock);
+      await inspectPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+      await assertOwnerPresentationCleared(inspectPage);
+      await staleAfterLock.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      await staleAfterLock.dispose();
+      assert.equal(await inspectPage.locator('#study-hours-form [name=start]').inputValue(), '');
+      assert.equal(await inspectPage.locator('#study-hours-form [name=end]').inputValue(), '');
+      assert.deepEqual(await inspectTrace(), ['readwrite', 'put:study-hours']);
+      assert.deepEqual(localRequests, []);
+      inspectPage.off('request', observeInspection);
+      await inspectContext.setOffline(false);
+      await inspectPage.getByRole('button', { name: 'Retry sign-out', exact: true }).click();
       await inspectPage.getByText('Signed out.', { exact: true }).waitFor();
       await assertOwnerPresentationCleared(inspectPage);
       assert.deepEqual(blocked, []);
-      console.log('Browser manual planner inspection: actual downloaded file in a fresh browser profile, no storage, no upload and lifecycle cleanup passed.');
+      console.log('Offline browser planner inspection: exact hours handoff, separate save, dirty/partial guards, no network or storage before Save, and stale/Lock cleanup.');
     } finally {
       await inspectContext.close();
     }
