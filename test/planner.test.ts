@@ -9,13 +9,57 @@ import {
 const make = (id: string, dueDate = '2027-03-10', subject = 'Maths') =>
   ({ kind: 'add', input: { id, title: `Practice ${id}`, dueDate, subject } }) as const;
 
+async function changeReviewedStatus(store: Awaited<ReturnType<typeof openDraftStore>>, id: string,
+  kind: 'complete' | 'reopen') {
+  const reviewed = (await store.read()).find(draft => draft.id === id);
+  assert.ok(reviewed);
+  return store.update({ kind, id, reviewed });
+}
+
+test('completion and reopening compare the exact deadline in the write transaction', async () => {
+  const factory = new IDBFactory();
+  const first = await openDraftStore(factory);
+  const second = await openDraftStore(factory);
+  const id = 'shared-review';
+  try {
+    const [initial] = await first.update({ kind: 'add',
+      input: { title: 'Synthetic original', subject: 'Practice', dueDate: '2027-03-11', id } });
+    assert.ok(initial);
+    await second.update({ kind: 'snooze', id, today: '2027-03-10', until: '2027-03-13' });
+    const [snoozed] = await second.read();
+    assert.ok(snoozed);
+    await assert.rejects(first.update({ kind: 'complete', id, reviewed: initial }), /Nothing was changed/);
+    assert.deepEqual(await first.update({ kind: 'reopen', id, reviewed: snoozed }), [snoozed]);
+    assert.deepEqual(await second.read(), [snoozed], 'A no-op reopen must preserve the current snooze.');
+    const [done] = await first.update({ kind: 'complete', id, reviewed: snoozed });
+    assert.ok(done);
+    assert.equal(done.completed, true);
+    assert.equal(done.snoozedUntil, null);
+    assert.deepEqual(await first.update({ kind: 'complete', id, reviewed: done }), [done]);
+    const [revised] = await second.update({ kind: 'edit', id, expected: done,
+      input: { ...done, title: 'Synthetic revised', dueDate: '2027-03-15' } });
+    assert.ok(revised);
+    await assert.rejects(first.update({ kind: 'reopen', id, reviewed: done }), /Nothing was changed/);
+    assert.deepEqual(await second.read(), [revised]);
+    const [reopened] = await first.update({ kind: 'reopen', id, reviewed: revised });
+    assert.ok(reopened);
+    assert.deepEqual(reopened, { ...revised, completed: false });
+    await second.removeReviewed(reopened, () => true);
+    await assert.rejects(first.update({ kind: 'complete', id, reviewed: reopened }), /no longer available/);
+    assert.deepEqual(await second.read(), []);
+  } finally {
+    first.close();
+    second.close();
+  }
+});
+
 test('reviewed backup deadlines append atomically as new open tasks into occupied storage', async () => {
   const factory = new IDBFactory();
   const store = await openDraftStore(factory);
   const other = await openDraftStore(factory);
   try {
     await store.update(make('existing'));
-    await store.update({ kind: 'complete', id: 'existing' });
+    await changeReviewedStatus(store, 'existing', 'complete');
     await store.writeStudyHours({ start: '13:00', end: '14:00' }, null, () => true);
     const block = { id: 'kept', title: 'Kept block', day: '2027-03-08', start: '13:00', end: '14:00' };
     await store.updateStudyBlocks({ kind: 'add', block });
@@ -163,7 +207,7 @@ test('reviewed subject rename changes only the exact bounded named bucket in pla
     await first.update(make('snoozed', '2027-03-12', from));
     await first.update(make('unassigned', '2027-03-13', ''));
     await first.update(make('unrelated', '2027-03-14', 'Language arts'));
-    await first.update({ kind: 'complete', id: 'completed' });
+    await changeReviewedStatus(first, 'completed', 'complete');
     await first.update({ kind: 'snooze', id: 'snoozed', today: '2027-03-10', until: '2027-03-16' });
     const reviewed = (await first.read()).filter(task => task.subject === from);
     const review = { from, to: ' ' + to + ' ', reviewed };
@@ -177,7 +221,7 @@ test('reviewed subject rename changes only the exact bounded named bucket in pla
     await assert.rejects(first.renameSubject(review, () => false), /review is no longer current/);
     await assert.rejects(first.renameSubject({ ...review, reviewed: [reviewed[0]!, reviewed[0]!, reviewed[2]!] }, mayWrite),
       /The reviewed subject changed/);
-    await other.update({ kind: 'complete', id: 'unrelated' });
+    await changeReviewedStatus(other, 'unrelated', 'complete');
 
     const before = await other.read();
     const expected = before.map(task => task.subject === from ? { ...task, subject: to } : task);
@@ -207,7 +251,7 @@ test('a stale affected value, source membership change or newly used destination
     };
 
     const beforeDone = await review();
-    await other.update({ kind: 'complete', id: 'first' });
+    await changeReviewedStatus(other, 'first', 'complete');
     await rejectsWithoutWrite(beforeDone, /The reviewed subject changed/);
     const beforeSnooze = await review();
     await other.update({ kind: 'snooze', id: 'second', today: '2027-03-10', until: '2027-03-16' });
@@ -448,10 +492,10 @@ test('today, upcoming, snoozed, done and subject views keep the original due dat
   assert.deepEqual(tasksForView(saved, '2027-03-10').snoozed.map(task => task.id), ['one']);
   assert.deepEqual(tasksForView(saved, '2027-03-10', 'English').later.map(task => task.id), ['two']);
   assert.equal(tasksForView(saved, '2027-03-11', 'Maths').due[0]?.dueDate, '2027-03-10');
-  const done = await store.update({ kind: 'complete', id: 'one' });
+  const done = await changeReviewedStatus(store, 'one', 'complete');
   assert.equal(tasksForView(done, '2027-03-10').completed[0]?.snoozedUntil, null);
   await assert.rejects(store.update({ kind: 'snooze', id: 'one', today: '2027-03-10', until: '2027-03-11' }), /not completed/);
-  assert.equal((await store.update({ kind: 'reopen', id: 'one' })).find(x => x.id === 'one')?.completed, false);
+  assert.equal((await changeReviewedStatus(store, 'one', 'reopen')).find(x => x.id === 'one')?.completed, false);
   assert.deepEqual((await store.removeReviewed((await store.read()).find(task => task.id === 'one')!, () => true))
     .map(x => x.id), ['two']);
   store.close();
@@ -475,7 +519,7 @@ test('edits keep stable IDs and the latest completion and snooze state', async (
     const second = make('second').input;
     await a.update({ kind: 'add', input: first });
     await a.update({ kind: 'add', input: second });
-    await b.update({ kind: 'complete', id: first.id });
+    await changeReviewedStatus(b, first.id, 'complete');
     await b.update({ kind: 'snooze', id: second.id, today: '2027-03-10', until: '2027-03-11' });
     await a.update({ kind: 'edit', id: first.id, expected: first,
       input: { title: ' Revised first ', subject: ' General ', dueDate: '2027-03-12' } });
@@ -732,7 +776,7 @@ test('reviewed completed cleanup compares the whole batch before deleting only t
     for (const id of ['review-a', 'review-b', 'active', 'snoozed', 'other-subject', 'completed-later']) {
       await first.update(make(id, '2027-03-10', id === 'other-subject' ? 'Other' : 'Maths'));
     }
-    for (const id of ['review-a', 'review-b', 'other-subject']) await first.update({ kind: 'complete', id });
+    for (const id of ['review-a', 'review-b', 'other-subject']) await changeReviewedStatus(first, id, 'complete');
     await first.update({ kind: 'snooze', id: 'snoozed', today: '2027-03-10', until: '2027-03-12' });
     await first.writeStudyHours({ start: '14:00', end: '16:00' }, null, () => true);
     const blocks = await first.updateStudyBlocks({ kind: 'add',
@@ -748,12 +792,12 @@ test('reviewed completed cleanup compares the whole batch before deleting only t
       await assert.rejects(first.removeCompleted(stale), /Nothing was removed/);
       assert.deepEqual(await first.read(), targets);
     }
-    await second.update({ kind: 'reopen', id: 'review-b' });
+    await changeReviewedStatus(second, 'review-b', 'reopen');
     const afterReopen = await second.read();
     await assert.rejects(first.removeCompleted(reviewed), /Nothing was removed/);
     assert.deepEqual(await first.read(), afterReopen);
     await second.removeReviewed(afterReopen.find(task => task.id === 'review-b')!, () => true);
-    await second.update({ kind: 'complete', id: 'completed-later' });
+    await changeReviewedStatus(second, 'completed-later', 'complete');
     const latest = await second.read();
     await assert.rejects(first.removeCompleted(reviewed), /Nothing was removed/);
     assert.deepEqual(await first.read(), latest);
@@ -815,7 +859,7 @@ test('manual planner copy freezes only allowed saved data, and rejects malformed
       blocks: [{ title: block.title, day: block.day, start: block.start, end: block.end }],
       preferredStudyHours: { start: '14:00', end: '16:00' },
     });
-    await other.update({ kind: 'reopen', id: 'copied' });
+    await changeReviewedStatus(other, 'copied', 'reopen');
     assert.equal(JSON.parse(copy.json).deadlines[0].completed, true);
     assert.equal(JSON.parse((await store.prepareManualCopy()).json).deadlines[0].completed, false);
     for (const invalid of [
@@ -899,7 +943,7 @@ test('restores the exact validated copy to a fresh local planner only, without t
     assert.deepEqual(await target.restoreManualCopy(nothing), { kind: 'empty' });
     assert.deepEqual(await keys(), []);
     await source.update(make('restore-completed'));
-    await source.update({ kind: 'complete', id: 'restore-completed' });
+    await changeReviewedStatus(source, 'restore-completed', 'complete');
     await source.update(make('restore-snoozed'));
     await source.update({ kind: 'snooze', id: 'restore-snoozed', today: '2027-03-10', until: '2027-03-11' });
     await source.updateStudyBlocks({ kind: 'add',
