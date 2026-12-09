@@ -49,6 +49,8 @@ function wireStudyHours(panel: HTMLElement, receive: (hours: StudyHours | null) 
     end.value = value?.end ?? '';
   };
 
+  const dirty = () => start.value !== (saved?.start ?? '') || end.value !== (saved?.end ?? '') ||
+    start.validity.badInput || end.validity.badInput;
   const apply = async (value: StudyHours | null) => {
     if (!db || fieldset.disabled || panel.hidden || document.visibilityState !== 'visible') return;
     const attempt = session;
@@ -91,8 +93,18 @@ function wireStudyHours(panel: HTMLElement, receive: (hours: StudyHours | null) 
   return {
     saving: () => saving,
     restoreReady: () => db !== null && !fieldset.disabled && !saving,
-    dirty: () => start.value !== (saved?.start ?? '') || end.value !== (saved?.end ?? '') ||
-      start.validity.badInput || end.validity.badInput,
+    dirty,
+    prepare(value: StudyHours): 'prepared' | 'dirty' | 'unchanged' | 'unavailable' {
+      if (!db || saving || fieldset.disabled || panel.hidden || form.closest('[hidden], [inert]') ||
+          document.visibilityState !== 'visible') return 'unavailable';
+      if (dirty()) return 'dirty';
+      if (saved && saved.start === value.start && saved.end === value.end) return 'unchanged';
+      start.value = value.start;
+      end.value = value.end;
+      status.textContent = 'Times copied from the file. Use Save study hours to keep them.';
+      start.focus();
+      return 'prepared';
+    },
     lockRestore(locked: boolean) { fieldset.disabled = locked || !db || saving; },
     acceptRestore(value: StudyHours | null) { draw(value); receive(value); },
     reset() {
@@ -1024,12 +1036,14 @@ function wirePlannerCopyDetails(
 }
 
 function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlines,
-  prepareBlock: (block: ManualPlannerInspection['blocks'][number]) => string) {
+  prepareBlock: (block: ManualPlannerInspection['blocks'][number]) => string,
+  prepareHours: (hours: StudyHours) => string) {
   const chooser = panel.querySelector<HTMLInputElement>('#manual-planner-inspect-file');
   const dismiss = panel.querySelector<HTMLButtonElement>('#manual-planner-inspect-clear');
   const status = panel.querySelector<HTMLElement>('#manual-planner-inspect-status');
   const result = panel.querySelector<HTMLElement>('#manual-planner-inspect-result');
   const details = wirePlannerCopyDetails(panel, 'manual-planner-inspect');
+  const hoursSummary = result?.querySelector<HTMLElement>('#manual-planner-inspect-hours');
   const selection = panel.querySelector<HTMLFieldSetElement>('#manual-planner-inspect-select');
   const options = panel.querySelector<HTMLElement>('#manual-planner-inspect-options');
   const preview = panel.querySelector<HTMLButtonElement>('#manual-planner-inspect-review-action');
@@ -1037,10 +1051,12 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
   const reviewedRows = panel.querySelector<HTMLElement>('#manual-planner-inspect-review-rows');
   const cancel = panel.querySelector<HTMLButtonElement>('#manual-planner-inspect-review-cancel');
   const confirm = panel.querySelector<HTMLButtonElement>('#manual-planner-inspect-review-confirm');
-  if (!chooser || !dismiss || !status || !result || !details ||
+  if (!chooser || !dismiss || !status || !result || !details || !hoursSummary ||
     !selection || !options || !preview || !reviewPanel || !reviewedRows || !cancel || !confirm) {
     return () => {};
   }
+  const hoursAction = document.createElement('div');
+  hoursSummary.after(hoursAction);
 
   let generation = 0;
   let sending = false;
@@ -1080,6 +1096,7 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
     setSending(false);
     status.textContent = '';
     details.clear();
+    hoursAction.replaceChildren();
   };
 
   const describeDeadline = ({ title, subject, dueDate }: DraftDetails) =>
@@ -1098,6 +1115,19 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
       if (current !== generation || panel.hidden) return;
       const copy = inspectManualPlannerCopy(bytes);
       const blockRows = details.draw(copy);
+      const hours = copy.preferredStudyHours;
+      if (hours) {
+        const draft = document.createElement('button');
+        draft.type = 'button';
+        draft.textContent = 'Copy hours to planner form';
+        draft.setAttribute('aria-describedby', hoursSummary.id);
+        draft.addEventListener('click', event => {
+          if (!event.isTrusted || current !== generation || sending || reviewed || panel.hidden || result.hidden ||
+              document.visibilityState !== 'visible' || !hoursAction.contains(draft) || draft.closest('[hidden], [inert]')) return;
+          status.textContent = prepareHours(hours);
+        });
+        hoursAction.append(draft);
+      }
       copy.blocks.forEach((block, index) => {
         const row = blockRows[index];
         if (!row) return;
@@ -2465,6 +2495,12 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     return outcome === 'prepared' ? 'Copied to the new study block form. Nothing was added.' :
       outcome === 'dirty' ? 'Finish or clear your study block draft first. Nothing was changed.' :
         'The manual study block form is unavailable. Nothing was changed.';
+  }, hours => {
+    const outcome = !store || opening || busy || !agendaTasksReady ? 'unavailable' : studyHours?.prepare(hours);
+    return outcome === 'prepared' ? 'Copied to the Preferred study hours form. Nothing was saved.' :
+      outcome === 'unchanged' ? 'Those study hours are already saved in this browser. Nothing was changed.' :
+        outcome === 'dirty' ? 'Finish or clear your unsaved study hours first. Nothing was changed.' :
+          'The Preferred study hours form is unavailable. Nothing was changed.';
   });
 
   const clearRestore = wireManualPlannerRestore(panel, async bytes => {
