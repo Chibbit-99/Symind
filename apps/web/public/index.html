@@ -546,10 +546,21 @@
             Unsaved inputs, calendar files and connected sources are excluded. This does not restore or sync data or back up the desktop archive.</p>
           <div class="draft-controls">
             <button id="manual-planner-copy-prepare" type="button" aria-describedby="manual-planner-copy-help" disabled>Prepare local copy</button>
-            <a id="manual-planner-copy-download" download="symind-manual-planner.json" hidden>Download reviewed JSON copy</a>
+            <a id="manual-planner-copy-download" download="symind-manual-planner.json" hidden>Download prepared JSON copy</a>
             <button id="manual-planner-copy-cancel" type="button" hidden>Discard prepared copy</button>
           </div>
           <p id="manual-planner-copy-status" role="status"></p>
+          <details id="manual-planner-copy-preview" hidden>
+            <summary>Review what this copy contains</summary>
+            <p>The preview shows up to ten deadlines and ten study blocks. The download includes the full prepared copy.</p>
+            <p id="manual-planner-copy-hours"></p>
+            <h4>Deadlines in the copy</h4>
+            <ul id="manual-planner-copy-deadlines"></ul>
+            <p id="manual-planner-copy-more-deadlines"></p>
+            <h4>Study blocks in the copy</h4>
+            <ul id="manual-planner-copy-blocks"></ul>
+            <p id="manual-planner-copy-more-blocks"></p>
+          </details>
         </section>
         <section id="manual-planner-inspect" aria-labelledby="manual-planner-inspect-heading">
           <h3 id="manual-planner-inspect-heading">Inspect a manual planner JSON copy</h3>
