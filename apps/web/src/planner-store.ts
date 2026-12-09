@@ -11,9 +11,8 @@ export type DraftInput = DraftDetails & Pick<DraftTask, 'id'>;
 export type DraftChange =
   | { kind: 'add'; input: DraftInput }
   | { kind: 'edit'; id: string; expected: DraftDetails; input: DraftDetails }
-  | { kind: 'complete' | 'reopen'; id: string; reviewed: DraftTask }
-  | { kind: 'unsnooze'; id: string }
-  | { kind: 'snooze'; id: string; until: string; today: string };
+  | { kind: 'complete' | 'reopen' | 'unsnooze'; id: string; reviewed: DraftTask }
+  | { kind: 'snooze'; id: string; reviewed: DraftTask; until: string; today: string };
 export const MAX_DRAFTS = 200;
 export const MAX_DEADLINES_FROM_COPY = 5;
 export type StudyHours = { start: string; end: string };
@@ -222,6 +221,13 @@ function apply(drafts: DraftTask[], change: DraftChange): DraftTask[] {
   }
   const task = drafts.find(draft => draft.id === change.id);
   if (!task) throw new Error('That draft is no longer available. Refresh the list.');
+  if (change.kind !== 'edit') {
+    const { reviewed } = change;
+    if (reviewed.id !== task.id || drafts.filter(draft => draft.id === task.id).length !== 1 ||
+      !sameDraftDetails(task, reviewed) || task.completed !== reviewed.completed || task.snoozedUntil !== reviewed.snoozedUntil) {
+      throw new Error('This deadline changed in another tab. Nothing was changed. Reload and try again.');
+    }
+  }
   let next: DraftTask;
   if (change.kind === 'edit') {
     if (!sameDraftDetails(task, change.expected)) {
@@ -231,11 +237,6 @@ function apply(drafts: DraftTask[], change: DraftChange): DraftTask[] {
     if (sameDraftDetails(task, details)) return drafts;
     next = { ...task, ...details };
   } else if (change.kind === 'complete' || change.kind === 'reopen') {
-    const { reviewed } = change;
-    if (reviewed.id !== task.id || drafts.filter(draft => draft.id === task.id).length !== 1 ||
-      !sameDraftDetails(task, reviewed) || task.completed !== reviewed.completed || task.snoozedUntil !== reviewed.snoozedUntil) {
-      throw new Error('This deadline changed in another tab. Nothing was changed. Reload and try again.');
-    }
     const completed = change.kind === 'complete';
     if (task.completed === completed) return drafts;
     next = { ...task, completed, snoozedUntil: null };
@@ -243,8 +244,10 @@ function apply(drafts: DraftTask[], change: DraftChange): DraftTask[] {
     if (task.completed || !isLocalDay(change.today) || !isLocalDay(change.until) || change.until <= change.today) {
       throw new Error('Choose a future day for a draft that is not completed.');
     }
+    if (task.snoozedUntil === change.until) return drafts;
     next = { ...task, snoozedUntil: change.until };
   } else {
+    if (task.snoozedUntil === null) return drafts;
     next = { ...task, snoozedUntil: null };
   }
   return drafts.map(draft => draft.id === task.id ? next : draft);
