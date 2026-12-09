@@ -7953,7 +7953,9 @@ try {
     assert.equal(await copyFields.count(), 0);
     assert.equal(await copyLink.getAttribute('href'), null);
     await practiceButton.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
-    assert.equal(await quizPrompt.textContent(), '');
+    const lockedPrompt = page.locator('#quick-review-prompt');
+    assert.equal(await lockedPrompt.isVisible(), false);
+    assert.equal(await lockedPrompt.textContent(), '');
     assert.equal(await practiceButton.isDisabled(), true);
     assert.equal(seenDownloads, 1);
     assert.equal(await page.evaluate(() => window.editedReviewWebStorage), 0);
