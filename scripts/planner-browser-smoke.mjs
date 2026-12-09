@@ -6073,6 +6073,17 @@ try {
       const hoursStart = hoursForm.getByLabel('Start time', { exact: true });
       const hoursEnd = hoursForm.getByLabel('End time', { exact: true });
       const saveHours = hoursForm.getByRole('button', { name: 'Save study hours', exact: true });
+      const slotSearch = inspectPage.getByRole('form', { name: 'Study slot search', exact: true });
+      const findSlot = slotSearch.getByRole('button', { name: 'Find slot', exact: true });
+      const slotStatus = inspectPage.locator('#study-slot-status');
+      const slotFieldsetDisabled = () => slotSearch.locator('fieldset').evaluate(fieldset => fieldset.disabled);
+      const noSavedHours = 'Save preferred study hours above to search for a slot.';
+      const expectNoSavedHours = async () => {
+        await slotStatus.getByText(noSavedHours, { exact: true }).waitFor();
+        // Playwright's disabled-state helper tests native inputs/buttons and their fieldset ancestor, not the fieldset itself.
+        assert.equal(await slotFieldsetDisabled(), true);
+        assert.equal(await findSlot.isDisabled(), true);
+      };
       const inspectTrace = () => inspectPage.evaluate(() => window.plannerInspectionIO);
       const selected = 'synthetic-file-name-not-echoed.json';
       const pick = (buffer = downloadedBytes) => chooser.setInputFiles({ name: selected, mimeType: 'application/json', buffer });
@@ -6156,6 +6167,7 @@ try {
       await assertNarrowOwnerReflow(inspectPage, [inspection]);
       await inspectContext.setOffline(true);
       await inspectPage.getByText('Browser offline', { exact: true }).waitFor();
+      await expectNoSavedHours();
       const dirtyHours = 'Finish or clear your unsaved study hours first. Nothing was changed.';
       await hoursStart.fill('11:30');
       await copyHours.press('Enter');
@@ -6179,11 +6191,13 @@ try {
       await assertFocused(hoursStart);
       assert.equal(await hoursStart.inputValue(), '14:00');
       assert.equal(await hoursEnd.inputValue(), '16:00');
-      assert.equal(await inspectPage.locator('#study-slot-form fieldset').isDisabled(), true);
+      await expectNoSavedHours();
       assert.deepEqual(await inspectTrace(), []);
       await saveHours.press('Enter');
       await hoursForm.getByText('Preferred study hours saved in this browser.', { exact: true }).waitFor();
-      assert.equal(await inspectPage.locator('#study-slot-form fieldset').isEnabled(), true);
+      assert.equal(await slotStatus.textContent(), '');
+      assert.equal(await slotFieldsetDisabled(), false);
+      assert.equal(await findSlot.isEnabled(), true);
       assert.deepEqual(await inspectTrace(), ['readwrite', 'put:study-hours']);
       await copyHours.press('Enter');
       await inspection.getByText('Those study hours are already saved in this browser. Nothing was changed.', { exact: true }).waitFor();
