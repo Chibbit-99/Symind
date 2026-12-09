@@ -4811,6 +4811,147 @@ try {
   }
 
 
+  const editRecoveryContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC',
+    viewport: { width: 320, height: 780 } });
+  try {
+    await editRecoveryContext.route('**/*', route =>
+      new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    const left = await editRecoveryContext.newPage();
+    left.setDefaultTimeout(8_000);
+    await left.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
+    await left.goto(origin);
+    await left.getByLabel('Owner access token').fill(token);
+    await left.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+    const openEdit = (tab, name) => tab.getByRole('button', { name: 'Edit: ' + name, exact: true });
+    const editor = tab => tab.getByRole('form', { name: 'Edit a manual deadline', exact: true });
+    const save = tab => editor(tab).getByRole('button', { name: 'Save changes', exact: true });
+    const title = tab => editor(tab).getByLabel('Title', { exact: true });
+    const subject = tab => editor(tab).getByLabel('Subject (optional)', { exact: true });
+    const due = tab => editor(tab).getByLabel('Due date', { exact: true });
+    const formAdd = tab => tab.getByRole('form', { name: 'Add a manual deadline', exact: true });
+    const add = async (tab, name) => {
+      await formAdd(tab).getByLabel('Title', { exact: true }).fill(name);
+      await formAdd(tab).getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
+      await openEdit(tab, name).waitFor();
+    };
+    const original = 'Synthetic deadline for edit recovery';
+    const proposed = 'Synthetic proposed deadline';
+    const removed = 'Synthetic deleted and recreated deadline';
+    await add(left, original);
+    await add(left, removed);
+    const right = await editRecoveryContext.newPage();
+    right.setDefaultTimeout(8_000);
+    await right.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
+    await right.goto(origin);
+    await openEdit(right, original).waitFor();
+    await right.locator('#calendar-saved-meta').getByText('No calendar saved in this browser.', { exact: true }).waitFor();
+    await left.locator('#calendar-saved-meta').getByText('No calendar saved in this browser.', { exact: true }).waitFor();
+    await editRecoveryContext.setOffline(true);
+    await left.getByText('Browser offline', { exact: true }).waitFor();
+    const requests = [];
+    for (const tab of [left, right]) tab.on('request', request => requests.push(request.method()));
+    await left.evaluate(() => {
+      window.recoveryTrace = [];
+      const tx = IDBDatabase.prototype.transaction;
+      const put = IDBObjectStore.prototype.put;
+      IDBDatabase.prototype.transaction = function (store, mode, options) {
+        if (this.name === 'symind-browser-drafts') window.recoveryTrace.push(mode);
+        return tx.call(this, store, mode, options);
+      };
+      IDBObjectStore.prototype.put = function (value, key) {
+        if (this.transaction.db.name === 'symind-browser-drafts') window.recoveryTrace.push('put');
+        return put.call(this, value, key);
+      };
+    });
+    const trace = () => left.evaluate(() => window.recoveryTrace);
+    const activate = async tab => {
+      await tab.bringToFront();
+      await tab.waitForFunction(() => document.visibilityState === 'visible');
+    };
+    await activate(left);
+    await openEdit(left, original).press('Enter');
+    await title(left).fill(proposed);
+    await subject(left).fill('Synthetic proposed subject');
+    await due(left).fill('2027-03-20');
+    const exactDraft = () => Promise.all([title(left).inputValue(), subject(left).inputValue(), due(left).inputValue()]);
+    const expectedDraft = [proposed, 'Synthetic proposed subject', '2027-03-20'];
+    const review = editor(left).getByRole('button', { name: 'Review saved deadline', exact: true });
+    const summary = left.locator('#draft-edit-review-summary');
+
+    await activate(right);
+    await openEdit(right, original).press('Enter');
+    await subject(right).fill('Synthetic saved subject');
+    await due(right).fill('2027-03-14');
+    await save(right).press('Enter');
+    await right.getByText('Deadline updated in this browser.', { exact: true }).waitFor();
+    await right.getByRole('button', { name: 'Snooze until tomorrow: ' + original, exact: true }).press('Enter');
+    await right.getByRole('button', { name: 'Unsnooze: ' + original, exact: true }).waitFor();
+    await activate(left);
+    await save(left).press('Enter');
+    await review.waitFor();
+    await assertFocused(review);
+    assert.equal(await save(left).isDisabled(), true);
+    assert.deepEqual(await exactDraft(), expectedDraft);
+    assert.deepEqual(await trace(), ['readwrite']);
+    await review.press('Enter');
+    await summary.getByText('Current saved deadline: ' + original + ' · Due 2027-03-14 · Synthetic saved subject.', { exact: true }).waitFor();
+    await assertFocused(title(left));
+    assert.equal(await save(left).isDisabled(), false);
+    assert.deepEqual(await exactDraft(), expectedDraft);
+    assert.deepEqual(await trace(), ['readwrite', 'readonly']);
+    await left.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    await assertNarrowOwnerReflow(left, [editor(left), summary]);
+    await left.evaluate(() => { document.documentElement.style.fontSize = ''; });
+
+    await activate(right);
+    await openEdit(right, original).press('Enter');
+    await due(right).fill('2027-03-15');
+    await save(right).press('Enter');
+    await right.getByText('Deadline updated in this browser.', { exact: true }).waitFor();
+    await activate(left);
+    await save(left).press('Enter');
+    await review.waitFor();
+    assert.equal(await summary.isVisible(), false);
+    assert.deepEqual(await exactDraft(), expectedDraft);
+    assert.deepEqual(await trace(), ['readwrite', 'readonly', 'readwrite']);
+    await review.press('Enter');
+    await summary.getByText('Current saved deadline: ' + original + ' · Due 2027-03-15 · Synthetic saved subject.', { exact: true }).waitFor();
+    assert.deepEqual(await trace(), ['readwrite', 'readonly', 'readwrite', 'readonly']);
+    assert.deepEqual(await exactDraft(), expectedDraft);
+    await save(left).press('Enter');
+    await left.getByRole('button', { name: 'Unsnooze: ' + proposed, exact: true }).waitFor();
+    await assertFocused(openEdit(left, proposed));
+    assert.deepEqual(await trace(), ['readwrite', 'readonly', 'readwrite', 'readonly', 'readwrite', 'put']);
+
+    await openEdit(left, removed).press('Enter');
+    await title(left).fill('Do not overwrite recreated copy');
+    await activate(right);
+    const dialog = right.waitForEvent('dialog').then(prompt => prompt.accept());
+    await Promise.all([dialog, right.getByRole('button', { name: 'Remove: ' + removed, exact: true }).press('Enter')]);
+    await right.getByText('Draft removed from this browser.', { exact: true }).waitFor();
+    await add(right, removed);
+    await activate(left);
+    await save(left).press('Enter');
+    await review.waitFor();
+    await review.press('Enter');
+    await left.getByText('The saved deadline is no longer available. Nothing was saved. Cancel to close the editor.', { exact: true }).waitFor();
+    await assertFocused(editor(left).getByRole('button', { name: 'Cancel edit', exact: true }));
+    assert.equal(await save(left).isDisabled(), true);
+    assert.equal(await title(left).inputValue(), 'Do not overwrite recreated copy');
+    assert.deepEqual(await trace(), ['readwrite', 'readonly', 'readwrite', 'readonly', 'readwrite', 'put', 'readwrite', 'readonly']);
+    assert.equal(await openEdit(right, removed).isVisible(), true);
+    assert.equal(await openEdit(right, 'Do not overwrite recreated copy').count(), 0);
+
+    await left.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await assertOwnerPresentationCleared(left);
+    assert.equal(await summary.textContent(), '');
+    assert.equal(await left.locator('#draft-edit-form [name=title]').inputValue(), '');
+    assert.deepEqual(requests, []);
+    console.log('Offline Chromium deadline-edit recovery: reviewed exact local identity, kept proposed entries, explicit write only, repeated conflict, same-title replacement and Lock.');
+  } finally {
+    await editRecoveryContext.close();
+  }
+
   const removeContext = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
   try {
     await removeContext.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
