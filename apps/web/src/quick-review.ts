@@ -311,6 +311,8 @@ export function wireQuickReview() {
   const cancelFile = files?.querySelector<HTMLButtonElement>('#quick-review-file-cancel');
   const fileStatus = files?.querySelector<HTMLElement>('#quick-review-file-status');
   const editFile = files?.querySelector<HTMLButtonElement>('#quick-review-file-edit');
+  const editSelected = files?.querySelector<HTMLButtonElement>('#quick-review-file-edit-selected');
+  const selectedCopyWarning = files?.querySelector<HTMLElement>('#quick-review-selected-copy-warning');
   const copyEditor = files?.querySelector<HTMLElement>('#quick-review-copy-editor');
   const copyFields = copyEditor?.querySelector<HTMLElement>('#quick-review-copy-fields');
   const practiceCopy = copyEditor?.querySelector<HTMLButtonElement>('#quick-review-copy-practice');
@@ -322,8 +324,8 @@ export function wireQuickReview() {
       !recallNext || !feedback || !hint || !revealHint || !answer || !reveal || !defer || !scoring || !got ||
       !needsPractice || !clear || !retry || !missedFile || !prepareMissed || !downloadMissed || !missedStatus ||
       !files || !prepareFile || !download || !fileInput || !startFile || !range || !rangeControls || !rangeStatus ||
-      !cancelFile || !fileStatus || !editFile || !copyEditor || !copyFields || !practiceCopy || !prepareCopy ||
-      !discardCopy || !copyDownload) return (_visible: boolean) => {};
+      !cancelFile || !fileStatus || !editFile || !editSelected || !selectedCopyWarning || !copyEditor || !copyFields ||
+      !practiceCopy || !prepareCopy || !discardCopy || !copyDownload) return (_visible: boolean) => {};
 
   const recallPrevious = document.createElement('button');
   recallPrevious.type = 'button';
@@ -444,6 +446,8 @@ export function wireQuickReview() {
   const reflectFileSelection = (selected: readonly Card[] | null) => {
     startFile.disabled = startFile.hidden || review !== null || !selected?.length;
     const count = imported?.cards.length ?? 0;
+    const canEditSubset = fileToolsAvailable() && !startFile.disabled && selected !== null && selected.length < count;
+    editSelected.disabled = editSelected.hidden = selectedCopyWarning.hidden = !canEditSubset;
     const message = range.hidden ? '' : selected === null ? 'First card must be on or before last card.' :
       selected.length ? `${selected.length} of ${count} cards selected.` : 'No cards selected. Keep at least one card to start.';
     if (rangeStatus.textContent !== message) rangeStatus.textContent = message;
@@ -861,9 +865,7 @@ export function wireQuickReview() {
     if (selected?.length) start(selected);
     else drawFiles();
   });
-  editFile.addEventListener('click', () => {
-    if (!fileToolsAvailable() || !editorClean() || editingCopy() || loading || !imported) return;
-    const cards = imported.cards;
+  const openCopyEditor = (cards: readonly Card[], selectedOnly = false) => {
     clearFiles();
     for (const [index, item] of cards.entries()) {
       const group = document.createElement('fieldset');
@@ -890,8 +892,22 @@ export function wireQuickReview() {
       copyFields.append(group);
     }
     drawFiles();
-    fileStatus.textContent = `Editing a copy of ${cards.length} card(s). The original file is unchanged.`;
+    const scope = selectedOnly ? ' selected' : '';
+    fileStatus.textContent = `Editing a copy of ${cards.length}${scope} card(s). The original file is unchanged.`;
     copyInputs[0]?.prompt.focus();
+  };
+  editFile.addEventListener('click', () => {
+    if (!fileToolsAvailable() || !editorClean() || editingCopy() || loading || !imported) return;
+    openCopyEditor(imported.cards);
+  });
+  editSelected.addEventListener('click', event => {
+    const source = imported;
+    if (!event.isTrusted || editSelected.disabled || !files.contains(editSelected) ||
+        editSelected.closest('[hidden], [inert]') || !fileToolsAvailable() || !editorClean() ||
+        editingCopy() || loading || !source) return;
+    const cards = selectedFileCards();
+    if (!cards?.length || cards.length >= source.cards.length) { drawFiles(); return; }
+    openCopyEditor(cards, true);
   });
   copyFields.addEventListener('input', () => {
     if (!fileToolsAvailable() || !editingCopy() || !downloadUrl) return;
