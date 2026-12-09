@@ -893,12 +893,15 @@ function wireManualPlannerCopy(panel: HTMLElement) {
   const cancel = panel.querySelector<HTMLButtonElement>('#manual-planner-copy-cancel');
   const download = panel.querySelector<HTMLAnchorElement>('#manual-planner-copy-download');
   const status = panel.querySelector<HTMLElement>('#manual-planner-copy-status');
-  if (!prepare || !cancel || !download || !status) return (_store: PlannerStore | null) => {};
+  const preview = panel.querySelector<HTMLDetailsElement>('#manual-planner-copy-preview');
+  const details = wirePlannerCopyDetails(panel, 'manual-planner-copy');
+  if (!prepare || !cancel || !download || !status || !preview || !details) return (_store: PlannerStore | null) => {};
 
   let store: PlannerStore | null = null;
   let generation = 0;
   let preparing = false;
   let objectUrl: string | undefined;
+  let inspection: ManualPlannerInspection | undefined;
   const clear = () => {
     generation++;
     preparing = false;
@@ -908,9 +911,17 @@ function wireManualPlannerCopy(panel: HTMLElement) {
     download.removeAttribute('href');
     download.hidden = true;
     cancel.hidden = true;
+    inspection = undefined;
+    preview.hidden = true;
+    preview.open = false;
+    details.clear();
     prepare.disabled = !store;
     status.textContent = '';
   };
+  preview.addEventListener('toggle', () => {
+    if (inspection && preview.open && !preview.closest('[hidden], [inert]')) details.draw(inspection);
+    else details.clear();
+  });
   prepare.addEventListener('click', async () => {
     if (!store || panel.hidden || prepare.disabled || preparing) return;
     clear();
@@ -922,12 +933,15 @@ function wireManualPlannerCopy(panel: HTMLElement) {
     try {
       const copy = await store.prepareManualCopy();
       if (current !== generation || panel.hidden) return;
-      objectUrl = URL.createObjectURL(new Blob([copy.json], { type: 'application/json' }));
+      const bytes = new TextEncoder().encode(copy.json);
+      inspection = inspectManualPlannerCopy(bytes);
+      objectUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/json' }));
       download.href = objectUrl;
       download.hidden = false;
+      preview.hidden = false;
       status.textContent = `Prepared ${copy.deadlines} manual deadline(s), ${copy.blocks} study block(s) and ` +
         (copy.hasPreferredHours ? 'saved preferred hours.' : 'no saved preferred hours.') +
-        ' Download the reviewed copy or discard it. Later edits will not change this copy.';
+        ' Review the contents, download the prepared copy, or discard it. Later edits will not change this copy.';
     } catch {
       if (current !== generation || panel.hidden) return;
       clear();
@@ -965,7 +979,9 @@ function renderPlannerCopyRows(items: string[]) {
   });
 }
 
-function wirePlannerCopyDetails(panel: HTMLElement, prefix: 'manual-planner-inspect' | 'manual-planner-restore') {
+function wirePlannerCopyDetails(
+  panel: HTMLElement, prefix: 'manual-planner-copy' | 'manual-planner-inspect' | 'manual-planner-restore',
+) {
   const hours = panel.querySelector<HTMLElement>(`#${prefix}-hours`);
   const deadlines = panel.querySelector<HTMLElement>(`#${prefix}-deadlines`);
   const blocks = panel.querySelector<HTMLElement>(`#${prefix}-blocks`);
