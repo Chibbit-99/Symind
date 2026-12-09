@@ -139,7 +139,14 @@ try {
   await swap.uncheck();
   await empty({ hidden: false });
   await show(2);
+  const oldChoice = await rows.first().getByRole('checkbox').elementHandle();
+  assert.ok(oldChoice);
+  await rows.first().getByRole('checkbox').press('Space');
+  await range.getByText('1 of 4 cards selected.', { exact: true }).waitFor();
   await chooseReplacement();
+  await range.getByText('3 of 3 cards selected.', { exact: true }).waitFor();
+  await oldChoice.evaluate(input => input.click());
+  await oldChoice.dispose();
   await range.getByText('3 of 3 cards selected.', { exact: true }).waitFor();
   await empty({ hidden: false });
   assert.doesNotMatch(await tools.innerHTML(), /Question A\d|Answer A\d|Hint A\d|literal/);
@@ -169,6 +176,52 @@ try {
   await chooseOriginal();
   await range.getByText('4 of 4 cards selected.', { exact: true }).waitFor();
   await show(1);
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+  for (const [index, item] of authored.entries()) {
+    const checkbox = rows.nth(index).getByRole('checkbox', { name: `Keep card ${index + 1}: ${item.prompt}`, exact: true });
+    assert.equal(await checkbox.isChecked(), true);
+    await checkbox.press('Space');
+    assert.equal(await checkbox.evaluate(control => control === document.activeElement &&
+      control.matches(':focus-visible')), true);
+  }
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await range.getByText('No cards selected. Keep at least one card to start.', { exact: true }).waitFor();
+  assert.equal(await start.isDisabled(), true);
+  assert.equal(await prompt.textContent(), '');
+  await rows.nth(2).getByRole('checkbox').press('Space');
+  await rows.nth(0).getByRole('checkbox').press('Space');
+  await range.getByText('2 of 4 cards selected.', { exact: true }).waitFor();
+  await swap.check();
+  await empty({ hidden: true });
+  await range.getByText('2 of 4 cards selected.', { exact: true }).waitFor();
+  await swap.uncheck();
+  await show(1);
+  assert.equal(await rows.nth(1).getByRole('checkbox').isChecked(), false);
+  assert.equal(await rows.nth(2).getByRole('checkbox').isChecked(), true);
+  assert.doesNotMatch(await tools.innerHTML(), /Answer A\d|Hint A\d/);
+  assert.equal(await prompt.textContent(), '', 'Checking cards never starts the review.');
+  await start.press('Enter');
+  await empty({ hidden: true });
+  assert.equal(await prompt.textContent(), 'Question A1');
+  assert.equal(await answer.textContent(), '');
+  await panel.getByRole('button', { name: 'Reveal answer', exact: true }).press('Enter');
+  assert.equal(await answer.textContent(), 'Answer A1');
+  await panel.getByRole('button', { name: 'Got it', exact: true }).press('Enter');
+  assert.equal(await prompt.textContent(), 'Question A3', 'Card 2 was skipped; check order does not change file order.');
+  assert.equal(await answer.textContent(), '');
+  await panel.getByRole('button', { name: 'Reveal answer', exact: true }).press('Enter');
+  assert.equal(await answer.textContent(), 'Answer A3');
+  await panel.getByRole('button', { name: 'Got it', exact: true }).press('Enter');
+  await panel.getByText('Review complete. Got it: 2. Needs practice: 0.', { exact: true }).waitFor();
+  await panel.getByRole('button', { name: 'Start over', exact: true }).press('Enter');
+  await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+
+  await openTools.press('Enter');
+  await chooseOriginal();
+  await range.getByText('4 of 4 cards selected.', { exact: true }).waitFor();
+  await show(1);
+  await rows.first().getByRole('checkbox').press('Space');
+  await range.getByText('3 of 4 cards selected.', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
   await page.getByText(/This tab is locked locally/).waitFor();
   const lockedDisclosure = await preview.evaluate(async details => {
@@ -196,12 +249,12 @@ try {
   assert.deepEqual(lockedDisclosure, { before: closed, canceled: true, sameTask: closed, nextTask: closed });
   await empty({ hidden: true });
   assert.equal(await prompt.textContent(), '');
-  assert.deepEqual(await reads(), ['original.json', 'replacement.tsv', 'replacement.tsv', 'original.json']);
+  assert.deepEqual(await reads(), ['original.json', 'replacement.tsv', 'replacement.tsv', 'original.json', 'original.json']);
   assert.deepEqual(await page.evaluate(() => globalThis.questionPreviewStorageCalls), []);
   assert.deepEqual(requests, []);
   assert.deepEqual(blocked, []);
   assert.deepEqual(errors, []);
-  console.log('Offline Chromium selected Quick Review questions: literal numbered prompts, no answers/hints, optional keyboard/pointer disclosure, invalid/swap/replace/close/start/lock guards with same-task closed-state proof and no extra file/network/storage calls.');
+  console.log('Offline Chromium selected Quick Review questions: literal numbered prompts, optional non-adjacent card choice, no answers/hints, keyboard/pointer disclosure, invalid/swap/replace/close/start/lock guards with same-task closed-state proof and no extra file/network/storage calls.');
 } finally {
   await browser.close();
 }
