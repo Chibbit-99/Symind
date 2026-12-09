@@ -9,9 +9,10 @@ const QUICK_FOCUS_DURATIONS = [5, 15, DEFAULT_FOCUS_MINUTES] as const;
 type FocusPhase = 'ready' | 'running' | 'paused' | 'complete';
 type TimerKind = 'focus' | 'break';
 type FocusState = { phase: FocusPhase; remainingMs: number; minutes: number };
+const canEndFocusEarly = (kind: TimerKind, state: FocusState) =>
+  kind === 'focus' && (state.phase === 'running' || state.phase === 'paused');
 const canExtendFocus = (kind: TimerKind, state: FocusState) =>
-  kind === 'focus' && (state.phase === 'running' || state.phase === 'paused') &&
-  state.minutes + FOCUS_EXTENSION_MINUTES <= MAX_FOCUS_MINUTES;
+  canEndFocusEarly(kind, state) && state.minutes + FOCUS_EXTENSION_MINUTES <= MAX_FOCUS_MINUTES;
 
 export function createFocusTimer(now: () => number) {
   let kind: TimerKind = 'focus';
@@ -20,6 +21,7 @@ export function createFocusTimer(now: () => number) {
   let remainingMs = minutes * minuteMs;
   let deadline: number | null = null;
   let phase: FocusPhase = 'ready';
+  let endedEarly = false;
 
   const read = (at: number): FocusState => {
     if (deadline !== null) {
@@ -42,6 +44,7 @@ export function createFocusTimer(now: () => number) {
     remainingMs = minutes * minuteMs;
     deadline = null;
     phase = 'ready';
+    endedEarly = false;
   }
 
   return {
@@ -64,6 +67,15 @@ export function createFocusTimer(now: () => number) {
       if (deadline !== null) deadline += addedMs;
       return true;
     },
+    endedFocusEarly: () => endedEarly,
+    endFocusEarly() {
+      if (!canEndFocusEarly(kind, read(now()))) return false;
+      remainingMs = 0;
+      deadline = null;
+      phase = 'complete';
+      endedEarly = true;
+      return true;
+    },
     startBreak(nextMinutes: number) {
       const at = now();
       if (kind !== 'focus' || read(at).phase !== 'complete') return false;
@@ -71,6 +83,7 @@ export function createFocusTimer(now: () => number) {
         throw new Error('Choose a whole number from 1 to 30 minutes.');
       }
       kind = 'break';
+      endedEarly = false;
       minutes = nextMinutes;
       remainingMs = minutes * minuteMs;
       deadline = at + remainingMs;
@@ -111,12 +124,16 @@ export function wireFocusTimer() {
   }
 
   const timer = createFocusTimer(() => performance.now());
+  const preventRepeatedActivation = (event: KeyboardEvent) => {
+    if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+  };
   const extend = document.createElement('button');
   extend.type = 'button';
   extend.textContent = 'Add 5 minutes';
   extend.hidden = true;
   extend.disabled = true;
   reset.before(extend);
+  let endFocus: HTMLButtonElement | undefined;
   const quickDurations = document.createElement('div');
   quickDurations.className = 'draft-controls';
   quickDurations.setAttribute('role', 'group');
@@ -174,15 +191,38 @@ export function wireFocusTimer() {
     breakForm.hidden = panel.hidden || !complete || resting;
     extend.hidden = panel.hidden || !canExtendFocus(timer.kind(), state);
     extend.disabled = extend.hidden;
+    const priorEnd = endFocus;
+    const showEnd = !panel.hidden && canEndFocusEarly(timer.kind(), state);
+    if (!showEnd) {
+      endFocus?.remove();
+      endFocus = undefined;
+    } else if (!endFocus) {
+      // A finished or locked session retires its control rather than reusing it on restart.
+      const finish = document.createElement('button');
+      finish.type = 'button';
+      finish.textContent = 'End focus early';
+      finish.addEventListener('keydown', preventRepeatedActivation);
+      finish.addEventListener('click', event => {
+        if (!event.isTrusted || endFocus !== finish || !form.contains(finish) || finish.closest('[hidden], [inert]') ||
+            document.visibilityState !== 'visible') return;
+        timer.endFocusEarly();
+        draw();
+      });
+      endFocus = finish;
+      reset.after(finish);
+    }
     if (!panel.hidden) {
-      if (focusedControl === extend && extend.hidden) (running ? pause : start).focus();
+      if (focusedControl === priorEnd && !showEnd) start.focus();
+      else if (focusedControl === extend && extend.hidden) (running ? pause : start).focus();
       else if (focusedControl === pause && pause.disabled) start.focus();
       else if ((focusedControl === start && start.disabled) ||
           (breakForm.hidden && breakForm.contains(focusedControl))) {
         (running ? pause : start).focus();
       }
     }
-    const announcement = complete ? (resting ? 'Break complete.' : 'Focus session complete.') : '';
+    const announcement = complete
+      ? resting ? 'Break complete.' : timer.endedFocusEarly() ? 'Focus ended early.' : 'Focus session complete.'
+      : '';
     if (status.textContent !== announcement) status.textContent = announcement;
     // Stop display updates on hidden tabs. On return, derive elapsed time
     // from the clock, not from how often a browser happened to run a callback.
@@ -197,6 +237,8 @@ export function wireFocusTimer() {
     timer.reset(minutes.valueAsNumber);
     draw();
   });
+  // Ending a session moves keyboard focus here; held Enter must not start a new one.
+  start.addEventListener('keydown', preventRepeatedActivation);
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (panel.hidden || start.disabled || !minutes.validity.valid) return;
