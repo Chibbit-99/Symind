@@ -1851,9 +1851,9 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
           if (rowCanAct(edit, task.id)) openEdit(task);
         });
         controls.append(edit);
-        if (task.completed) control('Reopen', { kind: 'reopen', id: task.id });
+        if (task.completed) control('Reopen', { kind: 'reopen', id: task.id, reviewed: task });
         else {
-          control('Mark done', { kind: 'complete', id: task.id });
+          control('Mark done', { kind: 'complete', id: task.id, reviewed: task });
           if (key === 'snoozed') control('Unsnooze', { kind: 'unsnooze', id: task.id });
           else control('Snooze until tomorrow', () => {
             const now = new Date();
