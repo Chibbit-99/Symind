@@ -395,7 +395,9 @@ export function wireQuickReview() {
   questionSummary.textContent = 'Preview selected questions';
   const questionList = document.createElement('ol');
   questionList.setAttribute('aria-label', 'Selected questions in file order');
-  questionPreview.append(questionSummary, questionList);
+  const questionHelp = document.createElement('p');
+  questionHelp.textContent = 'Uncheck any card you want to skip in this review.';
+  questionPreview.append(questionSummary, questionHelp, questionList);
   // Preserve the established last-card → Start file review keyboard order.
   startFile.after(questionPreview);
 
@@ -405,6 +407,7 @@ export function wireQuickReview() {
   let loading = false;
   let imported: { file: File; cards: readonly Card[] } | null = null;
   let rangeInputs: { first: HTMLSelectElement; last: HTMLSelectElement } | null = null;
+  const skippedFileCards = new Set<number>();
   let downloadUrl: string | null = null;
   let preparedJson: string | null = null;
   let missedUrl: string | null = null;
@@ -423,40 +426,70 @@ export function wireQuickReview() {
     structuredInputs.every(row => !row.prompt.value && !row.answer.value && !row.hint.value);
   const fileToolsAvailable = () => !panel.hidden && files.open && !files.hidden && review === null &&
     document.visibilityState === 'visible';
-  const selectedFileCards = () => {
+  const selectedFileRange = () => {
     if (!imported || fileInput.files?.[0] !== imported.file) return null;
     const { cards } = imported;
-    if (cards.length === 1) return cards;
+    if (cards.length === 1) return { first: 0, cards };
     const selection = rangeInputs;
     if (!selection || !rangeControls.contains(selection.first) || !rangeControls.contains(selection.last)) return null;
     const first = selection.first.selectedIndex;
     const last = selection.last.selectedIndex;
     if (first < 0 || last < first || last >= cards.length ||
         selection.first.value !== String(first + 1) || selection.last.value !== String(last + 1)) return null;
-    return cards.slice(first, last + 1);
+    return { first, cards: cards.slice(first, last + 1) };
+  };
+  const selectedFileCards = (selection = selectedFileRange()) =>
+    selection ? selection.cards.filter((_, index) => !skippedFileCards.has(selection.first + index)) : null;
+  const reflectFileSelection = (selected: readonly Card[] | null) => {
+    startFile.disabled = startFile.hidden || review !== null || !selected?.length;
+    const count = imported?.cards.length ?? 0;
+    const message = range.hidden ? '' : selected === null ? 'First card must be on or before last card.' :
+      selected.length ? `${selected.length} of ${count} cards selected.` : 'No cards selected. Keep at least one card to start.';
+    if (rangeStatus.textContent !== message) rangeStatus.textContent = message;
   };
   const clearQuestionPreview = () => {
     questionPreview.hidden = true;
     questionPreview.open = false;
     questionList.replaceChildren();
   };
-  const drawQuestionPreview = (selected = selectedFileCards()) => {
-    const selection = rangeInputs;
+  const drawQuestionPreview = (selection = selectedFileRange()) => {
+    const source = imported;
+    const epoch = fileEpoch;
     // In swapped mode the original questions would be the answers.
-    if (!selection || !selected || swap.checked || !fileToolsAvailable()) {
+    if (!rangeInputs || !selection || !source || swap.checked || !fileToolsAvailable()) {
       clearQuestionPreview();
       return;
     }
     questionPreview.hidden = false;
     if (!questionPreview.open) { questionList.replaceChildren(); return; }
-    questionList.start = selection.first.selectedIndex + 1;
-    questionList.replaceChildren(...selected.map(({ prompt }) => {
+    questionList.start = selection.first + 1;
+    questionList.replaceChildren(...selection.cards.map((card, index) => {
       const row = document.createElement('li');
-      row.textContent = prompt;
+      const label = document.createElement('label');
+      const keep = document.createElement('input');
+      const position = selection.first + index;
+      keep.type = 'checkbox';
+      keep.checked = !skippedFileCards.has(position);
+      keep.setAttribute('aria-label', `Keep card ${position + 1}: ${card.prompt}`);
+      keep.addEventListener('click', event => {
+        const current = selectedFileRange();
+        if (!event.isTrusted || fileEpoch !== epoch || imported !== source || !current ||
+            !fileToolsAvailable() || questionPreview.hidden || !questionPreview.open || swap.checked ||
+            !questionList.contains(keep) || current.cards[position - current.first] !== card) {
+          event.preventDefault();
+          return;
+        }
+        if (keep.checked) skippedFileCards.delete(position);
+        else skippedFileCards.add(position);
+        reflectFileSelection(selectedFileCards(current));
+      });
+      label.append(keep, card.prompt);
+      row.append(label);
       return row;
     }));
   };
   const clearFileRange = () => {
+    skippedFileCards.clear();
     clearQuestionPreview();
     rangeInputs = null;
     rangeControls.replaceChildren();
@@ -489,15 +522,12 @@ export function wireQuickReview() {
     fileInput.disabled = active || editing || !editorClean();
     prepareFile.disabled = active || editing || loading || imported !== null;
     startFile.hidden = imported === null || editing;
-    const selected = selectedFileCards();
-    startFile.disabled = startFile.hidden || active || !selected;
+    const selection = selectedFileRange();
     const count = imported?.cards.length ?? 0;
     range.hidden = startFile.hidden || active || count < 2;
     range.disabled = range.hidden;
-    const rangeMessage = range.hidden ? '' : selected
-      ? `${selected.length} of ${count} cards selected.` : 'First card must be on or before last card.';
-    if (rangeStatus.textContent !== rangeMessage) rangeStatus.textContent = rangeMessage;
-    drawQuestionPreview(selected);
+    reflectFileSelection(selectedFileCards(selection));
+    drawQuestionPreview(selection);
     editFile.hidden = startFile.hidden;
     editFile.disabled = editFile.hidden || active;
     cancelFile.hidden = editing || (!loading && imported === null);
@@ -812,14 +842,14 @@ export function wireQuickReview() {
   questionSummary.addEventListener('click', event => {
     // Prevent the native disclosure default before the asynchronous toggle event.
     if (questionPreview.hidden || !fileToolsAvailable() || swap.checked ||
-        !rangeInputs || !selectedFileCards()) event.preventDefault();
+        !rangeInputs || !selectedFileRange()) event.preventDefault();
   });
   questionPreview.addEventListener('toggle', () => drawQuestionPreview());
   swap.addEventListener('change', () => drawQuestionPreview());
   startFile.addEventListener('click', () => {
     if (!fileToolsAvailable() || !editorClean() || editingCopy() || loading || startFile.disabled) return;
     const selected = selectedFileCards();
-    if (selected) start(selected);
+    if (selected?.length) start(selected);
     else drawFiles();
   });
   editFile.addEventListener('click', () => {
