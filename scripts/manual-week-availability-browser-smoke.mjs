@@ -342,7 +342,9 @@ try {
     await clearExclusion.waitFor();
     await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
     assert.equal(await activityRows.count(), 0);
-    assert.equal(await activityFilter.inputValue(), 'all');
+    const lockedFilter = page.locator('#manual-deadline-activity-filter');
+    assert.equal(await lockedFilter.isVisible(), false);
+    assert.equal(await lockedFilter.inputValue(), 'all');
     assert.equal(await week.isVisible(), false);
     assert.equal(await clearExclusion.isHidden(), true);
     assert.equal(await week.getByText(calendarText, { exact: true }).count(), 0);
