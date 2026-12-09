@@ -5643,7 +5643,11 @@ try {
     await title.fill('Unsaved synthetic private draft');
     const panel = copyPage.getByRole('region', { name: 'Copy saved manual planner data', exact: true });
     const prepare = panel.getByRole('button', { name: 'Prepare local copy', exact: true });
-    const download = panel.getByRole('link', { name: 'Download reviewed JSON copy', exact: true });
+    const download = panel.getByRole('link', { name: 'Download prepared JSON copy', exact: true });
+    const preview = panel.locator('#manual-planner-copy-preview');
+    const reviewContents = preview.locator('summary');
+    const copyDeadlines = preview.locator('#manual-planner-copy-deadlines');
+    const copyHours = preview.locator('#manual-planner-copy-hours');
     const cancel = panel.getByRole('button', { name: 'Discard prepared copy', exact: true });
     const status = panel.getByRole('status');
     const requests = [];
@@ -5685,10 +5689,35 @@ try {
     assert.deepEqual(await copyPage.evaluate(() => window.manualCopyTrace), [
       { mode: 'readonly', stores: ['planner'], keys: ['drafts', 'study-blocks', 'study-hours'] },
     ]);
+    assert.equal(await copyDeadlines.locator('li').count(), 0, 'Prepare must not render private rows.');
+    const copyViewport = copyPage.viewportSize();
+    const copyRootSize = await copyPage.evaluate(() => {
+      const style = document.documentElement.style;
+      const previous = style.fontSize;
+      style.fontSize = '200%';
+      return previous;
+    });
+    await copyPage.setViewportSize({ width: 320, height: 760 });
+    await reviewContents.press('Enter');
+    await copyDeadlines.getByText(label + ' · Due 2027-03-10 · General · Completed', { exact: true }).waitFor();
+    await copyHours.getByText('Preferred study hours in the file: 14:00–16:00.', { exact: true }).waitFor();
+    assert.equal(await copyPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await reviewContents.press('Space');
+    await copyDeadlines.locator('li').waitFor({ state: 'detached' });
+    await reviewContents.press('Enter');
+    await copyDeadlines.locator('li').waitFor();
+    assert.equal(downloads, 0, 'Revealing the prepared contents must not start a download.');
+    assert.deepEqual(requests, [], 'Preparing or reviewing the copy must not use HTTP.');
+    assert.equal(await copyPage.evaluate(() => window.manualCopyTrace.length), 1);
     await cancel.press('Enter');
     await assertFocused(prepare);
+    assert.equal(await preview.isVisible(), false);
+    assert.equal(await preview.getAttribute('open'), null);
+    assert.equal(await copyDeadlines.locator('li').count(), 0);
     assert.equal(await copyPage.locator('#manual-planner-copy-download').getAttribute('href'), null);
     assert.equal(downloads, 0);
+    await copyPage.evaluate(value => { document.documentElement.style.fontSize = value; }, copyRootSize);
+    if (copyViewport) await copyPage.setViewportSize(copyViewport);
 
     await prepare.press('Enter');
     await download.waitFor();
@@ -5700,6 +5729,9 @@ try {
     } finally {
       await concurrent.close();
     }
+    assert.equal(await preview.getAttribute('open'), null, 'A new preparation must start closed.');
+    await reviewContents.press('Enter');
+    await copyDeadlines.getByText(label + ' · Due 2027-03-10 · General · Completed', { exact: true }).waitFor();
     const [file] = await Promise.all([copyPage.waitForEvent('download'), download.press('Enter')]);
     assert.equal(file.suggestedFilename(), 'symind-manual-planner.json');
     assert.equal(await file.failure(), null);
@@ -5778,7 +5810,13 @@ try {
     const storedReadsWhenReady = await copyPage.evaluate(() => window.manualCopyTrace.length);
     assert.equal(storedReadsWhenReady, storedReadsBeforePrepare + 1);
     assert.equal(downloads, 1, 'The offline Prepare must not download the new copy.');
+    assert.equal(await preview.getAttribute('open'), null);
+    await reviewContents.press('Enter');
+    await copyDeadlines.getByText(label + ' · Due 2027-03-10 · General · Open', { exact: true }).waitFor();
     await copyPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    assert.equal(await preview.getAttribute('open'), null);
+    assert.equal(await copyDeadlines.locator('li').count(), 0);
+    assert.equal(await copyHours.textContent(), '');
     await assertOwnerPresentationCleared(copyPage);
     assert.match(await copyPage.locator('#owner-status').textContent(), /locked locally/);
     assert.equal(await copyPage.locator('#manual-planner-copy-download').getAttribute('href'), null);
