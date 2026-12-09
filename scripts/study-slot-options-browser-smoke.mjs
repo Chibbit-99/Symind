@@ -141,6 +141,8 @@ try {
       'BEGIN:VCALENDAR', 'VERSION:2.0',
       'BEGIN:VEVENT', 'UID:avoid-study-synthetic', 'DTSTART:20270316T163500Z',
       'DTEND:20270316T172000Z', 'SUMMARY:Fixture appointment', 'END:VEVENT',
+      'BEGIN:VEVENT', 'UID:avoid-overnight-active', 'DTSTART:20270313T073000Z',
+      'DTEND:20270313T182000Z', 'SUMMARY:Already started overnight appointment', 'END:VEVENT',
       'BEGIN:VEVENT', 'UID:avoid-overnight', 'DTSTART:20270316T060000Z',
       'DTEND:20270316T172000Z', 'SUMMARY:Overnight fixture appointment', 'END:VEVENT',
       'BEGIN:VEVENT', 'UID:avoid-offset-change', 'DTSTART:20270314T070000Z',
@@ -156,6 +158,26 @@ try {
     const overnightTime = 'Temporarily avoiding 2027-03-15 23:00 through 2027-03-16 10:20 local time.';
     const avoided = slot.locator('#study-slot-avoidance');
     const undo = avoided.getByRole('button', { name: 'Stop avoiding this time', exact: true });
+    // The fixed page clock is already inside this event. Avoid only future
+    // free minutes and keep the same clock for both comparisons.
+    const avoidActive = page.getByRole('button', { name: 'Avoid in study slots: Already started overnight appointment', exact: true });
+    await from.fill('2027-03-13');
+    await by.fill('2027-03-13');
+    await find.press('Enter');
+    await status(receipt('2027-03-13 · 09:09–09:34 local time'));
+    await avoidActive.press('Enter');
+    assert.equal(await focused(duration), true);
+    await avoided.getByText('Temporarily avoiding 2027-03-12 23:30 through 2027-03-13 10:20 local time.', { exact: true }).waitFor();
+    await find.press('Enter');
+    await status(receipt('2027-03-13 · 10:20–10:45 local time'));
+    await undo.press('Enter');
+    await find.press('Enter');
+    await status(receipt('2027-03-13 · 09:09–09:34 local time'));
+    assert.deepEqual(await above(), []);
+    assert.deepEqual(requests, []);
+    await from.fill('2027-03-15');
+    await by.fill('2027-03-16');
+
     await avoid.press('Enter');
     assert.equal(await focused(duration), true);
     const temporaryTime = 'Temporarily avoiding 2027-03-16 · 09:35–10:20 local time.';
