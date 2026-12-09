@@ -5,7 +5,7 @@ import type { ImportedItem, SavedCalendar } from './calendar-import-store.ts';
 import type { PrepareCalendarDeadline } from './planner.ts';
 import { isLocalDay, localDay } from './planner-store.ts';
 import { temporaryCalendarConflict } from './study-slot.ts';
-import type { TemporaryCalendarConflict } from './study-slot.ts';
+import type { ReviewedCalendarExclusion, TemporaryCalendarConflict } from './study-slot.ts';
 
 function label(time: CalendarTime): string {
   switch (time.kind) {
@@ -19,7 +19,7 @@ function label(time: CalendarTime): string {
 
 function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd' | 'allDayLastDate'>)[],
   use?: (control: HTMLButtonElement, item: ImportedItem) => void, showPreviewEnd = false,
-  avoid?: (control: HTMLButtonElement, item: typeof items[number]) => void): DocumentFragment {
+  avoid?: (control: HTMLButtonElement, item: typeof items[number], target: 'slot' | 'week') => void): DocumentFragment {
   const rows = document.createDocumentFragment();
   for (const item of items) {
     const li = document.createElement('li');
@@ -56,12 +56,16 @@ function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd
       li.append(' · ', action);
     }
     if (avoid && temporaryCalendarConflict(item, new Date())) {
-      const action = document.createElement('button');
-      action.type = 'button';
-      action.textContent = 'Avoid in study slots';
-      action.setAttribute('aria-label', `Avoid in study slots: ${item.title}`);
-      action.addEventListener('click', () => avoid(action, item));
-      li.append(' · ', action);
+      for (const [target, label] of [['slot', 'Avoid in study slots'], ['week', 'Avoid in weekly preview']] as const) {
+        const action = document.createElement('button');
+        action.type = 'button';
+        action.textContent = label;
+        action.setAttribute('aria-label', `${label}: ${item.title}`);
+        action.addEventListener('click', event => {
+          if (target === 'slot' || event.isTrusted) avoid(action, item, target);
+        });
+        li.append(' · ', action);
+      }
     }
     rows.append(li);
   }
@@ -201,7 +205,8 @@ function wireSavedCalendarAgenda(receiveCounts: (scope: SavedFileDeadlineScope) 
 }
 
 export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCounts: (scope: SavedFileDeadlineScope) => void,
-  avoid: (interval: TemporaryCalendarConflict) => boolean, clearAvoidance: () => void) {
+  avoid: (interval: TemporaryCalendarConflict) => boolean, clearAvoidance: () => void,
+  avoidWeekly: (exclusion: ReviewedCalendarExclusion) => boolean) {
   const section = document.getElementById('calendar-preview');
   const input = document.querySelector<HTMLInputElement>('#calendar-file');
   const status = document.getElementById('calendar-status');
@@ -536,12 +541,28 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (attempt !== change) return;
       const result = previewCalendar(bytes);
-      list.replaceChildren(render(result.items, undefined, true, (control, item) => {
-        if (attempt !== change || preview !== result || input.files?.[0] !== file || busy || section.hidden ||
-            document.visibilityState !== 'visible' || !list.contains(control) || control.closest('[hidden], [inert]')) return;
-        const interval = temporaryCalendarConflict(item, new Date());
-        if (!interval || !avoid(interval)) {
-          status.textContent = 'This time cannot be used in the study-slot finder right now. Nothing was saved.';
+      list.replaceChildren(render(result.items, undefined, true, (control, item, target) => {
+        const currentSource = () => attempt === change && preview === result && input.files?.[0] === file &&
+          !busy && !section.hidden && document.visibilityState === 'visible' &&
+          list.contains(control) && !control.closest('[hidden], [inert]');
+        if (!currentSource()) return;
+        const timing = { kind: item.kind, when: item.when,
+          ...(item.explicitUtcEnd ? { explicitUtcEnd: item.explicitUtcEnd } : {}) };
+        const interval = temporaryCalendarConflict(timing, new Date());
+        if (target === 'slot') {
+          if (!interval || !avoid(interval)) {
+            status.textContent = 'This time cannot be used in the study-slot finder right now. Nothing was saved.';
+          }
+          return;
+        }
+        const isCurrent = (now: Date) => {
+          if (!interval || !currentSource()) return false;
+          const live = temporaryCalendarConflict(timing, now);
+          return !!live && live.day === interval.day && live.endDay === interval.endDay &&
+            live.start === interval.start && live.end === interval.end;
+        };
+        if (!interval || !avoidWeekly({ interval, isCurrent })) {
+          status.textContent = 'This time cannot be used in the weekly preview right now. Nothing was saved.';
         }
       }));
       status.textContent = counts(result);
