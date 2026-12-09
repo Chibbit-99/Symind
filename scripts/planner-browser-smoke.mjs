@@ -7798,6 +7798,8 @@ try {
     const editor = tools.getByRole('region', { name: 'Edit a local review copy', exact: true });
     const link = editor.getByRole('link', { name: 'Download edited review JSON', exact: true });
     const prepare = editor.getByRole('button', { name: 'Prepare edited copy', exact: true });
+    const practice = editor.getByRole('button', { name: 'Practice this edited copy', exact: true });
+    const practiceButton = page.locator('#quick-review-copy-practice');
     const discard = editor.getByRole('button', { name: 'Discard copy edits', exact: true });
     const firstPrompt = editor.getByLabel('Copy prompt 1', { exact: true });
     const firstAnswer = editor.getByLabel('Copy answer 1', { exact: true });
@@ -7825,6 +7827,20 @@ try {
     };
     const first = reusableCards[0];
     const deck = cards => ({ kind: 'symind-quick-review', version: 1, cards });
+    const quizPrompt = panel.locator('#quick-review-prompt');
+    const quizAnswer = panel.locator('#quick-review-answer');
+    let seenDownloads = 0;
+    page.on('download', () => { seenDownloads++; });
+    await page.evaluate(() => {
+      window.editedReviewWebStorage = 0;
+      for (const method of ['getItem', 'setItem', 'removeItem', 'clear']) {
+        const native = Storage.prototype[method];
+        Storage.prototype[method] = function (...args) {
+          window.editedReviewWebStorage++;
+          return native.apply(this, args);
+        };
+      }
+    });
     const one = Buffer.from(JSON.stringify(deck([first])));
     await writeFile(realSource, one);
     await choose(realSource);
@@ -7833,12 +7849,50 @@ try {
     await prepare.press('Enter');
     await assertFocused(firstAnswer);
     assert.equal(await link.isVisible(), false);
+    await practice.press('Enter');
+    await assertFocused(firstAnswer);
+    assert.equal(await quizPrompt.textContent(), '');
+    await firstAnswer.press('Enter');
+    assert.equal(await editor.isVisible(), true);
+    assert.equal(await quizPrompt.textContent(), '', 'Typing Enter in the copy editor never starts a review.');
     await firstAnswer.fill('Synthetic unsaved answer for discard');
     await discard.press('Enter');
     await assertFocused(picker);
     assert.equal(await copyFields.count(), 0);
     assert.deepEqual(await readFile(realSource), one);
     assert.equal(await panel.getByLabel('Review pairs', { exact: true }).inputValue(), '');
+    await practiceButton.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    assert.equal(await quizPrompt.textContent(), '');
+    assert.equal(await practiceButton.isDisabled(), true);
+
+    await choose(realSource);
+    await openEditor(1);
+    await firstPrompt.fill('Synthetic changed practice prompt');
+    await firstAnswer.fill('Synthetic changed practice answer');
+    await practiceButton.evaluate(button => button.click());
+    assert.equal(await quizPrompt.textContent(), '', 'A scripted activation cannot start this explicit practice action.');
+    const previousFont = await page.evaluate(() => {
+      const root = document.documentElement;
+      const previous = root.style.fontSize;
+      root.style.fontSize = '200%';
+      return previous;
+    });
+    await assertNarrowOwnerReflow(page, [tools, editor]);
+    await page.evaluate(previous => { document.documentElement.style.fontSize = previous; }, previousFont);
+    assert.equal(await copyLink.getAttribute('href'), null, 'Practice must not need a prepared plaintext file.');
+    await practice.press('Enter');
+    await assertFocused(quizPrompt);
+    assert.equal(await quizPrompt.textContent(), 'Synthetic changed practice prompt');
+    assert.equal(await quizAnswer.textContent(), '');
+    assert.equal(await copyFields.count(), 0);
+    assert.equal(await tools.isVisible(), false);
+    await panel.getByRole('button', { name: 'Reveal answer', exact: true }).press('Enter');
+    assert.equal(await quizAnswer.textContent(), 'Synthetic changed practice answer');
+    assert.equal(seenDownloads, 0);
+    assert.deepEqual(await readFile(realSource), one);
+    await noIo();
+    await panel.getByRole('button', { name: 'Clear review', exact: true }).press('Enter');
+    await revealTools();
 
     const ten = [first, ...Array.from({ length: 9 }, (_, ix) => ({
       prompt: `Synthetic question ${ix + 2}`, answer: `Synthetic answer ${ix + 2}`,
@@ -7851,8 +7905,6 @@ try {
     assert.equal(await firstAnswer.inputValue(), first.answer);
     assert.equal(await editor.getByLabel('Optional copy hint for card 1', { exact: true }).inputValue(), first.hint);
     await assertNarrowOwnerReflow(page, [tools, editor]);
-    let seenDownloads = 0;
-    page.on('download', () => { seenDownloads++; });
     await firstAnswer.fill('Synthetic copy update');
     await prepare.press('Enter');
     await link.waitFor();
@@ -7872,7 +7924,6 @@ try {
     await discard.press('Enter');
     await choose(editedPath);
     await start.press('Enter');
-    const quizAnswer = panel.locator('#quick-review-answer');
     const quizHint = panel.locator('#quick-review-hint');
     assert.equal(await quizHint.textContent(), '');
     assert.equal(await quizAnswer.textContent(), '');
@@ -7889,6 +7940,9 @@ try {
     await tools.locator(':scope > summary').press('Enter');
     await page.waitForFunction(() => document.querySelectorAll('#quick-review-copy-fields textarea').length === 0);
     assert.equal(await copyLink.getAttribute('href'), null);
+    await practiceButton.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    assert.equal(await quizPrompt.textContent(), '');
+    assert.equal(await practiceButton.isDisabled(), true);
     await revealTools();
     await choose(realSource);
     await openEditor(10);
@@ -7898,9 +7952,13 @@ try {
     await assertOwnerPresentationCleared(page);
     assert.equal(await copyFields.count(), 0);
     assert.equal(await copyLink.getAttribute('href'), null);
+    await practiceButton.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    assert.equal(await quizPrompt.textContent(), '');
+    assert.equal(await practiceButton.isDisabled(), true);
     assert.equal(seenDownloads, 1);
+    assert.equal(await page.evaluate(() => window.editedReviewWebStorage), 0);
     await noIo();
-    console.log('Browser Quick Review edit copy: explicit local download, original and quiz isolation, lock clearing and zero IDB/HTTP.');
+    console.log('Browser Quick Review edit copy: explicit direct practice and local download, original and quiz isolation, lock clearing and zero storage/HTTP.');
     console.log('Browser AI help: static examples expand by keyboard, owner-gated, 320px reflow and zero network or database work.');
   } finally {
     await editReviewContext.close();
