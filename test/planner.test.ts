@@ -16,6 +16,58 @@ async function changeReviewedStatus(store: Awaited<ReturnType<typeof openDraftSt
   return store.update({ kind, id, reviewed });
 }
 
+async function changeReviewedSnooze(store: Awaited<ReturnType<typeof openDraftStore>>, id: string,
+  dates?: { today: string; until: string }) {
+  const reviewed = (await store.read()).find(draft => draft.id === id);
+  assert.ok(reviewed);
+  return store.update(dates ? { kind: 'snooze', id, reviewed, ...dates } : { kind: 'unsnooze', id, reviewed });
+}
+
+test('row and custom snooze actions reject stale reviews without saving, and fresh actions work', async () => {
+  const factory = new IDBFactory();
+  const first = await openDraftStore(factory);
+  const second = await openDraftStore(factory);
+  const id = 'shared-snooze-review';
+  const today = '2027-03-10';
+  const snooze = (reviewed: Awaited<ReturnType<typeof first.read>>[number], until: string) =>
+    ({ kind: 'snooze', reviewed, id, today, until } as const);
+  const put = FakeObjectStore.prototype.put;
+  let writes = 0;
+  FakeObjectStore.prototype.put = function (this: IDBObjectStore, value, key) {
+    writes++;
+    return put.call(this, value, key);
+  };
+  try {
+    const [initial] = await first.update(make(id));
+    assert.ok(initial);
+    const [firstSnooze] = await second.update(snooze(initial, '2027-03-15'));
+    assert.ok(firstSnooze);
+    assert.equal(firstSnooze.snoozedUntil, '2027-03-15');
+    writes = 0;
+    await assert.rejects(first.update(snooze(initial, '2027-03-11')), /Nothing was changed/);
+    assert.equal(writes, 0, 'Stale Snooze until tomorrow must not write.');
+    const [extended] = await second.update(snooze(firstSnooze, '2027-03-18'));
+    assert.ok(extended);
+    assert.equal(extended.snoozedUntil, '2027-03-18');
+    writes = 0;
+    await assert.rejects(first.update(snooze(firstSnooze, '2027-03-14')), /Nothing was changed/);
+    await assert.rejects(first.update({ kind: 'unsnooze', id, reviewed: firstSnooze }), /Nothing was changed/);
+    assert.deepEqual(await second.update(snooze(extended, '2027-03-18')), [extended]);
+    assert.deepEqual(await first.read(), [extended]);
+    assert.equal(writes, 0, 'Stale custom/Unsnooze and an exact same date must not write.');
+    const [released] = await second.update({ kind: 'unsnooze', id, reviewed: extended });
+    assert.ok(released);
+    assert.equal(released.snoozedUntil, null);
+    assert.equal(writes, 1);
+    assert.deepEqual(await first.update({ kind: 'unsnooze', id, reviewed: released }), [released]);
+    assert.equal(writes, 1, 'An exact no-op Unsnooze must not write.');
+  } finally {
+    FakeObjectStore.prototype.put = put;
+    first.close();
+    second.close();
+  }
+});
+
 test('completion and reopening compare the exact deadline in the write transaction', async () => {
   const factory = new IDBFactory();
   const first = await openDraftStore(factory);
@@ -25,7 +77,7 @@ test('completion and reopening compare the exact deadline in the write transacti
     const [initial] = await first.update({ kind: 'add',
       input: { title: 'Synthetic original', subject: 'Practice', dueDate: '2027-03-11', id } });
     assert.ok(initial);
-    await second.update({ kind: 'snooze', id, today: '2027-03-10', until: '2027-03-13' });
+    await changeReviewedSnooze(second, id, { today: '2027-03-10', until: '2027-03-13' });
     const [snoozed] = await second.read();
     assert.ok(snoozed);
     await assert.rejects(first.update({ kind: 'complete', id, reviewed: initial }), /Nothing was changed/);
@@ -208,7 +260,7 @@ test('reviewed subject rename changes only the exact bounded named bucket in pla
     await first.update(make('unassigned', '2027-03-13', ''));
     await first.update(make('unrelated', '2027-03-14', 'Language arts'));
     await changeReviewedStatus(first, 'completed', 'complete');
-    await first.update({ kind: 'snooze', id: 'snoozed', today: '2027-03-10', until: '2027-03-16' });
+    await changeReviewedSnooze(first, 'snoozed', { today: '2027-03-10', until: '2027-03-16' });
     const reviewed = (await first.read()).filter(task => task.subject === from);
     const review = { from, to: ' ' + to + ' ', reviewed };
     const mayWrite = () => true;
@@ -254,7 +306,7 @@ test('a stale affected value, source membership change or newly used destination
     await changeReviewedStatus(other, 'first', 'complete');
     await rejectsWithoutWrite(beforeDone, /The reviewed subject changed/);
     const beforeSnooze = await review();
-    await other.update({ kind: 'snooze', id: 'second', today: '2027-03-10', until: '2027-03-16' });
+    await changeReviewedSnooze(other, 'second', { today: '2027-03-10', until: '2027-03-16' });
     await rejectsWithoutWrite(beforeSnooze, /The reviewed subject changed/);
     const beforeEdit = await review();
     const original = reviewed[1]!.input;
@@ -444,9 +496,9 @@ test('changed cross-tab deadlines, hours, busy blocks or exhausted capacity leav
       assert.deepEqual(await other.readStudyBlocks(), before);
     };
     const beforeSnooze = await review();
-    await other.update({ kind: 'snooze', id: 'batch', today: '2027-03-10', until: '2027-03-11' });
+    await changeReviewedSnooze(other, 'batch', { today: '2027-03-10', until: '2027-03-11' });
     await refused(beforeSnooze, 'stale');
-    await other.update({ kind: 'unsnooze', id: 'batch' });
+    await changeReviewedSnooze(other, 'batch');
     const beforeHours = await review();
     const movedHours = { start: '09:00', end: '11:30' };
     await other.writeStudyHours(movedHours, hours, () => true);
@@ -488,13 +540,13 @@ test('today, upcoming, snoozed, done and subject views keep the original due dat
   const store = await openDraftStore(new IDBFactory());
   await store.update(make('one'));
   await store.update(make('two', '2027-03-11', 'English'));
-  const saved = await store.update({ kind: 'snooze', id: 'one', today: '2027-03-10', until: '2027-03-11' });
+  const saved = await changeReviewedSnooze(store, 'one', { today: '2027-03-10', until: '2027-03-11' });
   assert.deepEqual(tasksForView(saved, '2027-03-10').snoozed.map(task => task.id), ['one']);
   assert.deepEqual(tasksForView(saved, '2027-03-10', 'English').later.map(task => task.id), ['two']);
   assert.equal(tasksForView(saved, '2027-03-11', 'Maths').due[0]?.dueDate, '2027-03-10');
   const done = await changeReviewedStatus(store, 'one', 'complete');
   assert.equal(tasksForView(done, '2027-03-10').completed[0]?.snoozedUntil, null);
-  await assert.rejects(store.update({ kind: 'snooze', id: 'one', today: '2027-03-10', until: '2027-03-11' }), /not completed/);
+  await assert.rejects(changeReviewedSnooze(store, 'one', { today: '2027-03-10', until: '2027-03-11' }), /not completed/);
   assert.equal((await changeReviewedStatus(store, 'one', 'reopen')).find(x => x.id === 'one')?.completed, false);
   assert.deepEqual((await store.removeReviewed((await store.read()).find(task => task.id === 'one')!, () => true))
     .map(x => x.id), ['two']);
@@ -520,7 +572,7 @@ test('edits keep stable IDs and the latest completion and snooze state', async (
     await a.update({ kind: 'add', input: first });
     await a.update({ kind: 'add', input: second });
     await changeReviewedStatus(b, first.id, 'complete');
-    await b.update({ kind: 'snooze', id: second.id, today: '2027-03-10', until: '2027-03-11' });
+    await changeReviewedSnooze(b, second.id, { today: '2027-03-10', until: '2027-03-11' });
     await a.update({ kind: 'edit', id: first.id, expected: first,
       input: { title: ' Revised first ', subject: ' General ', dueDate: '2027-03-12' } });
     await a.update({ kind: 'edit', id: second.id, expected: second,
@@ -590,7 +642,7 @@ test('single removal requires the exact review and a current guard inside the wr
     // The original title is unchanged, but a different browser tab saved other fields.
     await other.update({ kind: 'edit', id: reviewed.id, expected: reviewed,
       input: { ...reviewed, subject: 'History', dueDate: '2027-03-14' } });
-    await other.update({ kind: 'snooze', id: reviewed.id, today: '2027-03-10', until: '2027-03-12' });
+    await changeReviewedSnooze(other, reviewed.id, { today: '2027-03-10', until: '2027-03-12' });
     await assertUnchanged(reviewed);
     const latest = (await other.read()).find(task => task.id === reviewed.id)!;
 
@@ -777,7 +829,7 @@ test('reviewed completed cleanup compares the whole batch before deleting only t
       await first.update(make(id, '2027-03-10', id === 'other-subject' ? 'Other' : 'Maths'));
     }
     for (const id of ['review-a', 'review-b', 'other-subject']) await changeReviewedStatus(first, id, 'complete');
-    await first.update({ kind: 'snooze', id: 'snoozed', today: '2027-03-10', until: '2027-03-12' });
+    await changeReviewedSnooze(first, 'snoozed', { today: '2027-03-10', until: '2027-03-12' });
     await first.writeStudyHours({ start: '14:00', end: '16:00' }, null, () => true);
     const blocks = await first.updateStudyBlocks({ kind: 'add',
       block: { id: 'separate-block', title: 'Separate block', day: '2027-03-11', start: '14:00', end: '15:00' } });
@@ -945,7 +997,7 @@ test('restores the exact validated copy to a fresh local planner only, without t
     await source.update(make('restore-completed'));
     await changeReviewedStatus(source, 'restore-completed', 'complete');
     await source.update(make('restore-snoozed'));
-    await source.update({ kind: 'snooze', id: 'restore-snoozed', today: '2027-03-10', until: '2027-03-11' });
+    await changeReviewedSnooze(source, 'restore-snoozed', { today: '2027-03-10', until: '2027-03-11' });
     await source.updateStudyBlocks({ kind: 'add',
       block: { id: 'restore-block', title: 'Synthetic local block', day: '2027-03-13', start: '11:00', end: '12:00' } });
     await source.writeStudyHours({ start: '11:00', end: '12:00' }, null, () => true);
