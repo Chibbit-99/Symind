@@ -42,7 +42,9 @@ export function temporaryCalendarConflict(
   const day = localDay(start);
   const endDay = localDay(end);
   const overnight = day !== endDay;
-  if (!isLocalDay(day) || !isLocalDay(endDay) || day < localDay(now) || endDay > localDay(now, 6) ||
+  // A still-running overnight event may start yesterday. The slot scan
+  // only considers today onward, so it uses just the remaining busy times.
+  if (!isLocalDay(day) || !isLocalDay(endDay) || endDay > localDay(now, 6) ||
       (overnight && endDay !== localDay(start, 1))) return null;
   const first = start.getHours() * 60 + start.getMinutes();
   const last = end.getHours() * 60 + end.getMinutes();
