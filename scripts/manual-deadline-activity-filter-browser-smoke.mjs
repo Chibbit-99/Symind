@@ -302,14 +302,32 @@ try {
     const byStatus = (tab, text) => tab.locator('#draft-status').getByText(text, { exact: true }).waitFor();
     const receipts = tab => tab.locator('#manual-deadline-activity-items > li').count();
     const staleMessage = 'This deadline changed in another tab. Nothing was changed. Reload and try again.';
+    const customConflict = 'The saved deadline changed. Nothing was saved. Review it here or cancel; your proposed date is still in the form.';
+    const review = tab => snoozeForm(tab).getByRole('button', { name: 'Review current deadline', exact: true });
+    const summary = tab => tab.locator('#draft-snooze-review-summary');
     for (const tab of [first, second]) await tab.evaluate(() => {
       globalThis.reviewWrites = 0;
       globalThis.reviewAborts = 0;
+      globalThis.snoozeReviewReads = 0;
+      globalThis.holdNextSnoozeReview = false;
       const transaction = IDBDatabase.prototype.transaction;
+      const onComplete = Object.getOwnPropertyDescriptor(IDBTransaction.prototype, 'oncomplete');
+      if (!onComplete?.set) throw new Error('Cannot delay the late local review fixture.');
       IDBDatabase.prototype.transaction = function (...args) {
         const tx = transaction.apply(this, args);
-        if (this.name === 'symind-browser-drafts' && tx.mode === 'readwrite') {
+        if (this.name !== 'symind-browser-drafts') return tx;
+        if (tx.mode === 'readwrite') {
           tx.addEventListener('abort', () => { globalThis.reviewAborts++; });
+        } else if (tx.mode === 'readonly') {
+          globalThis.snoozeReviewReads++;
+          if (globalThis.holdNextSnoozeReview) {
+            globalThis.holdNextSnoozeReview = false;
+            Object.defineProperty(tx, 'oncomplete', { set(callback) {
+              onComplete.set.call(tx, event => {
+                globalThis.releaseLateSnooze = () => callback.call(tx, event);
+              });
+            } });
+          }
         }
         return tx;
       };
@@ -348,26 +366,89 @@ try {
 
     await first.bringToFront();
     let refusalCount = 0;
-    const refuse = async control => {
+    const refuse = async (control, message = staleMessage) => {
       await control.press('Enter');
       await first.waitForFunction(count => globalThis.reviewAborts === count, ++refusalCount);
-      await byStatus(first, staleMessage);
+      await byStatus(first, message);
     };
-    await refuse(saveDate(first));
+    const stats = async tab => [await writes(tab), await receipts(tab),
+      await tab.evaluate(() => globalThis.snoozeReviewReads), afterLoad.length];
+    const readReview = async (title, savedDate) => {
+      const [written, saved, reads, requests] = await stats(first);
+      assert.equal(await saveDate(first).isDisabled(), true);
+      await review(first).press('Enter');
+      await summary(first).getByText(
+        `Current saved deadline: ${title} · Due 2027-03-10. Snoozed until ${savedDate}.`, { exact: true }).waitFor();
+      assert.equal(await snoozeDate(first).inputValue(), '2027-03-14');
+      assert.equal(await focusOn(snoozeDate(first)), true);
+      assert.equal(await saveDate(first).isEnabled(), true);
+      assert.deepEqual(await stats(first), [written, saved, reads + 1, requests]);
+    };
+    await refuse(saveDate(first), customConflict);
     assert.equal(await snoozeDate(first).inputValue(), '2027-03-14');
     assert.equal(await focusOn(snoozeDate(first)), true);
-    await cancelDate(first).press('Enter');
     for (const control of [stale, action(first, 'Snooze until tomorrow'), action(first, 'Unsnooze', unsnoozeLabel)]) {
       await refuse(control);
     }
+    await readReview(customLabel, '2027-03-15');
+
+    await second.bringToFront();
+    await action(second, 'Snooze to date', customLabel).press('Enter');
+    await snoozeDate(second).fill('2027-03-16');
+    await saveDate(second).press('Enter');
+    await byStatus(second, 'Snoozed until 2027-03-16 in this browser.');
+    await first.bringToFront();
+    await refuse(saveDate(first), customConflict);
+    assert.equal(await summary(first).isHidden(), true, 'Do not leave the old reviewed date visible.');
     assert.equal(await writes(first), 0);
     assert.equal(await receipts(first), firstReceipts);
-    assert.equal(await action(second, 'Unsnooze').isVisible(), true);
+    await readReview(customLabel, '2027-03-16');
+    await saveDate(first).press('Enter');
+    await byStatus(first, 'Snoozed until 2027-03-14 in this browser.');
+    assert.equal(await writes(first), 1);
+    assert.equal(await receipts(first), firstReceipts + 1);
+
+    // A completed saved row can be reviewed, but never submitted again.
+    await action(first, 'Snooze to date').press('Enter');
+    await second.bringToFront();
+    await action(second, 'Mark done').press('Enter');
+    await action(second, 'Reopen').waitFor();
+    await first.bringToFront();
+    await refuse(saveDate(first), customConflict);
+    await review(first).press('Enter');
+    await byStatus(first, 'This deadline is completed. Nothing was saved. Cancel to close the editor.');
+    assert.equal(await saveDate(first).isDisabled(), true);
+    assert.equal(await review(first).isHidden(), true);
+    assert.equal(await focusOn(cancelDate(first)), true);
+    await cancelDate(first).press('Enter');
+    assert.equal(await writes(first), 1);
+    assert.equal(await receipts(first), firstReceipts + 1);
+
+    // Delay only the readonly completion callback. A late result must not
+    // repopulate or focus a local date editor after Lock cleared the page.
+    await action(first, 'Snooze to date', unsnoozeLabel).press('Enter');
     await second.bringToFront();
     await action(second, 'Unsnooze', unsnoozeLabel).press('Enter');
     await action(second, 'Snooze until tomorrow', unsnoozeLabel).waitFor();
-    assert.equal(await writes(second), secondWrites + 1);
+    assert.equal(await writes(second), secondWrites + 3);
+    await first.bringToFront();
+    await refuse(saveDate(first), customConflict);
+    await first.evaluate(() => { globalThis.holdNextSnoozeReview = true; });
+    await review(first).press('Enter');
+    await first.waitForFunction(() => typeof globalThis.releaseLateSnooze === 'function');
+    await first.locator('a[href="#owner-heading"]').filter({ visible: true }).first().press('Enter');
+    await first.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await first.getByText(/This tab is locked locally/).waitFor();
+    await first.evaluate(async () => {
+      globalThis.releaseLateSnooze();
+      await new Promise(resolve => queueMicrotask(resolve));
+    });
+    assert.equal(await snoozeForm(first).isHidden(), true);
+    assert.equal(await summary(first).textContent(), '');
+    assert.equal(await first.locator('#draft-status').textContent(), '');
+    assert.equal(await writes(first), 1);
+    assert.equal(await receipts(first), 0);
     assert.deepEqual(afterLoad, []);
   } finally { await shared.close(); }
-  console.log('Offline deadline actions: stale completion, tomorrow, Unsnooze and custom date refused; typed dates retained without storage writes, Activity receipts or requests.');
+  console.log('Offline deadline actions: stale actions refused, local snooze review required a new save, completed rows stayed blocked, and a late review was ignored after Lock.');
 } finally { await browser.close(); }
