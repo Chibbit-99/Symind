@@ -6212,6 +6212,7 @@ try {
       const staleAfterLock = await copyHours.elementHandle();
       assert.ok(staleAfterLock);
       await inspectPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+      await inspectPage.locator('#owner-status').getByText('This tab is locked locally.', { exact: false }).waitFor();
       await assertOwnerPresentationCleared(inspectPage);
       await staleAfterLock.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
       await staleAfterLock.dispose();
@@ -6219,9 +6220,20 @@ try {
       assert.equal(await inspectPage.locator('#study-hours-form [name=end]').inputValue(), '');
       assert.deepEqual(await inspectTrace(), ['readwrite', 'put:study-hours']);
       assert.deepEqual(localRequests, []);
-      inspectPage.off('request', observeInspection);
+      const signOut = inspectPage.getByRole('button', { name: 'Sign out', exact: true });
+      assert.equal(await signOut.isEnabled(), true);
       await inspectContext.setOffline(false);
-      await inspectPage.getByRole('button', { name: 'Retry sign-out', exact: true }).click();
+      await inspectPage.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
+      await assertOwnerPresentationCleared(inspectPage);
+      assert.deepEqual(await inspectTrace(), ['readwrite', 'put:study-hours']);
+      assert.deepEqual(localRequests, [], 'Reconnecting this locked tab must not contact the Worker.');
+      inspectPage.off('request', observeInspection);
+      const [signedOut] = await Promise.all([
+        inspectPage.waitForResponse(response =>
+          response.url() === origin + '/api/owner/logout' && response.request().method() === 'POST'),
+        signOut.press('Enter'),
+      ]);
+      assert.equal(signedOut.ok(), true);
       await inspectPage.getByText('Signed out.', { exact: true }).waitFor();
       await assertOwnerPresentationCleared(inspectPage);
       assert.deepEqual(blocked, []);
