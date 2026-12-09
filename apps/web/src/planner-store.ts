@@ -210,6 +210,8 @@ function sameDraftDetails(a: DraftDetails, b: DraftDetails): boolean {
   return a.title === b.title && a.subject === b.subject && a.dueDate === b.dueDate;
 }
 
+export class DeadlineReviewConflict extends Error {}
+
 function apply(drafts: DraftTask[], change: DraftChange): DraftTask[] {
   if (change.kind === 'add') {
     const { id } = change.input;
@@ -220,12 +222,12 @@ function apply(drafts: DraftTask[], change: DraftChange): DraftTask[] {
     return [...drafts, { id, ...details, completed: false, snoozedUntil: null }];
   }
   const task = drafts.find(draft => draft.id === change.id);
-  if (!task) throw new Error('That draft is no longer available. Refresh the list.');
+  if (!task) throw new DeadlineReviewConflict('That draft is no longer available. Refresh the list.');
   if (change.kind !== 'edit') {
     const { reviewed } = change;
     if (reviewed.id !== task.id || drafts.filter(draft => draft.id === task.id).length !== 1 ||
       !sameDraftDetails(task, reviewed) || task.completed !== reviewed.completed || task.snoozedUntil !== reviewed.snoozedUntil) {
-      throw new Error('This deadline changed in another tab. Nothing was changed. Reload and try again.');
+      throw new DeadlineReviewConflict('This deadline changed in another tab. Nothing was changed. Reload and try again.');
     }
   }
   let next: DraftTask;
