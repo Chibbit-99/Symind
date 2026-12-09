@@ -5487,7 +5487,7 @@ try {
     const activity = receiptPage.getByRole('region', { name: 'Activity', exact: true });
     const localActivity = activity.getByRole('region', { name: 'Manual planner activity in this tab', exact: true });
     const localItems = localActivity.getByRole('listitem');
-    const empty = localActivity.getByText('No individual deadline saves recorded in this tab.', { exact: true });
+    const empty = localActivity.getByText('No local planner actions recorded in this tab.', { exact: true });
     const canvasFilter = activity.getByLabel('Filter scheduled checks', { exact: true });
     const draftStatus = receiptPage.locator('#draft-status');
     await receiptPage.getByText('No drafts yet. Add a deadline to get started.', { exact: true }).waitFor();

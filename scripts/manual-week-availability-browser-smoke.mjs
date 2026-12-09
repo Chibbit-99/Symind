@@ -82,6 +82,10 @@ try {
     const review = week.getByRole('button', { name: 'Review adding these sessions', exact: true });
     const confirm = week.getByRole('button', { name: 'Add reviewed sessions', exact: true });
     const status = week.locator('#manual-week-status');
+    const activity = page.getByRole('region', { name: 'Manual planner activity in this tab', exact: true });
+    const activityRows = page.locator('#manual-deadline-activity-items > li');
+    const earlierActivity = await activityRows.allTextContents();
+    assert.deepEqual(earlierActivity, ['Add deadline', 'Add deadline']);
     const slots = week.getByRole('list', { name: 'Manual weekly suggestions', exact: true });
     const shown = (title, times) => slots.getByRole('listitem').filter({ hasText: title }).getByText(times, { exact: false });
     const io = () => page.evaluate(() => globalThis.availabilityIO);
@@ -91,6 +95,7 @@ try {
     page.on('request', request => requests.push(request.method()));
     await page.evaluate(() => {
       globalThis.availabilityIO = [];
+      globalThis.abortNextWeeklySave = false;
       for (const [prototype, methods] of [[IDBFactory.prototype, ['open', 'deleteDatabase']],
         [IDBDatabase.prototype, ['transaction']], [IDBObjectStore.prototype, ['put', 'add', 'delete', 'clear']],
         [Storage.prototype, ['getItem', 'setItem', 'removeItem', 'clear']]]) {
@@ -98,7 +103,13 @@ try {
           const original = prototype[method];
           prototype[method] = function (...args) {
             globalThis.availabilityIO.push(method === 'transaction' ? `${method}:${args[1]}` : method);
-            return original.apply(this, args);
+            const result = original.apply(this, args);
+            if (method === 'transaction' && this.name === 'symind-browser-drafts' && args[1] === 'readwrite' &&
+                globalThis.abortNextWeeklySave) {
+              globalThis.abortNextWeeklySave = false;
+              queueMicrotask(() => result.abort());
+            }
+            return result;
           };
         }
       }
@@ -288,31 +299,64 @@ try {
     assert.equal(await week.locator('#manual-week-review-rows > li').count(), 1);
     await week.getByRole('button', { name: 'Cancel adding sessions', exact: true }).press('Enter');
     assert.deepEqual(await io(), []);
+    assert.deepEqual(await activityRows.allTextContents(), earlierActivity, 'Stale, blocked, and canceled actions leave no receipt.');
+
+    await review.press('Enter');
+    await page.evaluate(() => { globalThis.abortNextWeeklySave = true; });
+    await confirm.press('Enter');
+    await status.getByText('Could not save the reviewed sessions in this browser. Nothing was added.', { exact: true }).waitFor();
+    assert.deepEqual(await activityRows.allTextContents(), earlierActivity, 'The aborted write leaves no receipt.');
+    assert.equal(await blocks.getByText('Synthetic Friday prep', { exact: false }).count(), 0);
+    assert.deepEqual(await io(), ['transaction:readwrite']);
+
+    await preview.press('Enter');
+    await slots.getByRole('checkbox', { name: /Synthetic next prep/ }).press('Space');
     await review.press('Enter');
     await confirm.press('Enter');
     await status.getByText('Added 1 manual study block(s) in this browser. No calendar was changed.', { exact: true }).waitFor();
     await blocks.getByText('Synthetic Friday prep · 2027-03-12 · 10:15–10:45', { exact: true }).waitFor();
     assert.equal(await blocks.getByText('Synthetic next prep', { exact: false }).count(), 0);
-    assert.deepEqual(await io(), ['transaction:readwrite', 'put']);
+    assert.deepEqual(await io(), ['transaction:readwrite', 'transaction:readwrite', 'put']);
     assert.deepEqual(requests, []);
     assert.equal(await usualStart.inputValue(), '09:00');
     assert.equal(await usualEnd.inputValue(), '11:00');
+
+    const weeklyReceipt = 'Add reviewed study sessions';
+    assert.deepEqual(await activityRows.allTextContents(), [weeklyReceipt, ...earlierActivity]);
+    const nav = page.getByRole('navigation', { name: 'Study desk', exact: true });
+    await nav.getByRole('link', { name: 'Activity', exact: true }).press('Enter');
+    const activityFilter = activity.getByLabel('Filter local planner activity', { exact: true });
+    await activityFilter.press('End');
+    await activityFilter.press('ArrowUp');
+    assert.equal(await activityFilter.inputValue(), 'add-week');
+    assert.deepEqual(await activity.getByRole('listitem').allTextContents(), [weeklyReceipt]);
+    await activityFilter.press('Home');
+    assert.equal(await activityFilter.inputValue(), 'all');
+    await activityFilter.press('ArrowDown');
+    assert.equal(await activityFilter.inputValue(), 'add');
+    assert.deepEqual(await activity.getByRole('listitem').allTextContents(), earlierActivity);
+    await nav.getByRole('link', { name: 'Today', exact: true }).press('Enter');
 
     await calendarFile.setInputFiles(fixture('weekly-before-lock.ics'));
     await selectEvent.press('Enter');
     await clearExclusion.waitFor();
     await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    assert.equal(await activityRows.count(), 0);
+    const lockedFilter = page.locator('#manual-deadline-activity-filter');
+    assert.equal(await lockedFilter.isVisible(), false);
+    assert.equal(await lockedFilter.inputValue(), 'all');
     assert.equal(await week.isVisible(), false);
     assert.equal(await clearExclusion.isHidden(), true);
     assert.equal(await week.getByText(calendarText, { exact: true }).count(), 0);
     assert.equal(await page.locator('#manual-week-availability').evaluate(el => el.open), false);
     assert.deepEqual(await page.locator('#manual-week-availability input, #manual-week-availability select')
       .evaluateAll(inputs => inputs.map(input => input.value)), Array(9).fill(''));
-    assert.deepEqual(await io(), ['transaction:readwrite', 'put']);
+    assert.deepEqual(await io(), ['transaction:readwrite', 'transaction:readwrite', 'put']);
     assert.deepEqual(requests, []);
     await context.setOffline(false);
     await page.reload();
     await blocks.getByText('Synthetic Friday prep · 2027-03-12 · 10:15–10:45', { exact: true }).waitFor();
+    assert.equal(await activityRows.count(), 0, 'A committed local block survives reload, but its tab-local receipt does not.');
     assert.equal(await usualStart.inputValue(), '09:00');
     assert.equal(await usualEnd.inputValue(), '11:00');
     assert.deepEqual(await page.locator('#manual-week-availability input, #manual-week-availability select')

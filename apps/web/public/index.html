@@ -1009,11 +1009,11 @@
         </div>
         <section id="manual-deadline-activity" class="desk-feed-card" aria-labelledby="manual-deadline-activity-heading">
           <h3 id="manual-deadline-activity-heading">Manual planner activity in this tab</h3>
-          <p>Up to ten confirmed saves from individual manual deadline actions, newest first. This does not include titles,
-            bulk actions, study blocks, or connected sources. The list clears when you leave or reload this page, lock this tab, or sign out.</p>
+          <p>Up to ten confirmed individual deadline saves and weekly-plan adds, newest first. Only action names are shown.
+            Other planner actions and connected sources are not included. The list clears when you leave or reload this page, lock this tab, or sign out.</p>
           <div class="desk-feed-controls">
             <div>
-              <label for="manual-deadline-activity-filter">Filter deadline saves</label>
+              <label for="manual-deadline-activity-filter">Filter local planner activity</label>
               <select id="manual-deadline-activity-filter" aria-controls="manual-deadline-activity-items" disabled>
                 <option value="all">All saves</option>
                 <option value="add">Add</option>
@@ -1022,12 +1022,13 @@
                 <option value="reopen">Reopen</option>
                 <option value="snooze">Snooze</option>
                 <option value="unsnooze">Unsnooze</option>
+                <option value="add-week">Weekly plan</option>
                 <option value="remove">Remove</option>
               </select>
             </div>
           </div>
           <p id="manual-deadline-activity-results" role="status"></p>
-          <p id="manual-deadline-activity-empty">No individual deadline saves recorded in this tab.</p>
+          <p id="manual-deadline-activity-empty">No local planner actions recorded in this tab.</p>
           <ol id="manual-deadline-activity-items"></ol>
         </section>
       </section>
