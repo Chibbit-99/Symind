@@ -128,7 +128,7 @@ Local calendar export: review and download up to ten selected manual deadlines a
 
 ## 3. Connect school accounts and approve external actions
 
-- [ ] Define a common connector contract for scoped reads, freshness, source references, and errors. Keep permissions separate from tool names and model output.
+- [x] Define a [common connector read contract](docs/engineering/connector-read-contract.md) for scoped reads, freshness, source references, and errors. The passive v1 shape separates independently reviewed scope from tool names, source data, and model output. No connector wiring or runtime permission enforcement is claimed.
 - [ ] Add Google Calendar with read-only scopes first. Validate OAuth callbacks, store encrypted refresh tokens, support reconnect and disconnect, and persist incremental sync tokens after all pages are processed.
 - [ ] Add student-scoped Google Classroom reads for assignment titles, due dates, courses, and source links. Confirm a scheduled read with a test school account. Show feed, import, or capture options when OAuth is unavailable.
 - [ ] Add a weekly study plan based on connected deadlines, calendar availability, and preferred study hours. Keep recommendations in-app until the owner approves an external action.
