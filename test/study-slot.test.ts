@@ -472,6 +472,25 @@ test('a weekly calendar exclusion blocks exact times without becoming a saved bl
     [{ deadlineId: 'a', reason: 'calendar-exclusion' }]);
 });
 
+test('weekly preview combines two selected intervals and does not silently accept a third', () => {
+  const now = at('2027-03-10', '08:00:00');
+  const tasks = [deadline('a', '2027-03-11'), deadline('b', '2027-03-12')];
+  const blocks = [block('10:00', '10:15', '2027-03-10')];
+  const first = { day: '2027-03-10', start: '09:00', end: '09:40' };
+  const second = { day: '2027-03-11', start: '09:00', end: '09:45' };
+  const plan = previewManualStudyWeek(tasks, ['a', 'b'], hours, blocks, 30, now, '', [], [], [first, second]);
+  assert.ok(plan);
+  assert.deepEqual(plan.map(row => row.slot), [
+    { kind: 'slot', day: '2027-03-10', start: '10:15', end: '10:45' },
+    { kind: 'slot', day: '2027-03-11', start: '09:45', end: '10:15' },
+  ]);
+  assert.equal(manualWeekIsCurrent(plan, hours, blocks, 30, now, '', [], [], [first, second]), true);
+  assert.equal(manualWeekIsCurrent(plan, hours, blocks, 30, now, '', [], [], [first]), false);
+  assert.equal(manualWeekIsCurrent(plan, hours, blocks, 30, now, '', [], [], [second]), false);
+  assert.equal(previewManualStudyWeek(tasks, ['a', 'b'], hours, blocks, 30, now, '', [], [], [first, second, first]), null);
+  assert.equal(blocks.length, 1);
+});
+
 test('splits one exact overnight UTC event into two half-open busy dates without changing saved blocks', () => {
   const script = `
     import assert from 'node:assert/strict';

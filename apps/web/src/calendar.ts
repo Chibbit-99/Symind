@@ -541,6 +541,8 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (attempt !== change) return;
       const result = previewCalendar(bytes);
+      const weeklySource = {};
+      const weeklyIdentities = new WeakMap<HTMLButtonElement, object>();
       list.replaceChildren(render(result.items, undefined, true, (control, item, target) => {
         const currentSource = () => attempt === change && preview === result && input.files?.[0] === file &&
           !busy && !section.hidden && document.visibilityState === 'visible' &&
@@ -561,8 +563,10 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
           return !!live && live.day === interval.day && live.endDay === interval.endDay &&
             live.start === interval.start && live.end === interval.end;
         };
-        if (!interval || !avoidWeekly({ interval, isCurrent })) {
-          status.textContent = 'This time cannot be used in the weekly preview right now. Nothing was saved.';
+        const identity = weeklyIdentities.get(control) ?? {};
+        weeklyIdentities.set(control, identity);
+        if (!interval || !avoidWeekly({ interval, isCurrent, source: weeklySource, identity })) {
+          status.textContent = 'Could not add this time. The weekly preview keeps up to two exclusions. Nothing was saved.';
         }
       }));
       status.textContent = counts(result);

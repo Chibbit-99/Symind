@@ -122,11 +122,20 @@ try {
     const clearCalendar = page.locator('#calendar-clear-preview');
     const selectEvent = page.getByRole('button', { name: 'Avoid in weekly preview: Synthetic local calendar event', exact: true });
     const compareSlot = page.getByRole('button', { name: 'Avoid in study slots: Synthetic local calendar event', exact: true });
+    const secondEvent = page.getByRole('button', { name: 'Avoid in weekly preview: Synthetic Saturday calendar event', exact: true });
+    const thirdEvent = page.getByRole('button', { name: 'Avoid in weekly preview: Synthetic third calendar event', exact: true });
+    const clearFirst = week.getByRole('button', { name: /^Clear exclusion 1:/ });
+    const clearSecond = week.getByRole('button', { name: /^Clear exclusion 2:/ });
     const clearExclusion = week.getByRole('button', { name: 'Clear weekly calendar exclusion', exact: true });
     const calendarText = 'Temporary calendar exclusion (not saved): 2027-03-12 · 09:00–09:40 local time.';
+    const saturdayText = 'Temporary calendar exclusion (not saved): 2027-03-13 · 09:00–09:45 local time.';
     const fixture = name => ({ name, mimeType: 'text/calendar', buffer: Buffer.from([
       'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:synthetic-week-busy',
       'SUMMARY:Synthetic local calendar event', 'DTSTART:20270312T170000Z', 'DTEND:20270312T174000Z',
+      'END:VEVENT', 'BEGIN:VEVENT', 'UID:synthetic-week-saturday',
+      'SUMMARY:Synthetic Saturday calendar event', 'DTSTART:20270313T170000Z', 'DTEND:20270313T174500Z',
+      'END:VEVENT', 'BEGIN:VEVENT', 'UID:synthetic-week-third',
+      'SUMMARY:Synthetic third calendar event', 'DTSTART:20270313T180000Z', 'DTEND:20270313T183000Z',
       'END:VEVENT', 'END:VCALENDAR', '',
     ].join('\r\n')) });
     await calendarFile.setInputFiles(fixture('weekly-synthetic.ics'));
@@ -153,6 +162,50 @@ try {
       await shown('Synthetic Friday prep', '2027-03-12 · 10:15–10:45').waitFor();
       await shown('Synthetic next prep', '2027-03-13 · 09:00–09:30').waitFor();
     }
+    await secondEvent.press('Enter');
+    await selectEvent.press('Enter'); // Duplicate selection is a no-op, not a third exclusion.
+    await thirdEvent.press('Enter');
+    await page.locator('#calendar-status').getByText(/weekly preview keeps up to two exclusions/).waitFor();
+    await assertOptionalWeeklyPlan();
+    await clearSecond.press('Enter');
+    await exclusion.waitFor();
+    await clearExclusion.waitFor();
+    await secondEvent.press('Enter');
+    await clearFirst.press('Enter');
+    await week.getByText(saturdayText, { exact: true }).waitFor();
+    assert.equal(await exclusion.isVisible(), false);
+    await preview.press('Enter');
+    await shown('Synthetic Friday prep', '2027-03-12 · 09:00–09:30').waitFor();
+    await selectEvent.press('Enter');
+    await assertOptionalWeeklyPlan();
+    await review.press('Enter');
+    const bothScope = week.locator('#manual-week-review-scope');
+    await bothScope.getByText(saturdayText, { exact: false }).waitFor();
+    await bothScope.getByText(calendarText, { exact: false }).waitFor();
+    assert.doesNotMatch(await bothScope.textContent(), /Synthetic|synthetic-week-/);
+    // The second exclusion expires Friday; the first (Saturday) still applies.
+    // Both fitted sessions are unchanged, so correlation must notice the source, not just recomputed times.
+    await page.clock.setFixedTime(new Date('2027-03-12T17:41:00Z'));
+    await confirm.press('Enter');
+    await status.getByText(stale, { exact: true }).waitFor();
+    assert.deepEqual(await io(), []);
+    await page.clock.setFixedTime(new Date('2027-03-12T16:00:00Z'));
+    await assertOptionalWeeklyPlan();
+    await review.press('Enter');
+    await calendarFile.setInputFiles(fixture('weekly-both-replaced.ics'));
+    await confirm.waitFor({ state: 'hidden' });
+    await clearFirst.waitFor({ state: 'hidden' });
+    await clearSecond.waitFor({ state: 'hidden' });
+    assert.equal(await week.getByText(saturdayText, { exact: true }).count(), 0);
+    await selectEvent.press('Enter');
+
+    async function assertOptionalWeeklyPlan() {
+      await preview.press('Enter');
+      await shown('Synthetic Friday prep', '2027-03-12 · 10:15–10:45').waitFor();
+      await shown('Synthetic next prep', '2027-03-13 · 09:45–10:15').waitFor();
+    }
+
+    await preview.press('Enter');
     await review.press('Enter');
     await week.locator('#manual-week-review-scope').getByText(calendarText, { exact: false }).waitFor();
     // At 09:41 the exact recommendations are still the same, but the
