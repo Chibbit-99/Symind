@@ -909,6 +909,7 @@ function wireManualPlannerCopy(panel: HTMLElement) {
     if (objectUrl) URL.revokeObjectURL(objectUrl);
     objectUrl = undefined;
     download.removeAttribute('href');
+    download.removeAttribute('download');
     download.hidden = true;
     cancel.hidden = true;
     inspection = undefined;
@@ -936,6 +937,8 @@ function wireManualPlannerCopy(panel: HTMLElement) {
       const bytes = new TextEncoder().encode(copy.json);
       inspection = inspectManualPlannerCopy(bytes);
       objectUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/json' }));
+      const utcStamp = new Date().toISOString().replace(/:/g, '-');
+      download.download = `symind-manual-planner-${utcStamp}.json`;
       download.href = objectUrl;
       download.hidden = false;
       preview.hidden = false;

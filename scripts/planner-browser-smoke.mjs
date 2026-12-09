@@ -5684,6 +5684,12 @@ try {
     });
     await prepare.press('Enter');
     await download.waitFor();
+    const firstFilename = 'symind-manual-planner-2027-03-10T09-00-00.000Z.json';
+    assert.equal(await download.getAttribute('download'), firstFilename);
+    assert.equal(await download.getAttribute('aria-describedby'), 'manual-planner-copy-help');
+    const help = await panel.locator('#manual-planner-copy-help').textContent();
+    assert.match(help, /in plain text and is not encrypted/);
+    assert.match(help, /locking this tab does not delete files you already downloaded/);
     await status.getByText(/Prepared 1 manual deadline\(s\), 0 study block\(s\) and saved preferred hours/).waitFor();
     assert.equal(downloads, 0, 'Preparing a copy must not start a download.');
     assert.deepEqual(await copyPage.evaluate(() => window.manualCopyTrace), [
@@ -5715,12 +5721,18 @@ try {
     assert.equal(await preview.getAttribute('open'), null);
     assert.equal(await copyDeadlines.locator('li').count(), 0);
     assert.equal(await copyPage.locator('#manual-planner-copy-download').getAttribute('href'), null);
+    assert.equal(await copyPage.locator('#manual-planner-copy-download').getAttribute('download'), null);
     assert.equal(downloads, 0);
     await copyPage.evaluate(value => { document.documentElement.style.fontSize = value; }, copyRootSize);
     if (copyViewport) await copyPage.setViewportSize(copyViewport);
 
+    await copyPage.clock.setFixedTime(new Date('2027-03-10T09:00:00.041Z'));
     await prepare.press('Enter');
     await download.waitFor();
+    const reviewedFilename = 'symind-manual-planner-2027-03-10T09-00-00.041Z.json';
+    assert.equal(await download.getAttribute('download'), reviewedFilename);
+    assert.ok(firstFilename < reviewedFilename, 'Later preparation times must sort after earlier copies.');
+    await copyPage.clock.setFixedTime(new Date('2027-03-10T09:07:03.100Z'));
     const concurrent = await copyContext.newPage();
     try {
       await concurrent.goto(origin);
@@ -5733,7 +5745,7 @@ try {
     await reviewContents.press('Enter');
     await copyDeadlines.getByText(label + ' · Due 2027-03-10 · General · Completed', { exact: true }).waitFor();
     const [file] = await Promise.all([copyPage.waitForEvent('download'), download.press('Enter')]);
-    assert.equal(file.suggestedFilename(), 'symind-manual-planner.json');
+    assert.equal(file.suggestedFilename(), reviewedFilename, 'The filename must stay frozen across delay and source edits.');
     assert.equal(await file.failure(), null);
     const downloadedBytes = await readFile(await file.path());
     const result = JSON.parse(downloadedBytes.toString('utf8'));
@@ -5776,6 +5788,8 @@ try {
     const storedReadsBeforePrepare = await copyPage.evaluate(() => window.manualCopyTrace.length);
     await prepare.press('Enter');
     await download.waitFor();
+    const offlineFilename = await download.getAttribute('download');
+    assert.equal(offlineFilename, 'symind-manual-planner-2027-03-10T09-07-03.100Z.json');
     const readyUrl = await download.getAttribute('href');
     assert.ok(readyUrl?.startsWith('blob:' + origin + '/'));
     const readyBlob = await copyPage.evaluate(async url => {
@@ -5822,6 +5836,7 @@ try {
     await assertOwnerPresentationCleared(copyPage);
     assert.match(await copyPage.locator('#owner-status').textContent(), /locked locally/);
     assert.equal(await copyPage.locator('#manual-planner-copy-download').getAttribute('href'), null);
+    assert.equal(await copyPage.locator('#manual-planner-copy-download').getAttribute('download'), null);
     assert.equal((await revokeReceipts()).filter(url => url === readyUrl).length, 1);
     if (readyBlob.kind === 'read') {
       assert.equal(await copyPage.evaluate(async url => {
@@ -5877,6 +5892,7 @@ try {
     await copyPage.evaluate(() => { window.releasePlannerCopyRead(); });
     await assertOwnerPresentationCleared(copyPage);
     assert.equal(await copyPage.locator('#manual-planner-copy-download').getAttribute('href'), null);
+    assert.equal(await copyPage.locator('#manual-planner-copy-download').getAttribute('download'), null);
     assert.equal(downloads, 1);
     assert.deepEqual(offOrigin, []);
     console.log('Browser manual planner copy: exact file, frozen reviewed bytes, three readonly keys, no network and lock cleanup passed.');
