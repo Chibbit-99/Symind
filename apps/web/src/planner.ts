@@ -1351,6 +1351,9 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   const editTitle = editForm?.querySelector<HTMLInputElement>('[name=title]');
   const editSubject = editForm?.querySelector<HTMLInputElement>('[name=subject]');
   const editDue = editForm?.querySelector<HTMLInputElement>('[name=due]');
+  const saveEdit = editForm?.querySelector<HTMLButtonElement>('#draft-edit-save');
+  const reviewEdit = editForm?.querySelector<HTMLButtonElement>('#draft-edit-review');
+  const editReviewSummary = editForm?.querySelector<HTMLElement>('#draft-edit-review-summary');
   const cancelEdit = editForm?.querySelector<HTMLButtonElement>('#draft-edit-cancel');
   const snoozeForm = document.querySelector<HTMLFormElement>('#draft-snooze-form');
   const snoozeFields = snoozeForm?.querySelector('fieldset');
@@ -1385,7 +1388,8 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   const cleanupConfirm = document.querySelector<HTMLButtonElement>('#draft-cleanup-confirm');
   if (!panel || !form || !fieldset || !due || !titleInput || !subjectInput ||
     !editForm || !editFields || !editTitle || !editSubject ||
-    !editDue || !cancelEdit || !snoozeForm || !snoozeFields || !snoozeTitle || !snoozeDate || !cancelSnooze ||
+    !editDue || !saveEdit || !reviewEdit || !editReviewSummary || !cancelEdit ||
+    !snoozeForm || !snoozeFields || !snoozeTitle || !snoozeDate || !cancelSnooze ||
     !saveSnooze || !reviewSnooze || !snoozeReviewSummary ||
     !filter || !search || !clearSearch || !searchStatus ||
     !renameForm || !renameFields || !renameName || !renameReviewPanel || !renameScope || !renameItems ||
@@ -1598,6 +1602,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   let opening = false;
   let store: PlannerStore | null = null;
   let editing: DraftTask | null = null;
+  let editReviewState: 'ready' | 'needed' | 'reading' | 'unavailable' = 'ready';
   let snoozing: DraftTask | null = null;
   let snoozeReviewState: 'ready' | 'needed' | 'reading' | 'unavailable' = 'ready';
   let cleanupReview: { subject: string; tasks: DraftTask[] } | null = null;
@@ -1749,8 +1754,17 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     updateCleanupControls();
     snoozeDate.focus();
   };
+  const setEditReviewState = (state: typeof editReviewState) => {
+    editReviewState = state;
+    reviewEdit.hidden = state !== 'needed' && state !== 'reading';
+    reviewEdit.disabled = state !== 'needed';
+    saveEdit.disabled = state !== 'ready';
+    editReviewSummary.textContent = '';
+    editReviewSummary.hidden = true;
+  };
   const clearEdit = () => {
     editing = null;
+    setEditReviewState('ready');
     editForm.hidden = true;
     editFields.disabled = true;
     editForm.reset();
@@ -1774,6 +1788,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       return;
     }
     editing = task;
+    setEditReviewState('ready');
     editTitle.value = task.title;
     editSubject.value = task.subject;
     editDue.value = task.dueDate;
@@ -2131,6 +2146,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     status.textContent = '';
     const recordAcknowledgment = plannerActivity.begin(change.kind);
     let keepSnoozeFocus = false;
+    let focusEditReview = false;
     try {
       const result = change.kind === 'remove'
         ? await store.removeReviewed(change.reviewed, change.mayWrite)
@@ -2169,6 +2185,10 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
         if (customSnooze && error instanceof DeadlineReviewConflict) {
           setSnoozeReviewState('needed');
           status.textContent = 'The saved deadline changed. Nothing was saved. Review it here or cancel; your proposed date is still in the form.';
+        } else if (change.kind === 'edit' && editing?.id === change.id && error instanceof DeadlineReviewConflict) {
+          setEditReviewState('needed');
+          status.textContent = 'The saved deadline changed or is no longer available. Nothing was saved. Review it here or cancel; your edits are still in the form.';
+          focusEditReview = true;
         } else status.textContent = error instanceof Error ? error.message : 'Could not save the draft.';
         keepSnoozeFocus = customSnooze;
       }
@@ -2180,6 +2200,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
         snoozeFields.disabled = snoozeForm.hidden;
         updateCleanupControls();
         if (keepSnoozeFocus && !snoozeForm.hidden && document.visibilityState === 'visible') snoozeDate.focus();
+        if (focusEditReview && !editForm.hidden && document.visibilityState === 'visible') reviewEdit.focus();
       }
     }
   };
@@ -2249,9 +2270,48 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     focusSnoozeButton(id);
   });
 
+  reviewEdit.addEventListener('click', async event => {
+    if (!event.isTrusted || reviewEdit.disabled || !editForm.contains(reviewEdit) ||
+        reviewEdit.closest('[hidden], [inert]') || editReviewState !== 'needed' || !editing || !store ||
+        busy || panel.hidden || editForm.hidden || document.visibilityState !== 'visible') return;
+    const original = editing;
+    const local = store;
+    const attempt = session;
+    const currentEditor = () => session === attempt && store === local && editing === original &&
+      !panel.hidden && !editForm.hidden && editReviewState === 'reading';
+    setEditReviewState('reading');
+    status.textContent = 'Reading the current deadline from this browser…';
+    try {
+      const matches = (await local.read()).filter(task => task.id === original.id);
+      if (!currentEditor()) return;
+      if (document.visibilityState !== 'visible') {
+        setEditReviewState('needed');
+        status.textContent = 'Review the saved deadline again when you return. Your edits are still here.';
+        return;
+      }
+      const latest = matches.length === 1 ? matches[0] : undefined;
+      if (!latest) {
+        setEditReviewState('unavailable');
+        status.textContent = 'The saved deadline is no longer available. Nothing was saved. Cancel to close the editor.';
+        cancelEdit.focus();
+        return;
+      }
+      editing = { ...latest };
+      setEditReviewState('ready');
+      editReviewSummary.textContent = `Current saved deadline: ${latest.title} · Due ${latest.dueDate} · ${latest.subject || 'No subject'}.`;
+      editReviewSummary.hidden = false;
+      status.textContent = 'Your edits are still in the form. Save changes applies the displayed title, subject and date, or cancel.';
+      editTitle.focus();
+    } catch {
+      if (!currentEditor()) return;
+      setEditReviewState('needed');
+      status.textContent = 'The saved deadline could not be read. Your edits are still here. Review again or cancel.';
+      if (document.visibilityState === 'visible') reviewEdit.focus();
+    }
+  });
   editForm.addEventListener('submit', event => {
     event.preventDefault();
-    if (!editing || editForm.hidden) return;
+    if (!editing || editReviewState !== 'ready' || editForm.hidden) return;
     const { id, title, subject, dueDate } = editing;
     void apply({ kind: 'edit', id, expected: { title, subject, dueDate },
       input: { title: editTitle.value, subject: editSubject.value, dueDate: editDue.value } });

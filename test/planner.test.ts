@@ -641,13 +641,21 @@ test('invalid, stale and removed deadline edits do not overwrite saved records',
     assert.deepEqual(await a.read(), before);
     const saved = await b.update({ kind: 'edit', id: first.id, expected: first,
       input: { ...first, title: 'Saved by other tab' } });
-    await assert.rejects(a.update({ kind: 'edit', id: first.id, expected: first,
-      input: { ...first, subject: 'Conflicting edit' } }), /changed in another tab/);
+    const edit = { kind: 'edit', id: first.id, expected: first,
+      input: { ...first, subject: 'Conflicting edit' } } as const;
+    await assert.rejects(a.update(edit), error => error instanceof DeadlineReviewConflict && /changed in another tab/.test(error.message));
     assert.deepEqual(await a.read(), saved);
-    await b.removeReviewed(saved.find(task => task.id === first.id)!, () => true);
-    await assert.rejects(a.update({ kind: 'edit', id: first.id, expected: first,
-      input: { ...first, title: 'Do not recreate' } }), /no longer available/);
-    assert.deepEqual(await a.read(), []);
+    const [reviewed] = await a.read();
+    assert.ok(reviewed);
+    const latest = await b.update({ kind: 'edit', id: first.id, expected: reviewed,
+      input: { ...reviewed, subject: 'Changed again' } });
+    await assert.rejects(a.update({ ...edit, expected: reviewed }), DeadlineReviewConflict);
+    assert.deepEqual(await a.read(), latest);
+    await b.removeReviewed(latest.find(task => task.id === first.id)!, () => true);
+    const recreated = await b.update({ kind: 'add', input: { ...first, id: 'recreated' } });
+    await assert.rejects(a.update({ ...edit, expected: reviewed }),
+      error => error instanceof DeadlineReviewConflict && /no longer available/.test(error.message));
+    assert.deepEqual(await a.read(), recreated);
   } finally {
     a.close();
     b.close();

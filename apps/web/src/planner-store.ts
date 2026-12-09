@@ -232,8 +232,8 @@ function apply(drafts: DraftTask[], change: DraftChange): DraftTask[] {
   }
   let next: DraftTask;
   if (change.kind === 'edit') {
-    if (!sameDraftDetails(task, change.expected)) {
-      throw new Error('This deadline was changed in another tab. Reload before editing it again.');
+    if (!sameDraftDetails(task, change.expected) || drafts.filter(draft => draft.id === task.id).length !== 1) {
+      throw new DeadlineReviewConflict('This deadline was changed in another tab. Review the saved deadline before editing it again.');
     }
     const details = validateDraftDetails(change.input);
     if (sameDraftDetails(task, details)) return drafts;

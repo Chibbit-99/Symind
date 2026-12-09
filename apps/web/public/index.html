@@ -484,7 +484,7 @@
             <button id="subject-rename-confirm" type="button" aria-describedby="subject-rename-scope">Rename listed deadlines</button>
           </div>
         </section>
-        <form id="draft-edit-form" aria-label="Edit a manual deadline" aria-describedby="draft-status" hidden>
+        <form id="draft-edit-form" aria-label="Edit a manual deadline" aria-describedby="draft-status draft-edit-review-summary" hidden>
           <fieldset disabled>
             <legend>Edit deadline</legend>
             <div class="draft-fields">
@@ -492,7 +492,9 @@
               <label>Subject (optional) <input name="subject" maxlength="60"></label>
               <label>Due date <input required type="date" name="due" min="1000-01-01" max="9999-12-31"></label>
             </div>
-            <button type="submit">Save changes</button>
+            <p id="draft-edit-review-summary" hidden></p>
+            <button id="draft-edit-review" type="button" hidden>Review saved deadline</button>
+            <button id="draft-edit-save" type="submit">Save changes</button>
             <button id="draft-edit-cancel" type="button">Cancel edit</button>
           </fieldset>
         </form>
