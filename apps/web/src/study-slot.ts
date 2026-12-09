@@ -343,7 +343,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
   const keptIds = () => keepRows.filter(({ row, input }) =>
     row.parentElement === results && row.contains(input) && input.checked).map(({ deadlineId }) => deadlineId);
   let pending: object | null = null;
-  let firstSkipDate = '';
+  let dateWindowStart = '';
   const readAvailability = (): Availability[] | null => {
     const result: Availability[] = [];
     for (const { day, start, end } of availabilityFields) {
@@ -478,22 +478,34 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     return reviewed === review && kept.length > 0 && kept.length === review.kept.length &&
       kept.every((id, index) => id === review.kept[index]) && current(review.snapshot);
   };
+  const advanceDateChoices = (now: Date) => {
+    const today = localDay(now);
+    if (today === dateWindowStart) return '';
+    dateWindowStart = today;
+    const chosen = skipDate.value;
+    const dates = Array.from({ length: 7 }, (_, offset) => localDay(now, offset));
+    skipDate.replaceChildren(new Option('None', ''), ...dates.map(day => new Option(day, day)));
+    skipDate.value = dates.includes(chosen) ? chosen : '';
+    let expired = 0;
+    for (const { day, start, end } of availabilityFields) {
+      const date = day.value;
+      day.replaceChildren(new Option('None', ''), ...dates.map(value => new Option(value, value)));
+      if (date && !dates.includes(date)) {
+        // Hours anchored to a departed date must not turn into an invalid
+        // partial override. Still keep edits in rows without a chosen date.
+        day.value = start.value = end.value = '';
+        expired++;
+      } else day.value = date;
+    }
+    return expired === 0 ? '' : expired === 1
+      ? 'Removed one shorter-hours choice outside the updated seven-day window.'
+      : `Removed ${expired} shorter-hours choices outside the updated seven-day window.`;
+  };
+  const withDateNotice = (message: string, notice: string) => notice ? `${message} ${notice}` : message;
   const refresh = () => {
     const previous = new Set(selection());
     const now = new Date();
-    const today = localDay(now);
-    if (today !== firstSkipDate) {
-      firstSkipDate = today;
-      const chosen = skipDate.value;
-      const dates = Array.from({ length: 7 }, (_, offset) => localDay(now, offset));
-      skipDate.replaceChildren(new Option('None', ''), ...dates.map(day => new Option(day, day)));
-      skipDate.value = dates.includes(chosen) ? chosen : '';
-      for (const { day } of availabilityFields) {
-        const date = day.value;
-        day.replaceChildren(new Option('None', ''), ...dates.map(value => new Option(value, value)));
-        day.value = dates.includes(date) ? date : '';
-      }
-    }
+    const dateNotice = advanceDateChoices(now);
     const available = panel.hidden || failed ? [] : weeklyCandidates(tasks ?? [], now);
     choiceRows = available.map(task => {
       const row = document.createElement('li');
@@ -522,7 +534,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     else if (tasks === undefined || blocks === undefined || hours === undefined) clearResult('Reading your saved manual plan…');
     else if (hours === null) clearResult('Save preferred study hours before previewing a manual week.');
     else if (!available.length) clearResult('No open, unsnoozed manual deadlines are due later in these seven local dates.');
-    else clearResult();
+    else clearResult(dateNotice);
   };
   form.addEventListener('input', event => {
     if (panel.hidden || fieldset.disabled || document.visibilityState !== 'visible') return;
@@ -544,9 +556,10 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     if (panel.hidden || fieldset.disabled || pending || !tasks || !hours || !blocks ||
         document.visibilityState !== 'visible') return;
     const now = new Date();
+    const dateNotice = advanceDateChoices(now);
     const ids = selection();
     if (ids.length === 0 || ids.length > MAX_WEEK_DEADLINES) {
-      clearResult('Choose one to five manual deadlines.');
+      clearResult(withDateNotice('Choose one to five manual deadlines.', dateNotice));
       status.focus();
       return;
     }
@@ -555,15 +568,18 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     const availability = readAvailability();
     const dates = Array.from({ length: 7 }, (_, offset) => localDay(now, offset));
     if (availability === null || !availableHours(availability, hours, dates, skipDay)) {
-      clearResult('Choose distinct dates in the next seven local dates and shorter hours within your saved hours. ' +
-        'Do not use a skipped date. Leave unused rows blank.');
+      clearResult(withDateNotice('Choose distinct dates in the next seven local dates and shorter hours within your saved hours. ' +
+        'Do not use a skipped date. Leave unused rows blank.', dateNotice));
       status.focus();
       return;
     }
     const plan = previewManualStudyWeek(tasks, ids, hours, blocks, duration.valueAsNumber, now, skipDay, effort, availability);
     if (!plan) {
       refresh();
-      if (!fieldset.disabled) clearResult('The selected deadlines, session length or skipped date are no longer valid. Review and preview again.');
+      if (!fieldset.disabled) {
+        clearResult(withDateNotice('The selected deadlines, session length or skipped date are no longer valid. Review and preview again.',
+          dateNotice));
+      } else if (dateNotice) status.textContent = withDateNotice(status.textContent ?? '', dateNotice);
       status.focus();
       return;
     }
@@ -607,8 +623,9 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     results.replaceChildren(...rows);
     closeReview();
     const checked = wallTime(now.getHours() * 60 + now.getMinutes());
-    status.textContent = `Suggested ${placed} of ${plan.length} sessions. ${plan.length - placed} did not fit. ` +
-      (skipDay ? `Skipped ${skipDay}. ` : '') + `Checked ${localDay(now)} at ${checked} local time. Nothing was added.` + describeAvailability(availability);
+    status.textContent = withDateNotice(`Suggested ${placed} of ${plan.length} sessions. ${plan.length - placed} did not fit. ` +
+      (skipDay ? `Skipped ${skipDay}. ` : '') + `Checked ${localDay(now)} at ${checked} local time. Nothing was added.` +
+      describeAvailability(availability), dateNotice);
     status.focus();
   });
   const stale = 'The reviewed plan is no longer current. Nothing was added. Preview it again.';

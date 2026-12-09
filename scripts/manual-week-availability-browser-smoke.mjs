@@ -75,6 +75,9 @@ try {
     const secondDate = week.getByLabel('Date 2', { exact: true });
     const secondStart = week.getByLabel('Start time 2', { exact: true });
     const secondEnd = week.getByLabel('End time 2', { exact: true });
+    const thirdDate = week.getByLabel('Date 3', { exact: true });
+    const thirdStart = week.getByLabel('Start time 3', { exact: true });
+    const refreshEstimates = page.getByRole('button', { name: 'Refresh preferred time estimates', exact: true });
     const preview = week.getByRole('button', { name: 'Preview manual week', exact: true });
     const review = week.getByRole('button', { name: 'Review adding these sessions', exact: true });
     const confirm = week.getByRole('button', { name: 'Add reviewed sessions', exact: true });
@@ -131,6 +134,34 @@ try {
         });
       }), true, 'All native date/time controls fit 320px.');
     }
+
+    // Only the date-bound row that fell out of this local week should
+    // retire. Keep the next day's restriction and a genuinely unfinished row.
+    await secondDate.selectOption('2027-03-13');
+    await secondStart.fill('10:00');
+    await secondEnd.fill('10:40');
+    await thirdStart.fill('09:20');
+    await page.clock.setFixedTime(new Date('2027-03-13T16:00:00Z'));
+    await refreshEstimates.press('Enter');
+    await status.getByText('Removed one shorter-hours choice outside the updated seven-day window.', { exact: true }).waitFor();
+    assert.deepEqual(await Promise.all([firstDate.inputValue(), firstStart.inputValue(), firstEnd.inputValue()]), ['', '', '']);
+    assert.deepEqual(await Promise.all([secondDate.inputValue(), secondStart.inputValue(), secondEnd.inputValue()]),
+      ['2027-03-13', '10:00', '10:40']);
+    assert.deepEqual(await Promise.all([thirdDate.inputValue(), thirdStart.inputValue()]), ['', '09:20']);
+    await thirdStart.fill('');
+    await preview.press('Enter');
+    await shown('Synthetic next prep', '2027-03-13 · 10:00–10:30').waitFor();
+    assert.equal(await slots.getByRole('listitem').count(), 1);
+    assert.deepEqual(await io(), []);
+    assert.deepEqual(requests, []);
+
+    // Restore the original fixture week under the same local clock.
+    await page.clock.setFixedTime(new Date('2027-03-12T16:00:00Z'));
+    await refreshEstimates.press('Enter');
+    await week.getByRole('checkbox', { name: 'Synthetic Friday prep · Due 2027-03-13', exact: true }).press('Space');
+    await firstDate.selectOption('2027-03-12');
+    await firstStart.fill('10:00');
+    await firstEnd.fill('10:45');
 
     await secondDate.selectOption('2027-03-12');
     await secondStart.fill('09:00');
@@ -208,7 +239,7 @@ try {
     assert.deepEqual(errors, []);
     await context.close();
   }
-  console.log('Offline weekly availability: native 320px/200%, bounded shorter hours, exact exclusions/review and one explicit write; preferences and draft protected.');
+  console.log('Offline weekly availability: native 320px/200%, bounded shorter hours and local rollover, exact exclusions/review and one explicit write; preferences and draft protected.');
 } finally {
   await browser.close();
 }
