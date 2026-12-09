@@ -449,10 +449,33 @@ test('temporary calendar conflict rejects DST gaps and either copy of a repeated
   });
 });
 
+test('a weekly calendar exclusion blocks exact times without becoming a saved block or a hypothetical suggestion', () => {
+  const date = '2027-03-10';
+  const now = at(date, '08:00:00');
+  const deadlines = [deadline('a', '2027-03-11'), deadline('b', '2027-03-12')];
+  const occupied = [block('10:00', '10:15', date)];
+  const exclusion = { day: date, start: '09:00', end: '09:40' };
+  const plan = previewManualStudyWeek(deadlines, ['a', 'b'], hours, occupied, 30, now, '', [], [], exclusion);
+  assert.ok(plan);
+  assert.deepEqual(plan.map(entry => entry.slot), [
+    { kind: 'slot', day: date, start: '10:15', end: '10:45' },
+    { kind: 'slot', day: '2027-03-11', start: '09:00', end: '09:30' },
+  ]);
+  assert.equal(occupied.length, 1);
+  assert.equal(manualWeekIsCurrent(plan, hours, occupied, 30, now, '', [], [], exclusion), true);
+  assert.equal(manualWeekIsCurrent(plan, hours, occupied, 30, now), false);
+  const narrow = { start: '09:00', end: '09:40' };
+  const short = previewManualStudyWeek(deadlines, ['a'], narrow, [], 30, now, '', [], [], exclusion);
+  assert.ok(short);
+  assert.equal(short[0]?.slot, null);
+  assert.deepEqual(explainManualWeekShortfalls(short, narrow, [], 30, now, '', [], [], exclusion),
+    [{ deadlineId: 'a', reason: 'calendar-exclusion' }]);
+});
+
 test('splits one exact overnight UTC event into two half-open busy dates without changing saved blocks', () => {
   const script = `
     import assert from 'node:assert/strict';
-    import { compareStudySlots, temporaryCalendarConflict } from './apps/web/src/study-slot.ts';
+    import { compareStudySlots, previewManualStudyWeek, temporaryCalendarConflict } from './apps/web/src/study-slot.ts';
     const instant = value => ({kind: 'instant', value, timeZone: 'UTC'});
     const event = (start, end) => ({kind: 'event', when: instant(start), explicitUtcEnd: instant(end)});
     const now = new Date('2027-12-31T20:00:00');
@@ -470,6 +493,15 @@ test('splits one exact overnight UTC event into two half-open busy dates without
     assert.deepEqual(active, avoid);
     assert.deepEqual(compareStudySlots({ start: '00:00', end: '01:30' }, [], 30, '2028-01-01', afterMidnight, '', active),
       { kind: 'choices', slots: [slot('2028-01-01', '00:45', '01:15')] });
+    const deadlines = [{ id: 'midnight', title: 'Synthetic overnight prep', subject: '', dueDate: '2028-01-02',
+      completed: false, snoozedUntil: null }];
+    const weeklyHours = { start: '00:00', end: '01:30' };
+    const onlyCalendar = previewManualStudyWeek(deadlines, ['midnight'], weeklyHours, [],
+      30, afterMidnight, '', [], [], active);
+    assert.deepEqual(onlyCalendar?.[0]?.slot, slot('2028-01-01', '00:45', '01:15'));
+    const combined = previewManualStudyWeek(deadlines, ['midnight'], weeklyHours, busy,
+      30, afterMidnight, '', [], [], active);
+    assert.deepEqual(combined?.[0]?.slot, slot('2028-01-01', '00:50', '01:20'));
     assert.equal(temporaryCalendarConflict(entry, new Date('2028-01-01T00:45:00')), null);
     const midnight = temporaryCalendarConflict(event('2028-01-01T07:30:00Z', '2028-01-01T08:00:00Z'), now);
     assert.deepEqual(compareStudySlots({ start: '00:00', end: '00:30' }, [], 30, '2028-01-01', now, '2028-01-01', midnight),

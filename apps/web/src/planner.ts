@@ -9,7 +9,7 @@ import { MAX_FOCUS_MINUTES } from './focus-timer.ts';
 import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS } from './manual-deadline-ics.ts';
 import { nextStudyAction } from './next-study-action.ts';
 import { wireDeadlinePrepPlan, wireManualStudyWeek, wireStudySlot } from './study-slot.ts';
-import type { TemporaryCalendarConflict } from './study-slot.ts';
+import type { ReviewedCalendarExclusion, TemporaryCalendarConflict } from './study-slot.ts';
 import { summarizeManualSubjects, wireSubjectsSummary } from './subjects-summary.ts';
 import { manualAgendaForWeek, wireWeeklyAgenda } from './weekly-agenda.ts';
 import type { AgendaHours } from './weekly-agenda.ts';
@@ -1373,6 +1373,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       show: (_visible: boolean) => {},
       prepareCalendarDeadline: (): 'unavailable' => 'unavailable',
       avoidCalendarEvent: (_interval: TemporaryCalendarConflict) => false,
+      avoidWeeklyCalendarEvent: (_exclusion: ReviewedCalendarExclusion) => false,
       clearCalendarConflict: () => {},
       showSavedFileDeadlineCounts: (_scope: SavedFileDeadlineScope) => {},
     };
@@ -2479,7 +2480,11 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     show,
     prepareCalendarDeadline,
     avoidCalendarEvent(interval: TemporaryCalendarConflict) { return slot?.avoidCalendarEvent(interval) ?? false; },
-    clearCalendarConflict() { slot?.clearCalendarConflict(); },
+    avoidWeeklyCalendarEvent(exclusion: ReviewedCalendarExclusion) { return manualWeek?.avoidCalendarEvent(exclusion) ?? false; },
+    clearCalendarConflict() {
+      slot?.clearCalendarConflict();
+      manualWeek?.clearCalendarConflict();
+    },
     showSavedFileDeadlineCounts(scope: SavedFileDeadlineScope) { agenda?.showSavedFileDeadlineCounts(scope); },
   };
 }

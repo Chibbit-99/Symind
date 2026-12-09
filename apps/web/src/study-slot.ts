@@ -26,6 +26,7 @@ function checkedInstant(day: string, minute: number, nextDayOffset: number): num
 }
 
 export type TemporaryCalendarConflict = StudyHours & { day: string; endDay?: string };
+export type ReviewedCalendarExclusion = Readonly<{ interval: TemporaryCalendarConflict; isCurrent: (now: Date) => boolean }>;
 
 // Keep only local clock coordinates from the current, explicitly timed preview.
 // Never carry file data, labels, UIDs or source links into the slot finder.
@@ -197,8 +198,8 @@ const availableHours = (entries: readonly Availability[], hours: StudyHours, dat
   return result;
 };
 const weeklySlot = (hours: StudyHours, blocks: readonly StudyBlock[], minutes: number, by: string,
-  now: Date, skipDay: string, availability: ReadonlyMap<string, StudyHours>) => {
-  const slots = scanStudySlots(hours, blocks, minutes, by, now, skipDay, '', 1, availability);
+  now: Date, skipDay: string, availability: ReadonlyMap<string, StudyHours>, conflict?: TemporaryCalendarConflict) => {
+  const slots = scanStudySlots(hours, blocks, minutes, by, now, skipDay, '', 1, availability, conflict);
   return slots.kind === 'choices' ? slots.slots[0] ?? null : null;
 };
 const validEffort = (minutes: number) => Number.isInteger(minutes) && minutes >= 5 && minutes <= 120;
@@ -206,7 +207,7 @@ const validEffort = (minutes: number) => Number.isInteger(minutes) && minutes >=
 export function previewManualStudyWeek(
   tasks: readonly DraftTask[], selectedIds: readonly string[], hours: StudyHours,
   blocks: readonly StudyBlock[], duration: number, now: Date, skipDay = '', effort: readonly EffortOverride[] = [],
-  availability: readonly Availability[] = [],
+  availability: readonly Availability[] = [], conflict?: TemporaryCalendarConflict,
 ) {
   if (selectedIds.length === 0 || selectedIds.length > MAX_WEEK_DEADLINES || effort.length > selectedIds.length ||
       !validEffort(duration) || blocks.length > MAX_STUDY_BLOCKS) return null;
@@ -229,7 +230,7 @@ export function previewManualStudyWeek(
     // A deadline has only a date. Never assume any time is free on its due day.
     const lastBeforeDue = dates.findLast(date => date < task.dueDate);
     const minutes = durations.get(task.id) ?? duration;
-    const slot = lastBeforeDue ? weeklySlot(hours, reserved, minutes, lastBeforeDue, now, skipDay, available) : null;
+    const slot = lastBeforeDue ? weeklySlot(hours, reserved, minutes, lastBeforeDue, now, skipDay, available, conflict) : null;
     if (slot) {
       // Temporary busy intervals only. These are never offered as saved blocks.
       reserved.push({ id: `weekly-preview-${index}`, title: '', day: slot.day, start: slot.start, end: slot.end });
@@ -242,6 +243,7 @@ type ManualWeekPlan = NonNullable<ReturnType<typeof previewManualStudyWeek>>;
 type WeekSnapshot = {
   plan: ManualWeekPlan; hours: StudyHours; blocks: StudyBlock[]; duration: number; skipDay: string; effort: EffortOverride[];
   availability: Availability[];
+  exclusion: ReviewedCalendarExclusion | undefined;
 };
 type WeeklySelection = { snapshot: WeekSnapshot; kept: readonly string[] };
 type SaveWeek = (review: ReviewedStudyWeek, mayWrite: () => boolean) =>
@@ -250,9 +252,11 @@ type SaveWeek = (review: ReviewedStudyWeek, mayWrite: () => boolean) =>
 export function manualWeekIsCurrent(
   plan: ManualWeekPlan, hours: StudyHours, blocks: readonly StudyBlock[], duration: number,
   now: Date, skipDay = '', effort: readonly EffortOverride[] = [], availability: readonly Availability[] = [],
+  conflict?: TemporaryCalendarConflict,
 ): boolean {
   const tasks = plan.map(row => row.task);
-  const recalculated = previewManualStudyWeek(tasks, tasks.map(task => task.id), hours, blocks, duration, now, skipDay, effort, availability);
+  const recalculated = previewManualStudyWeek(tasks, tasks.map(task => task.id), hours, blocks, duration,
+    now, skipDay, effort, availability, conflict);
   return Boolean(recalculated?.length === plan.length && plan.every(({ task, slot }, index) => {
     const current = recalculated[index];
     if (current?.task.id !== task.id) return false;
@@ -262,12 +266,13 @@ export function manualWeekIsCurrent(
   }));
 }
 
-type WeeklyShortfall = 'skipped-date' | 'earlier-suggestions' | 'saved-blocks' | 'shorter-hours' | 'no-valid-time';
+type WeeklyShortfall = 'skipped-date' | 'earlier-suggestions' | 'saved-blocks' | 'shorter-hours' | 'calendar-exclusion' | 'no-valid-time';
 
 // Compare one reviewed rule at a time. Never offer the counterfactual slot as a suggestion.
 export function explainManualWeekShortfalls(
   plan: ManualWeekPlan, hours: StudyHours, blocks: readonly StudyBlock[], duration: number,
   now: Date, skipDay = '', effort: readonly EffortOverride[] = [], availability: readonly Availability[] = [],
+  conflict?: TemporaryCalendarConflict,
 ): { deadlineId: string; reason: WeeklyShortfall }[] {
   if (plan.length > MAX_WEEK_DEADLINES || blocks.length > MAX_STUDY_BLOCKS || effort.length > MAX_WEEK_DEADLINES) return [];
   const dates = Array.from({ length: 7 }, (_, offset) => localDay(now, offset));
@@ -283,12 +288,15 @@ export function explainManualWeekShortfalls(
     const by = dates.findLast(date => date < task.dueDate);
     const minutes = effort.find(entry => entry.deadlineId === task.id)?.minutes ?? duration;
     const fits = (withBlocks: readonly StudyBlock[], skipped: string, windows = available) =>
-      by !== undefined && weeklySlot(hours, withBlocks, minutes, by, now, skipped, windows) !== null;
+      by !== undefined && weeklySlot(hours, withBlocks, minutes, by, now, skipped, windows, conflict) !== null;
     let reason: WeeklyShortfall = 'no-valid-time';
     if (skipDay && skipDay < task.dueDate && fits([...blocks, ...earlier], '')) reason = 'skipped-date';
     else if (earlier.length && fits(blocks, skipDay)) reason = 'earlier-suggestions';
     else if (blocks.length && fits(earlier, skipDay)) reason = 'saved-blocks';
     else if (availability.length && fits([...blocks, ...earlier], skipDay, new Map())) reason = 'shorter-hours';
+    else if (conflict && by !== undefined && weeklySlot(hours, [...blocks, ...earlier], minutes, by, now, skipDay, available)) {
+      reason = 'calendar-exclusion';
+    }
     notes.push({ deadlineId: task.id, reason });
   }
   return notes;
@@ -337,6 +345,22 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
   keptStatus.setAttribute('role', 'status');
   keptStatus.hidden = true;
   results.after(keptStatus);
+  const exclusionNotice = document.createElement('div');
+  exclusionNotice.hidden = true;
+  const exclusionText = document.createElement('p');
+  exclusionText.setAttribute('role', 'status');
+  const clearExclusion = document.createElement('button');
+  clearExclusion.type = 'button';
+  clearExclusion.textContent = 'Clear weekly calendar exclusion';
+  exclusionNotice.append(exclusionText, clearExclusion);
+  form.before(exclusionNotice);
+  let exclusion: ReviewedCalendarExclusion | undefined;
+  const describeExclusion = (value: ReviewedCalendarExclusion | undefined) => {
+    if (!value) return '';
+    const { day, start, end, endDay } = value.interval;
+    return endDay ? ` Temporary calendar exclusion (not saved): ${day} ${start} through ${endDay} ${end} local time.` :
+      ` Temporary calendar exclusion (not saved): ${day} · ${start}–${end} local time.`;
+  };
   let shown: WeekSnapshot | null = null;
   let reviewed: WeeklySelection | null = null;
   let keepRows: { row: HTMLLIElement; input: HTMLInputElement; deadlineId: string }[] = [];
@@ -458,6 +482,20 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     results.replaceChildren();
     status.textContent = message;
   };
+  const clearCalendarConflict = (message = 'Temporary calendar exclusion cleared. Preview the week again.') => {
+    if (!exclusion) return;
+    const active = document.activeElement;
+    const restoreFocus = active === clearExclusion || active === openReview || reviewPanel.contains(active);
+    exclusion = undefined;
+    exclusionNotice.hidden = true;
+    exclusionText.textContent = '';
+    clearResult(panel.hidden ? '' : message);
+    if (restoreFocus && !panel.hidden && document.visibilityState === 'visible') status.focus();
+  };
+  clearExclusion.addEventListener('click', event => {
+    if (event.isTrusted && !panel.hidden && !exclusionNotice.hidden && !pending &&
+        document.visibilityState === 'visible') clearCalendarConflict();
+  });
   const current = (snapshot: WeekSnapshot, now = new Date()) => {
     const ids = selection();
     const effort = readEffort();
@@ -467,11 +505,13 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
         const old = snapshot.availability[index];
         return old?.day === day && old.start === start && old.end === end;
       }) && !panel.hidden && document.visibilityState === 'visible' && shown === snapshot &&
+      snapshot.exclusion === exclusion && exclusion?.isCurrent(now) !== false &&
       duration.valueAsNumber === snapshot.duration && skipDate.value === snapshot.skipDay && ids.length === snapshot.plan.length &&
       snapshot.plan.every(row => ids.includes(row.task.id)) && effort.length === snapshot.effort.length &&
       effort.every((entry, index) => entry.deadlineId === snapshot.effort[index]?.deadlineId &&
         entry.minutes === snapshot.effort[index]?.minutes) &&
-      manualWeekIsCurrent(snapshot.plan, snapshot.hours, snapshot.blocks, snapshot.duration, now, snapshot.skipDay, effort, availability);
+      manualWeekIsCurrent(snapshot.plan, snapshot.hours, snapshot.blocks, snapshot.duration, now, snapshot.skipDay,
+        effort, availability, snapshot.exclusion?.interval);
   };
   const isReviewed = (review: WeeklySelection) => {
     const kept = keptIds();
@@ -556,6 +596,11 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     if (panel.hidden || fieldset.disabled || pending || !tasks || !hours || !blocks ||
         document.visibilityState !== 'visible') return;
     const now = new Date();
+    if (exclusion && !exclusion.isCurrent(now)) {
+      clearCalendarConflict('This calendar exclusion is no longer current. Preview again or choose a current calendar time.');
+      status.focus();
+      return;
+    }
     const dateNotice = advanceDateChoices(now);
     const ids = selection();
     if (ids.length === 0 || ids.length > MAX_WEEK_DEADLINES) {
@@ -573,7 +618,8 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
       status.focus();
       return;
     }
-    const plan = previewManualStudyWeek(tasks, ids, hours, blocks, duration.valueAsNumber, now, skipDay, effort, availability);
+    const plan = previewManualStudyWeek(tasks, ids, hours, blocks, duration.valueAsNumber, now, skipDay,
+      effort, availability, exclusion?.interval);
     if (!plan) {
       refresh();
       if (!fieldset.disabled) {
@@ -592,6 +638,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
       skipDay,
       effort,
       availability,
+      exclusion,
     };
     const snapshot = shown;
     keepRows = [];
@@ -625,7 +672,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     const checked = wallTime(now.getHours() * 60 + now.getMinutes());
     status.textContent = withDateNotice(`Suggested ${placed} of ${plan.length} sessions. ${plan.length - placed} did not fit. ` +
       (skipDay ? `Skipped ${skipDay}. ` : '') + `Checked ${localDay(now)} at ${checked} local time. Nothing was added.` +
-      describeAvailability(availability), dateNotice);
+      describeAvailability(availability) + describeExclusion(snapshot.exclusion), dateNotice);
     status.focus();
   });
   const stale = 'The reviewed plan is no longer current. Nothing was added. Preview it again.';
@@ -635,12 +682,13 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     const now = new Date();
     if (!current(snapshot, now)) { clearResult(stale); status.focus(); return; }
     const reasons = explainManualWeekShortfalls(snapshot.plan, snapshot.hours, snapshot.blocks,
-      snapshot.duration, now, snapshot.skipDay, snapshot.effort, snapshot.availability);
+      snapshot.duration, now, snapshot.skipDay, snapshot.effort, snapshot.availability, snapshot.exclusion?.interval);
     const descriptions: Record<WeeklyShortfall, string> = {
       'skipped-date': 'A session would fit if you did not skip the selected date.',
       'earlier-suggestions': 'A session would fit without the earlier suggestions in this preview.',
       'saved-blocks': 'A session would fit without your saved manual study blocks.',
       'shorter-hours': 'A session would fit without the shorter hours for this preview.',
+      'calendar-exclusion': 'A session would fit without the temporary calendar exclusion.',
       'no-valid-time': 'No uninterrupted time of the requested length fits before the deadline under these local rules.',
     };
     const items = reasons.flatMap(({ deadlineId, reason }) => {
@@ -674,7 +722,8 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     reviewScope.textContent = `Add ${items.length} manual study block(s) to this browser only. ` +
       `${snapshot.plan.length - keepRows.length} requested session(s) that did not fit will not be added.` +
       (unchecked ? ` ${unchecked} fitted suggestion(s) left unchecked will not be added.` : '') +
-      (snapshot.skipDay ? ` Skipped ${snapshot.skipDay} for this preview.` : '') + describeAvailability(snapshot.availability);
+      (snapshot.skipDay ? ` Skipped ${snapshot.skipDay} for this preview.` : '') +
+      describeAvailability(snapshot.availability) + describeExclusion(snapshot.exclusion);
     reviewRows.replaceChildren(...items);
     updateReview();
     cancel.focus();
@@ -724,7 +773,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
   document.addEventListener('visibilitychange', () => {
     if (panel.hidden) return;
     if (document.visibilityState === 'visible') refresh();
-    else { pending = null; clearResult(); }
+    else { pending = null; clearCalendarConflict(''); clearResult(); }
   });
   window.addEventListener('pagehide', () => {
     search.value = '';
@@ -735,18 +784,31 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     skipDate.value = '';
     clearAvailability();
     pending = null;
+    clearCalendarConflict('');
     form.reset();
     clearResult();
   });
 
   return {
     refresh,
+    clearCalendarConflict,
+    avoidCalendarEvent(value: ReviewedCalendarExclusion) {
+      if (panel.hidden || fieldset.disabled || pending || document.visibilityState !== 'visible' ||
+          !value.isCurrent(new Date())) return false;
+      exclusion = value;
+      exclusionText.textContent = describeExclusion(value).trim();
+      exclusionNotice.hidden = false;
+      clearResult();
+      duration.focus();
+      return true;
+    },
     reset() {
       tasks = undefined;
       blocks = undefined;
       hours = undefined;
       failed = false;
       pending = null;
+      clearCalendarConflict('');
       search.value = '';
       choiceRows = [];
       choices.replaceChildren();

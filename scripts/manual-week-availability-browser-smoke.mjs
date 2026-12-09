@@ -107,6 +107,83 @@ try {
     await preview.press('Enter');
     await shown('Synthetic Friday prep', '2027-03-12 · 09:00–09:30').waitFor();
     await shown('Synthetic next prep', '2027-03-12 · 09:30–10:00').waitFor();
+    const calendarFile = page.locator('#calendar-file');
+    const clearCalendar = page.locator('#calendar-clear-preview');
+    const selectEvent = page.getByRole('button', { name: 'Avoid in weekly preview: Synthetic local calendar event', exact: true });
+    const compareSlot = page.getByRole('button', { name: 'Avoid in study slots: Synthetic local calendar event', exact: true });
+    const clearExclusion = week.getByRole('button', { name: 'Clear weekly calendar exclusion', exact: true });
+    const calendarText = 'Temporary calendar exclusion (not saved): 2027-03-12 · 09:00–09:40 local time.';
+    const fixture = name => ({ name, mimeType: 'text/calendar', buffer: Buffer.from([
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:synthetic-week-busy',
+      'SUMMARY:Synthetic local calendar event', 'DTSTART:20270312T170000Z', 'DTEND:20270312T174000Z',
+      'END:VEVENT', 'END:VCALENDAR', '',
+    ].join('\r\n')) });
+    await calendarFile.setInputFiles(fixture('weekly-synthetic.ics'));
+    await compareSlot.waitFor();
+    await selectEvent.press('Enter');
+    const minutes = week.getByLabel('Minutes per deadline (5–120)', { exact: true });
+    assert.equal(await minutes.evaluate(node => node === document.activeElement), true);
+    const exclusion = week.getByText(calendarText, { exact: true });
+    await exclusion.waitFor();
+    assert.doesNotMatch(await exclusion.textContent(), /synthetic-week-busy|Synthetic local calendar event/);
+    for (const zoom of [100, 200]) {
+      await page.evaluate(size => {
+        document.documentElement.style.fontSize = `${size}%`;
+        document.documentElement.style.fontFamily = size === 200 ? 'DejaVu Sans' : '';
+      }, zoom);
+      for (const item of [selectEvent, exclusion, clearExclusion]) {
+        assert.equal(await item.evaluate(el => {
+          const box = el.getBoundingClientRect();
+          return box.width > 0 && box.left >= 0 && box.right <= innerWidth &&
+            document.documentElement.scrollWidth === innerWidth;
+        }), true, 'Calendar exclusion controls and preview wording fit at 320px.');
+      }
+      await preview.press('Enter');
+      await shown('Synthetic Friday prep', '2027-03-12 · 10:15–10:45').waitFor();
+      await shown('Synthetic next prep', '2027-03-13 · 09:00–09:30').waitFor();
+    }
+    await review.press('Enter');
+    await week.locator('#manual-week-review-scope').getByText(calendarText, { exact: false }).waitFor();
+    // At 09:41 the exact recommendations are still the same, but the
+    // original calendar interval no longer qualifies. The old Add must refuse.
+    await page.clock.setFixedTime(new Date('2027-03-12T17:41:00Z'));
+    await confirm.press('Enter');
+    await status.getByText(stale, { exact: true }).waitFor();
+    assert.deepEqual(await io(), []);
+
+    await page.clock.setFixedTime(new Date('2027-03-12T16:00:00Z'));
+    await selectEvent.press('Enter');
+    await preview.press('Enter');
+    await page.clock.setFixedTime(new Date('2027-03-12T17:41:00Z'));
+    await review.press('Enter');
+    await status.getByText(stale, { exact: true }).waitFor();
+    assert.equal(await confirm.isHidden(), true);
+
+    await page.clock.setFixedTime(new Date('2027-03-12T16:00:00Z'));
+    await selectEvent.press('Enter');
+    await clearExclusion.press('Enter');
+    await status.getByText('Temporary calendar exclusion cleared. Preview the week again.', { exact: true }).waitFor();
+    await selectEvent.press('Enter');
+    await preview.press('Enter');
+    await review.press('Enter');
+    const retiredAdd = await confirm.elementHandle();
+    assert.ok(retiredAdd);
+    // The replacement has identical wall times but a different exact preview.
+    await calendarFile.setInputFiles(fixture('weekly-replacement.ics'));
+    await confirm.waitFor({ state: 'hidden' });
+    await retiredAdd.evaluate(button => button.click());
+    await retiredAdd.dispose();
+    await clearExclusion.waitFor({ state: 'hidden' });
+    await clearCalendar.press('Enter');
+    await preview.press('Enter');
+    await shown('Synthetic Friday prep', '2027-03-12 · 09:00–09:30').waitFor();
+    assert.deepEqual(await io(), []);
+    assert.deepEqual(requests, []);
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '';
+      document.documentElement.style.fontFamily = '';
+    });
+
     await disclosures.press('Enter');
     assert.equal(await availability.evaluate(el => el.open), true);
     await page.keyboard.press('Tab');
@@ -221,8 +298,13 @@ try {
     assert.equal(await usualStart.inputValue(), '09:00');
     assert.equal(await usualEnd.inputValue(), '11:00');
 
+    await calendarFile.setInputFiles(fixture('weekly-before-lock.ics'));
+    await selectEvent.press('Enter');
+    await clearExclusion.waitFor();
     await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
     assert.equal(await week.isVisible(), false);
+    assert.equal(await clearExclusion.isHidden(), true);
+    assert.equal(await week.getByText(calendarText, { exact: true }).count(), 0);
     assert.equal(await page.locator('#manual-week-availability').evaluate(el => el.open), false);
     assert.deepEqual(await page.locator('#manual-week-availability input, #manual-week-availability select')
       .evaluateAll(inputs => inputs.map(input => input.value)), Array(9).fill(''));
@@ -239,7 +321,7 @@ try {
     assert.deepEqual(errors, []);
     await context.close();
   }
-  console.log('Offline weekly availability: native 320px/200%, bounded shorter hours and local rollover, exact exclusions/review and one explicit write; preferences and draft protected.');
+  console.log('Offline weekly availability: native 320px/200%, bounded shorter hours, local rollover and Calendar Files exclusion, exact exclusions/review and one explicit write; preferences and draft protected.');
 } finally {
   await browser.close();
 }
