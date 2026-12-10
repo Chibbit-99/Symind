@@ -73,6 +73,81 @@ if [[ "$apt_rc" != 0 ]]; then
     fi
   fi
   say "guest-dependency-diagnostic $diagnostic"
+  # A zero flag vector does not mean APT emitted no explanation. Project
+  # only the fixed vocabulary below; never forward any token from the log.
+  # Select up to three distinct error shapes, or two non-error tail shapes.
+  if [[ "$diagnostic" == 'log=read '* ]]; then
+    shapes=$(awk '
+      BEGIN {
+        vocabulary="a about access acquire acquired after all already an and archive archives are assembling authentication available bad been before broken but by cache can candidate cannot change changed command commandline configuration configure configured conflicting conflicts connect could corrupt corrupted data database deb debian declined dependencies dependency depends directory disk does down downgrade downgraded dpkg empty encountered error essential executable existing expected extract failed fetch file files fix for found from glob has hash have held ignoring in incomplete information input install installable installation installed installing internal invalid is it kernel list locate locked locking malformed manifest media member metadata method missing name need needed no not of on only open operation or order out package packages parse parsing permission possible pre processing problems process read reading recognized recover release remove removed reparsing required returned running script selected signature size skipped source sources space state status step subprocess supported system the this to transition unable unconfigured unrecognized unpack unpacked unpacking unresolved unsatisfied unsupported update upgrade upgraded upgrading used valid validation verify version want warning was were while with without wrong yes you"
+        size=split(vocabulary, word, " ")
+        for (i=1; i<=size; i++) allowed[word[i]]=1
+        quote1=sprintf("%c",39)
+        quote2=sprintf("%c",34)
+        quote3=sprintf("%c",96)
+      }
+      function shape(line,    tokens,n,i,t,q,open,c,last,out,previous) {
+        n=split(line,tokens,/[[:space:]]+/)
+        for (i=1;i<=n && i<=22;i++) {
+          t=tokens[i]
+          if (t=="") continue
+          c=substr(t,1,1)
+          if (open!="") {
+            if (index(t,open)) open=""
+            q="masked"
+          } else if (c==quote1 || c==quote2 || c==quote3) {
+            if (!index(substr(t,2),c)) open=c
+            q="masked"
+          } else {
+            t=tolower(t)
+            sub(/[.,:;!?]+$/, "", t)
+            if (t=="can" quote1 "t") t="cannot"
+            if (t=="couldn" quote1 "t") t="could-not"
+            if (t=="could-not" || t in allowed) q=t
+            else q="masked"
+          }
+          if (q=="masked" && previous=="masked") continue
+          if (length(out)+length(q)+1>130) { out=out " cut"; break }
+          out=out (out=="" ? "" : " ") q
+          previous=q
+        }
+        if (i<=n && out !~ / cut$/) out=out " cut"
+        if (out=="") out="masked"
+        return out
+      }
+      {
+        line=substr($0,1,1024)
+        gsub(/\033\[[0-9;]*[[:alpha:]]/, "", line)
+        sub(/^[[:space:]]+/, "", line)
+        if (line=="") next
+        if (line ~ /^(E:|Error:)[[:space:]]/) {
+          sub(/^(E:|Error:)[[:space:]]+/, "", line)
+          hint=shape(line)
+          if (head=="") head=hint
+          else if (hint!=head && hint!=last && hint!=penultimate) {
+            penultimate=last; last=hint
+          }
+        } else {
+          hint=shape(line)
+          if (hint!=tail) { previousTail=tail; tail=hint }
+        }
+      }
+      END {
+        if (head!="") {
+          print "tagged " head
+          if (penultimate!="") print "tagged " penultimate
+          if (last!="") print "tagged " last
+        } else {
+          if (previousTail!="") print "tail " previousTail
+          if (tail!="") print "tail " tail
+        }
+      }' "$apt_log" 2>/dev/null) || shapes=
+    if [[ -n "$shapes" ]]; then
+      while IFS= read -r shape; do say "guest-apt-shape $shape"; done <<<"$shapes"
+    else
+      say 'guest-apt-shape unavailable'
+    fi
+  fi
   say "FAIL $stage rc=$apt_rc"
   exit "$apt_rc"
 fi
