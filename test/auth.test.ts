@@ -114,7 +114,18 @@ test('current student-data routes deny anonymous reads and require owner and exa
   }, owner);
   assert.equal(save.status, 200);
   assert.deepEqual(await save.json(), { saved: true });
-  const schedule = await send(goal, { action: 'save', localTime: '08:00', timeZone: 'UTC' }, owner);
+  const reviewHeader = 'X-Symind-Goal-Review';
+  const readReview = async () => {
+    const response = await worker.fetch(new Request(origin + goal, { headers: owner }), local);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    const value = response.headers.get(reviewHeader);
+    assert.ok(value);
+    return value;
+  };
+  const reviewedAbsence = await readReview();
+  const schedule = await send(goal, { action: 'save', localTime: '08:00', timeZone: 'UTC' },
+    { ...owner, [reviewHeader]: reviewedAbsence });
   assert.equal(schedule.status, 200);
   assert.equal((await schedule.json()).goal.status, 'active');
   raw.exec(`
@@ -140,6 +151,25 @@ test('current student-data routes deny anonymous reads and require owner and exa
   assert.equal(before.goal?.status, 'active');
   assert.equal(before.cache.length, 1);
   assert.deepEqual(before.inbox.map(row => [row.id, row.read_at]), [['fixture-notice', null], ['fixture-read', 43]]);
+  const reviewedSchedule = await readReview();
+  assert.notEqual(reviewedSchedule, reviewedAbsence);
+  const change = { action: 'save', localTime: '09:30', timeZone: 'UTC' };
+  for (const version of [null, '*', reviewedSchedule + ', ' + reviewedSchedule, 'v1.9007199254740992.1']) {
+    const response = await send(goal, change, version === null ? owner : { ...owner, [reviewHeader]: version });
+    assert.equal(response.status, 428);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.equal(response.headers.get(reviewHeader), null);
+    assert.deepEqual(await response.json(), { error: 'schedule_review_required' });
+    assert.deepEqual(snapshot(), before);
+  }
+  for (const version of [reviewedAbsence, 'v1.1.5', 'v1.5.1']) {
+    const response = await send(goal, change, { ...owner, [reviewHeader]: version });
+    assert.equal(response.status, 412);
+    assert.equal(response.headers.get('Cache-Control'), 'no-store');
+    assert.equal(response.headers.get(reviewHeader), null);
+    assert.deepEqual(await response.json(), { error: 'schedule_review_stale' });
+    assert.deepEqual(snapshot(), before);
+  }
   const reads = ['/api/owner/settings', connection, goal, inbox, '/api/owner/activity', '/api/owner/today/canvas'];
   for (const path of reads) {
     const response = await worker.fetch(new Request(origin + path), local);
@@ -164,7 +194,8 @@ test('current student-data routes deny anonymous reads and require owner and exa
   for (const [path, body] of writes) {
     const operation = 'action' in body ? body.action : body.read ? 'mark read' : 'mark unread';
     for (const [headers, status, error] of denied) {
-      const response = await send(path, body, headers);
+      const response = await send(path, body, path === goal && operation === 'save' ?
+        { ...headers, [reviewHeader]: reviewedSchedule } : headers);
       assert.equal(response.status, status, `POST ${path} (${operation}) must return ${error}`);
       assert.equal(response.headers.get('Cache-Control'), 'no-store');
       assert.deepEqual(await response.json(), { error });
@@ -182,6 +213,11 @@ test('current student-data routes deny anonymous reads and require owner and exa
     goal: { ...before.goal, status: 'paused', next_run_at: null, revision: 2 },
     cache: [],
   });
+  const disconnected = snapshot();
+  const refused = await send(goal, change, { ...owner, [reviewHeader]: reviewedSchedule });
+  assert.equal(refused.status, 412);
+  assert.deepEqual(await refused.json(), { error: 'schedule_review_stale' });
+  assert.deepEqual(snapshot(), disconnected);
 });
 
 test('Canvas Today keeps its private bounded DTO and one cache read through the shared observation', async t => {

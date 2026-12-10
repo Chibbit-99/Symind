@@ -1,7 +1,7 @@
 import { canvasActivity } from './canvas-activity.ts';
 import { canvasToday } from './canvas-today.ts';
 import { inboxPage, inboxReadState } from './inbox.ts';
-import { schoolDayGoalStatus, updateSchoolDayGoal } from './school-day-goal.ts';
+import { goalReviewHeader, schoolDayGoalStatus, updateSchoolDayGoal } from './school-day-goal.ts';
 import { canvasStatus, setCanvasConfig } from './canvas-config.ts';
 import type { CanvasEnv } from './canvas-config.ts';
 
@@ -159,11 +159,14 @@ export async function ownerRoute(request: Request, env: CanvasEnv, url: URL, now
     }
     if (schoolDayGoal) {
       if (method === 'POST') {
-        const result = await updateSchoolDayGoal(db, env, await smallJson(request), nowMs);
+        const result = await updateSchoolDayGoal(db, env, await smallJson(request), nowMs, request.headers.get(goalReviewHeader));
+        if (result === 'review_required') return json({ error: 'schedule_review_required' }, 428);
+        if (result === 'review_stale') return json({ error: 'schedule_review_stale' }, 412);
         if (result === 'invalid') return json({ error: 'invalid_school_day_schedule' }, 400);
         if (result === 'source_needed') return json({ error: 'canvas_feed_required' }, 409);
       }
-      return json(await schoolDayGoalStatus(db, env));
+      const { projection, reviewVersion } = await schoolDayGoalStatus(db, env);
+      return json(projection, 200, reviewVersion ? { [goalReviewHeader]: reviewVersion } : {});
     }
     const settings = await db.prepare('SELECT time_zone FROM owner_settings WHERE singleton = 1').first<{ time_zone: string }>();
     return json({ timeZone: settings?.time_zone ?? null });

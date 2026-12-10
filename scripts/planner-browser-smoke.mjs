@@ -84,7 +84,11 @@ async function assertNarrowOwnerReflow(page, boxes) {
   }
 }
 
-const browser = await chromium.launch({ channel: 'chrome', headless: true, timeout: 20_000 });
+const executablePath = process.env.SYMIND_SMOKE_CHROMIUM;
+const browser = await chromium.launch({
+  ...(executablePath ? { executablePath, chromiumSandbox: true } : { channel: 'chrome' }),
+  headless: true, timeout: 20_000,
+});
 try {
   const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC' });
   const blocked = [];
@@ -1835,9 +1839,10 @@ try {
 
   // The real local database seeds a paused Canvas goal to exercise Activity.
   // Check the no-goal Arm presentation separately without changing seeded state.
-  await page.route(origin + goalApi, route => route.fulfill({ json: {
-    sourceReady: true, dispatchEnabled: false, goal: null,
-  } }), { times: 1 });
+  await page.route(origin + goalApi, route => route.fulfill({
+    headers: { 'X-Symind-Goal-Review': 'v1.1.none' },
+    json: { sourceReady: true, dispatchEnabled: false, goal: null },
+  }), { times: 1 });
   await page.reload();
   await page.getByText('Private feed saved. Manage automatic checks in Goals.').waitFor();
   await goalsPanel.getByText('No weekday schedule is saved. Automatic Canvas checks are disabled for this deployment.',
@@ -2045,9 +2050,12 @@ try {
 
   // Inspect the enabled review projection using only an intercepted local GET.
   const refreshGoal = () => page.evaluate(() => { document.dispatchEvent(new Event('symind-canvas-settings')); });
+  const reviewHeader = 'X-Symind-Goal-Review';
+  const savedVersion = (await context.request.get(origin + goalApi)).headers()[reviewHeader.toLowerCase()];
+  assert.ok(savedVersion);
   await page.route(origin + goalApi, route => {
     assert.equal(route.request().method(), 'GET');
-    return route.fulfill({ json: { ...updated, dispatchEnabled: true } });
+    return route.fulfill({ headers: { [reviewHeader]: savedVersion }, json: { ...updated, dispatchEnabled: true } });
   }, { times: 1 });
   await refreshGoal();
   await goalsPanel.getByText('Schedule armed. Next planned check:', { exact: false }).waitFor();
@@ -2099,6 +2107,71 @@ try {
   await goalsPanel.getByText(disabledSchedule, { exact: true }).waitFor();
   assert.equal(await goalReview.isVisible(), false);
   console.log('Browser Canvas schedule: exact review, no writes until confirm, update, pause, stale error and lock passed.');
+
+  // An older projection without reviewed metadata may be displayed but cannot
+  // authorize a review or Save on the new client.
+  await page.route(origin + goalApi, route => route.fulfill({ json: updated }), { times: 1 });
+  await refreshGoal();
+  await goalsPanel.getByText('Schedule review is unavailable. Reload before changing it.', { exact: false }).waitFor();
+  assert.equal(await reviewButton.isDisabled(), true);
+  assert.equal(await goalReview.isVisible(), false);
+  await refreshGoal();
+  await goalsPanel.getByText(disabledSchedule, { exact: true }).waitFor();
+  assert.equal(await reviewButton.isEnabled(), true);
+
+  // Exercise UI recovery from a simulated normal precondition failure. The
+  // rejected POST never reaches Workerd; SQLite guards are tested separately.
+  await page.route(origin + goalApi, route => {
+    assert.equal(route.request().method(), 'POST');
+    assert.equal(route.request().headers()[reviewHeader.toLowerCase()], savedVersion);
+    return route.fulfill({ status: 412, json: { error: 'schedule_review_stale' } });
+  }, { times: 1 });
+  const goalCalls = [];
+  const observeGoal = request => {
+    if (request.url() === origin + goalApi) goalCalls.push(request.method());
+  };
+  page.on('request', observeGoal);
+  const priorGoalViewport = page.viewportSize();
+  try {
+    await page.setViewportSize({ width: 320, height: 780 });
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    const draft = { localTime: '10:25', timeZone: ' Pacific/Auckland ' };
+    await goalTime.fill(draft.localTime);
+    await goalZone.fill(draft.timeZone);
+    await reviewSchedule('Update weekday schedule');
+    assert.deepEqual(goalCalls, []);
+    await reviewConfirm.press('Enter');
+    const reload = goalsPanel.getByRole('button', { name: 'Reload saved goal settings', exact: true });
+    await reload.waitFor();
+    await reload.scrollIntoViewIfNeeded();
+    assert.equal(await reload.evaluate(button => {
+      const bounds = button.getBoundingClientRect();
+      return bounds.left >= 0 && bounds.right <= innerWidth && button.scrollWidth <= button.clientWidth &&
+        button.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
+    }), true);
+    assert.equal(await goalReview.isVisible(), false);
+    assert.equal(await reviewButton.isDisabled(), true);
+    assert.equal(await goalTime.inputValue(), draft.localTime);
+    assert.equal(await goalZone.inputValue(), draft.timeZone);
+    await reviewConfirm.dispatchEvent('click');
+    assert.deepEqual(goalCalls, ['POST']);
+    await reload.press('Enter');
+    await goalsPanel.getByText('Your draft was kept. Review it again before saving.', { exact: false }).waitFor();
+    assert.equal(await reload.isVisible(), false);
+    assert.equal(await goalReview.isVisible(), false);
+    assert.equal(await goalTime.inputValue(), draft.localTime);
+    assert.equal(await goalZone.inputValue(), draft.timeZone);
+    await reviewSchedule('Update weekday schedule');
+    await goalReview.getByText('Monday to Friday at 10:25 in Pacific/Auckland. School holidays are not skipped.', { exact: true }).waitFor();
+    await reviewCancel.press('Enter');
+    assert.deepEqual(goalCalls, ['POST', 'GET']);
+    assert.deepEqual(await goal(), updated);
+  } finally {
+    page.off('request', observeGoal);
+    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+    await page.setViewportSize(priorGoalViewport);
+  }
+  console.log('Browser Canvas schedule: a 412 keeps the private draft; one explicit reread and fresh review do not save.');
 
   const disconnect = page.getByRole('button', { name: 'Disconnect Canvas' });
   const disconnectHelp = page.locator('#canvas-disconnect-help');
