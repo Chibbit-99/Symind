@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { IDBFactory } from 'fake-indexeddb';
-import { savedCalendarDeadlines, savedFileDeadlineCounts } from '../apps/web/src/calendar.ts';
+import { savedCalendarDeadlines, savedCalendarEvents, savedFileDeadlineCounts } from '../apps/web/src/calendar.ts';
 import { calendarStorage } from '../apps/web/src/calendar-import-store.ts';
 import { previewCalendar } from '../packages/shared/src/calendar.ts';
 import type { SavedCalendar } from '../apps/web/src/calendar-import-store.ts';
@@ -163,4 +163,37 @@ test('saved calendar agenda caps visible rows and keeps the exact additional dea
   assert.equal(savedFileDeadlineCounts(Array.from({ length: 251 }, () => single)), null);
   assert.deepEqual(rows.map(row => row.title), [0, 1, 2, 3, 4, 6, 7, 8, 9, 10].map(i => `Deadline ${i}`));
   assert.equal(additional, 3);
+});
+
+test('saved event starts have an independent seven-local-date window and ten-row cap', () => {
+  const previousZone = process.env.TZ;
+  process.env.TZ = 'America/Los_Angeles';
+  try {
+    const extra = Array.from({ length: 10 }, (_, n) => ({
+      title: 'Last date event ' + n, kind: 'event' as const, when: { kind: 'date' as const, value: '2027-03-16' },
+      sourceUrl: null,
+    }));
+    const items = [
+      { title: 'Only a deadline', kind: 'deadline', when: { kind: 'date', value: '2027-03-10' }, sourceUrl: null },
+      { title: 'First date event', kind: 'event', when: { kind: 'date', value: '2027-03-10' }, sourceUrl: null },
+      { title: 'Previous local day', kind: 'event', when: { kind: 'instant', value: '2027-03-10T07:59:00Z', timeZone: 'UTC' }, sourceUrl: null },
+      { title: 'Spring forward', kind: 'event', when: { kind: 'instant', value: '2027-03-14T10:30:00Z', timeZone: 'UTC' }, sourceUrl: null },
+      { title: 'Floating local', kind: 'event', when: { kind: 'floating', value: '2027-03-10T11:15:00' }, sourceUrl: null },
+      { title: 'Past window end', kind: 'event', when: { kind: 'date', value: '2027-03-17' }, sourceUrl: null },
+      ...extra,
+    ] as const;
+    const now = new Date('2027-03-10T09:00:00Z');
+    const { first, last, rows, additional } = savedCalendarEvents(items, now);
+    assert.deepEqual([first, last, rows.length, additional], ['2027-03-10', '2027-03-16', 10, 3]);
+    assert.deepEqual(rows.map(({ sourceIndex, day, clock }) => [sourceIndex, day, clock]), [
+      [1, '2027-03-10', ''], [4, '2027-03-10', '11:15'], [3, '2027-03-14', '03:30'],
+      ...Array.from({ length: 7 }, (_, n) => [6 + n, '2027-03-16', '']),
+    ]);
+    assert.deepEqual(savedCalendarDeadlines(items, now).rows.map(item => item.title), ['Only a deadline']);
+    assert.deepEqual(savedFileDeadlineCounts(items), new Map([['2027-03-10', 1]]));
+    assert.deepEqual(savedCalendarEvents([items[0]], now).rows, []);
+  } finally {
+    if (previousZone === undefined) delete process.env.TZ;
+    else process.env.TZ = previousZone;
+  }
 });

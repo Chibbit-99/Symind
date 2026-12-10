@@ -165,8 +165,7 @@ export type SavedFileDeadlineScope = 'hidden' | 'reading' | 'none' | 'unavailabl
 
 // All-day and floating dates stay as written. Offset-bearing instants use
 // this browser's day, not UTC or the source calendar's day.
-function deadlineLocalTime(item: ImportedItem) {
-  if (item.kind !== 'deadline') return null;
+function calendarLocalTime(item: ImportedItem) {
   const { when } = item;
   if (when.kind === 'instant') {
     const date = new Date(when.value);
@@ -179,6 +178,8 @@ function deadlineLocalTime(item: ImportedItem) {
   return { day, clock: when.kind === 'floating' ? when.value.slice(11, 16) : '' };
 }
 
+const deadlineLocalTime = (item: ImportedItem) => item.kind === 'deadline' ? calendarLocalTime(item) : null;
+
 export function savedFileDeadlineCounts(items: readonly ImportedItem[]): ReadonlyMap<string, number> | null {
   if (items.length > MAX_CALENDAR_ITEMS) return null;
   const byDay = new Map<string, number>();
@@ -188,17 +189,26 @@ export function savedFileDeadlineCounts(items: readonly ImportedItem[]): Readonl
   }
   return byDay;
 }
-export function savedCalendarDeadlines(items: readonly ImportedItem[], now: Date) {
+function savedCalendarStarts(items: readonly ImportedItem[], now: Date, kind: ImportedItem['kind']) {
   const first = localDay(now);
   const last = localDay(now, 6);
   const rows = items.flatMap((item, sourceIndex) => {
-    const timing = deadlineLocalTime(item);
+    if (item.kind !== kind) return [];
+    const timing = calendarLocalTime(item);
     if (!timing || timing.day < first || timing.day > last) return [];
     return [{ title: item.title, ...timing, kind: item.when.kind, sourceIndex }];
   });
   // Equal local dates and minutes preserve the normalized snapshot's order.
   rows.sort((a, b) => a.day.localeCompare(b.day) || a.clock.localeCompare(b.clock));
   return { first, last, rows: rows.slice(0, AGENDA_LIMIT), additional: Math.max(0, rows.length - AGENDA_LIMIT) };
+}
+
+export function savedCalendarDeadlines(items: readonly ImportedItem[], now: Date) {
+  return savedCalendarStarts(items, now, 'deadline');
+}
+
+export function savedCalendarEvents(items: readonly ImportedItem[], now: Date) {
+  return savedCalendarStarts(items, now, 'event');
 }
 
 function wireSavedCalendarAgenda(receiveCounts: (scope: SavedFileDeadlineScope) => void,
@@ -209,49 +219,80 @@ function wireSavedCalendarAgenda(receiveCounts: (scope: SavedFileDeadlineScope) 
   const imported = document.getElementById('saved-calendar-agenda-imported');
   const list = document.getElementById('saved-calendar-agenda-items');
   const recheck = document.querySelector<HTMLButtonElement>('#saved-calendar-agenda-recheck');
-  if (!panel || !status || !imported || !list || !recheck) return null;
+  const events = document.querySelector<HTMLDetailsElement>('#saved-calendar-events');
+  const eventsSummary = events?.querySelector('summary');
+  const eventsStatus = document.getElementById('saved-calendar-events-status');
+  const eventsList = document.getElementById('saved-calendar-events-items');
+  if (!panel || !status || !imported || !list || !recheck || !events || !eventsSummary || !eventsStatus || !eventsList) return null;
 
   let snapshot: SavedCalendar | null | undefined;
   const formatTimestamp = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const agendaRows = (shown: SavedCalendar, rows: ReturnType<typeof savedCalendarStarts>['rows'],
+    targetList: HTMLElement, action: 'Due' | 'Starts') => rows.map(({ title, day, clock, kind, sourceIndex }) => {
+    const li = document.createElement('li');
+    const timing = kind === 'date' ? `${day} (all day)` :
+      `${day} ${clock}` + (kind === 'floating' ? ' (no time zone in file)' : '');
+    const text = `${title} · ${action} ${timing}`;
+    const target = sourceRow(shown, sourceIndex);
+    if (!target) { li.textContent = text; return li; }
+    const label = document.createElement('span');
+    label.textContent = text;
+    const find = document.createElement('button');
+    find.type = 'button';
+    find.textContent = 'Find calendar source';
+    find.setAttribute('aria-label', `Find calendar source: ${title}, ${action.toLowerCase()} ${timing}`);
+    find.addEventListener('click', event => {
+      if (!event.isTrusted || panel.hidden || document.visibilityState !== 'visible' || snapshot !== shown ||
+        !targetList.contains(find) || (action === 'Starts' && (events.hidden || !events.open)) ||
+        !mayFindSource() || sourceRow(shown, sourceIndex) !== target) return;
+      revealSource(target);
+      target.tabIndex = -1;
+      target.focus();
+    });
+    li.append(label, ' · ', find);
+    return li;
+  });
+  const resetEvents = (available: boolean) => {
+    events.hidden = !available;
+    events.open = false;
+    eventsStatus.textContent = '';
+    eventsList.replaceChildren();
+  };
+  const drawEvents = (now = new Date()) => {
+    if (panel.hidden || events.hidden || !events.open || !snapshot) {
+      eventsStatus.textContent = '';
+      eventsList.replaceChildren();
+      return;
+    }
+    const shown = snapshot;
+    const { first, last, rows, additional } = savedCalendarEvents(shown.items, now);
+    const count = rows.length === 0 ? 'No saved calendar event starts' :
+      `Showing ${rows.length} saved calendar event start${rows.length === 1 ? '' : 's'}` + (additional ? ` (${additional} more in Calendar files)` : '');
+    eventsStatus.textContent = `${count} from ${first} through ${last}.`;
+    eventsList.replaceChildren(...agendaRows(shown, rows, eventsList, 'Starts'));
+  };
   const draw = () => {
     if (panel.hidden || !snapshot) return;
     const shown = snapshot;
-    const { first, last, rows, additional } = savedCalendarDeadlines(shown.items, new Date());
+    const now = new Date();
+    const { first, last, rows, additional } = savedCalendarDeadlines(shown.items, now);
     status.textContent = (rows.length === 0 ? 'No saved calendar deadlines' :
       `Showing ${rows.length} saved calendar deadline(s)` + (additional ? ` (${additional} more in Calendar files)` : '')) +
       ` from ${first} through ${last}.`;
-    const nodes = rows.map(({ title, day, clock, kind, sourceIndex }) => {
-      const li = document.createElement('li');
-      const timing = kind === 'date' ? `${day} (all day)` :
-        `${day} ${clock}` + (kind === 'floating' ? ' (no time zone in file)' : '');
-      const text = `${title} · Due ${timing}`;
-      const target = sourceRow(shown, sourceIndex);
-      if (!target) { li.textContent = text; return li; }
-      const label = document.createElement('span');
-      label.textContent = text;
-      const find = document.createElement('button');
-      find.type = 'button';
-      find.textContent = 'Find calendar source';
-      find.setAttribute('aria-label', `Find calendar source: ${title}, due ${timing}`);
-      find.addEventListener('click', event => {
-        if (!event.isTrusted || panel.hidden || document.visibilityState !== 'visible' || snapshot !== shown ||
-          !list.contains(find) || !mayFindSource() || sourceRow(shown, sourceIndex) !== target) return;
-        revealSource(target);
-        target.tabIndex = -1;
-        target.focus();
-      });
-      li.append(label, ' · ', find);
-      return li;
-    });
-    list.replaceChildren(...nodes);
+    list.replaceChildren(...agendaRows(shown, rows, list, 'Due'));
+    drawEvents(now);
     receiveCounts(savedFileDeadlineCounts(snapshot.items) ?? 'unavailable');
   };
-
+  eventsSummary.addEventListener('click', event => {
+    if (panel.hidden || events.hidden || !snapshot || document.visibilityState !== 'visible') event.preventDefault();
+  });
+  events.addEventListener('toggle', () => drawEvents());
   recheck.addEventListener('click', draw);
   return {
     show(visible: boolean) {
       panel.hidden = !visible;
       snapshot = undefined;
+      resetEvents(false);
       recheck.disabled = true;
       list.replaceChildren();
       imported.replaceChildren();
@@ -261,6 +302,7 @@ function wireSavedCalendarAgenda(receiveCounts: (scope: SavedFileDeadlineScope) 
     unavailable() {
       if (panel.hidden) return;
       snapshot = undefined;
+      resetEvents(false);
       recheck.disabled = true;
       list.replaceChildren();
       imported.replaceChildren();
@@ -270,6 +312,7 @@ function wireSavedCalendarAgenda(receiveCounts: (scope: SavedFileDeadlineScope) 
     set(value: SavedCalendar | null) {
       if (panel.hidden) return;
       snapshot = value;
+      resetEvents(value !== null);
       recheck.disabled = !value;
       imported.replaceChildren();
       if (!value) {
