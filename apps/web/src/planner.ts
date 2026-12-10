@@ -1658,7 +1658,15 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     drawWeek(now);
     drawNextAction(now);
   };
-  agenda?.refresh.addEventListener('click', () => { drawWeek(); prep?.refresh(); manualWeek?.refresh(); studyBlocks?.refreshDateView(); });
+  agenda?.refresh.addEventListener('click', event => {
+    if (!event.isTrusted || panel.hidden || agenda.refresh.disabled || document.visibilityState !== 'visible') return;
+    drawWeek();
+    if (agendaHours && typeof agendaHours === 'object') {
+      prep?.refresh();
+      manualWeek?.refresh();
+      studyBlocks?.refreshDateView();
+    }
+  });
   const studyHours = wireStudyHours(panel, value => {
     agendaHours = value;
     slot?.setHours(value);
