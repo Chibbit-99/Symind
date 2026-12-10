@@ -24,11 +24,13 @@ const dates = ['2027-03-12', '2027-03-13', '2027-03-14'];
 const titles = ['Café [Lab]+', 'Café [Lab]+', '"quoted" materials'];
 function fixture(name, rows) {
   const content = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Synthetic Fixture//EN'];
-  for (const { title, day, due, key, withLink } of rows) {
-    content.push('BEGIN:VTODO', 'UID:synthetic-' + key, 'DTSTAMP:20270310T100000Z',
-      due ? 'DUE:' + due : 'DUE;VALUE=DATE:' + day.replaceAll('-', ''), 'SUMMARY:' + title);
+  for (const { title, day, due, key, withLink, event = false, zone } of rows) {
+    const component = event ? 'VEVENT' : 'VTODO';
+    const timeField = event ? 'DTSTART' : 'DUE';
+    content.push('BEGIN:' + component, 'UID:synthetic-' + key, 'DTSTAMP:20270310T100000Z',
+      due ? timeField + (zone ? ';TZID=' + zone : '') + ':' + due : timeField + ';VALUE=DATE:' + day.replaceAll('-', ''), 'SUMMARY:' + title);
     if (withLink) content.push('URL:https://calendar.example/' + key);
-    content.push('END:VTODO');
+    content.push('END:' + component);
   }
   return { name, mimeType: 'text/calendar', buffer: Buffer.from([...content, 'END:VCALENDAR', ''].join('\r\n')) };
 }
@@ -414,10 +416,14 @@ try {
     const standardTitle = 'Synthetic before daylight shift';
     const daylightTitle = 'Synthetic after daylight shift';
     const floatingTitle = 'Synthetic floating deadline';
+    const namedTitle = 'Synthetic named-zone deadline';
+    const eventTitle = 'Synthetic UTC event';
     const timedFile = key => fixture('synthetic-timed-calendar.ics', [
       { title: standardTitle, due: '20270313T073000Z', key, withLink: true },
       { title: daylightTitle, due: '20270315T073000Z', key: 'daylight', withLink: false },
       { title: floatingTitle, due: '20270315T073000', key: 'floating', withLink: false },
+      { title: namedTitle, due: '20271107T013000', zone: 'America/Los_Angeles', key: 'overlap', withLink: false },
+      { title: eventTitle, due: '20270315T073000Z', event: true, key: 'event', withLink: true },
     ]);
     await timed.goto(origin.href);
     await visibleReceipt(timed, 'Sign in with your deployment’s access token.');
@@ -429,9 +435,95 @@ try {
     const title = planner(timed).getByLabel('Title', { exact: true });
     const due = planner(timed).getByLabel('Due date', { exact: true });
     const initialDue = await due.inputValue();
+    await timed.bringToFront();
     await choose(timed, timedFile('initial-standard'));
-    assert.equal(await previewItems(timed).getByRole('button', { name: /Review date-only calendar draft|Copy to draft/ }).count(), 0,
-      'Unsaved timed and floating imports have no draft-copy action');
+    await timedContext.setOffline(true);
+    await timed.getByText('Browser offline', { exact: true }).waitFor();
+    const previewRequests = timedRequests.slice();
+    await observeStorage(timed);
+    const previewTrigger = name => previewItems(timed).getByRole('button', { name: `Review date-only calendar draft: ${name}`, exact: true });
+    const previewReview = previewItems(timed).getByRole('region', { name: 'Review date-only calendar draft', exact: true });
+    const previewCancel = previewReview.getByRole('button', { name: 'Cancel calendar draft review', exact: true });
+    const previewConfirm = previewReview.getByRole('button', { name: 'Copy date-only calendar draft', exact: true });
+    assert.equal(await previewItems(timed).getByRole('button', { name: /Copy to draft/ }).count(), 0);
+    assert.equal(await previewItems(timed).getByRole('button', { name: /^Review date-only calendar draft:/ }).count(), 2);
+    for (const name of [floatingTitle, namedTitle, eventTitle]) {
+      assert.equal(await previewTrigger(name).isVisible(), false, 'No raw review for floating, named-zone or ordinary event rows');
+    }
+    await timed.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    for (const colorScheme of ['light', 'dark']) {
+      await timed.emulateMedia({ colorScheme });
+      await previewTrigger(standardTitle).press('Enter');
+      await assertFits(previewCancel, 320);
+      await assertFits(previewConfirm, 320);
+      assert.equal(await previewCancel.evaluate(button => document.activeElement === button), true);
+      assert.equal(await previewReview.locator('time').getAttribute('datetime'), '2027-03-13T07:30:00.000Z');
+      await previewReview.getByText(/Use 2027-03-12 \(this browser: America\/Los_Angeles\)/).waitFor();
+      assert.equal(await timed.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      assert.equal(await title.inputValue(), '');
+      assert.equal(await due.inputValue(), initialDue);
+      assert.deepEqual(await storage(timed), []);
+      await timed.keyboard.press('Tab');
+      assert.equal(await previewConfirm.evaluate(button => document.activeElement === button), true);
+      await previewCancel.press('Enter');
+      assert.equal(await previewTrigger(standardTitle).evaluate(button => document.activeElement === button), true);
+      assert.equal(await previewReview.isVisible(), false);
+    }
+
+    await previewTrigger(standardTitle).press('Enter');
+    await title.fill('Already typed in the manual draft');
+    await previewConfirm.press('Enter');
+    await visibleReceipt(timed, 'Your manual planner already has unfinished input. Nothing was changed.');
+    assert.equal(await title.inputValue(), 'Already typed in the manual draft');
+    assert.equal(await due.inputValue(), initialDue);
+    await previewCancel.press('Enter');
+    await title.fill('');
+    await previewTrigger(standardTitle).press('Enter');
+    const replacedConfirm = await previewConfirm.elementHandle();
+    assert.ok(replacedConfirm);
+    await choose(timed, timedFile('replacement-before-save'));
+    assert.equal(await previewReview.isVisible(), false);
+    await replacedConfirm.evaluate(button => button.click());
+    await replacedConfirm.dispose();
+    assert.equal(await title.inputValue(), '');
+    assert.equal(await due.inputValue(), initialDue);
+    await previewTrigger(standardTitle).press('Enter');
+    await previewConfirm.dispatchEvent('click');
+    assert.equal(await title.inputValue(), '', 'A scripted confirmation cannot copy the current preview.');
+    assert.equal(await due.inputValue(), initialDue);
+    await previewConfirm.press('Enter');
+    await visibleReceipt(timed, 'Title and date copied from the preview. No draft has been saved.');
+    assert.equal(await title.inputValue(), standardTitle);
+    assert.equal(await due.inputValue(), '2027-03-12');
+    assert.equal(await planner(timed).getByLabel('Subject (optional)', { exact: true }).inputValue(), '');
+    assert.equal(await title.evaluate(input => document.activeElement === input), true);
+    assert.equal(await timed.locator('#draft-groups').getByText(standardTitle, { exact: false }).count(), 0);
+    await visibleReceipt(timed, 'No calendar saved in this browser.');
+    assert.deepEqual(await storage(timed), []);
+    assert.deepEqual(timedRequests, previewRequests);
+    await title.fill('');
+    await due.fill(initialDue);
+    await previewTrigger(standardTitle).press('Enter');
+    const lockedPreviewConfirm = await previewConfirm.elementHandle();
+    assert.ok(lockedPreviewConfirm);
+    await timed.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await lockedPreviewConfirm.evaluate(button => button.click());
+    await lockedPreviewConfirm.dispose();
+    assert.equal(await previewReview.isVisible(), false);
+    assert.equal(await timed.locator('#draft-form [name=title]').inputValue(), '');
+    assert.equal(await previewItems(timed).textContent(), '');
+    assert.deepEqual(await storage(timed), []);
+    assert.deepEqual(timedRequests, previewRequests);
+    console.log('Unsaved timed UTC deadline: explicit date-only review, exact distinct local date, no direct copy/no storage or HTTP, mobile light/dark, dirty/Cancel/replacement/Lock guards.');
+
+    await timed.evaluate(() => { document.documentElement.style.fontSize = ''; });
+    await timedContext.setOffline(false);
+    const reopened = waitForOwnerReads(timed);
+    await timed.getByLabel('Owner access token').evaluate((el, value) => { el.value = value; }, token);
+    await timed.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+    await reopened;
+    await route(timed).press('Enter');
+    await choose(timed, timedFile('initial-standard'));
     await timed.getByRole('button', { name: 'Save calendar on this browser', exact: true }).press('Enter');
     await visibleReceipt(timed, 'Calendar saved on this browser.');
     const receipt = await selectedCopy(timed);
@@ -446,7 +538,7 @@ try {
     await timed.getByText('Browser offline', { exact: true }).waitFor();
     assert.equal(await timed.evaluate(() => navigator.onLine), false);
     const before = timedRequests.slice();
-    await observeStorage(timed);
+    await timed.evaluate(() => { globalThis.calendarSearchProbe.length = 0; });
 
     const trigger = name => shown(timed).getByRole('button', { name: `Review date-only calendar draft: ${name}`, exact: true });
     const review = timed.getByRole('region', { name: 'Review date-only calendar draft', exact: true });
