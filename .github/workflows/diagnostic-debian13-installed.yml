@@ -30,9 +30,9 @@ jobs:
           (
             cd "$tools"
             sha256sum --strict --check <<'INPUTS'
-          c3fd4ca30367ff04e976c6be51d006fcac354114361002af271dc6a2c041f741  hosted-run.sh
+          39a1295d02fba5406aee7a6eebe1a385c251652b21aa130b1e3c668ed18c0af3  hosted-run.sh
           87cdc1f5cc4616a312b314658e54f9e90a8efd43543688ed3d9700a21bb1b179  signed-apt.sh
-          fa0852168a12eaea768f02f8e1c6360df8d5ef42f0656054436413e75c36ece9  guest.sh
+          e84ac25bdb5beb9aae142951072df7040ff3ab0d10021a567082b1c4b373add6  guest.sh
           5c917fa241a1f217c30f35071102e4bd353f968e02d40ddfc28681d80fbd337a  host-stage.mjs
           be253a963df4cc4a46d267177e5a4362f61fb451092f4b5e3c54eecfabc77c73  vga-observe.py
           INPUTS

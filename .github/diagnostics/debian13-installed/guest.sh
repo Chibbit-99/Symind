@@ -182,26 +182,62 @@ as_user chmod 600 "$root/.symind-synthetic-acceptance"
 baseline_filters=$(as_user awk '/^Seccomp_filters:/ {print $2}' /proc/self/status)
 [[ "$baseline_filters" =~ ^[0-9]+$ ]]
 
+renderer_descends_from() {
+  local pid=$1 launcher=$2 ppid remaining
+  # Require a live ancestor chain to this fixture's runuser launcher.
+  for ((remaining=16; remaining>0 && pid>1; remaining--)); do
+    if [[ "$pid" == "$launcher" ]]; then return 0; fi
+    ppid=$(awk '/^PPid:/ {print $2}' "/proc/$pid/status" 2>/dev/null || true)
+    [[ "$ppid" =~ ^[0-9]+$ ]] || break
+    pid=$ppid
+  done
+  return 1
+}
+
 has_renderer() {
-  local launcher=$1 path pid ppid remaining
+  local launcher=$1 path pid
   for path in /proc/[0-9]*; do
     pid=${path#/proc/}
     [[ "$(readlink "$path/exe" 2>/dev/null || true)" == "$runtime/electron" && -r "$path/status" ]] || continue
     grep -qzFx -- '--type=renderer' "$path/cmdline" 2>/dev/null || continue
+    exact_renderer_seen=1
+    if renderer_descends_from "$pid" "$launcher"; then owned_renderer_seen=1; fi
     if grep -zEq -- '^--(no-sandbox|disable-setuid-sandbox)(=|$)' "$path/cmdline" 2>/dev/null; then return 1; fi
     awk -v inherited="$baseline_filters" '/^Uid:/ {uid=($2==1000 && $3==1000)} /^NoNewPrivs:/ {nnp=($2==1)}
          /^Seccomp:/ {seccomp=($2==2)} /^Seccomp_filters:/ {filters=($2>inherited)}
          END { exit !(uid && nnp && seccomp && filters) }' "$path/status" 2>/dev/null || continue
-    # Require a live ancestor chain to this fixture's runuser launcher, not
-    # any process in the guest that happens to have the same executable.
-    for ((remaining=16; remaining>0 && pid>1; remaining--)); do
-      if [[ "$pid" == "$launcher" ]]; then return 0; fi
-      ppid=$(awk '/^PPid:/ {print $2}' "/proc/$pid/status" 2>/dev/null || true)
-      [[ "$ppid" =~ ^[0-9]+$ ]] || break
-      pid=$ppid
-    done
+    # Keep the original ancestry check at the sandbox acceptance point.
+    if renderer_descends_from "$pid" "$launcher"; then owned_renderer_seen=1; return 0; fi
   done
   return 1
+}
+
+electron_failure_flags() {
+  local log=$1 bytes
+  if [[ ! -f "$log" || -L "$log" ]]; then printf 'log=unavailable'; return; fi
+  bytes=$(stat -c %s -- "$log" 2>/dev/null || true)
+  if [[ ! "$bytes" =~ ^[0-9]{1,7}$ || "$bytes" -gt 4194304 ]]; then printf 'log=over-limit'; return; fi
+  # Count-only fixed classes and exact known protected-entry phase lines.
+  # Some generic platform lines can be benign; flags are not a diagnosis.
+  awk '
+    /^Staged desktop acceptance (failed|timed out) while / {
+      stop=($0 ~ /timed out/) ? "timeout" : "failed"
+      if ($0 ~ /validating disposable acceptance profile\.$/) phase="before-panel";
+      else if ($0 ~ /loading the bundled trusted panel\.$/) phase="loading-panel";
+      else if ($0 ~ /saving a trial note and backing up through the trusted worker\.$/) phase="note-backup";
+      else if ($0 ~ /reopening and searching the same device-local trial archive\.$/) phase="reopen-search";
+      else if ($0 ~ /restoring the backup into a separate fresh archive through the worker\.$/) phase="separate-restore";
+      else if ($0 ~ /revoking and draining the bundled host\.$/) phase="drain";
+      else phase="other";
+    }
+    /^xvfb-run: error:/ { xvfb=1 }
+    /Missing X server|Unable to open X display|The platform failed to initialize/ { display=1 }
+    /No usable sandbox|SUID sandbox helper binary was found|Failed to move to new namespace|[Ss]andbox.*Operation not permitted/ { sandbox=1 }
+    /error while loading shared libraries|cannot open shared object file|undefined symbol:/ { linkage=1 }
+    /App threw an error during load|A JavaScript error occurred in the main process|ERR_MODULE_NOT_FOUND/ { appmain=1 }
+    END {
+      printf "log=read app=%s phase=%s xvfb=%d display=%d sandboxMessage=%d linkage=%d appmain=%d", stop==""?"none":stop, phase==""?"none":phase, xvfb, display, sandbox, linkage, appmain;
+    }' "$log" 2>/dev/null || printf 'log=unreadable'
 }
 
 for version in 0.0.1 0.0.2; do
@@ -216,23 +252,45 @@ for version in 0.0.1 0.0.2; do
   say "install-$version PASS root-dpkg package-hash app-tree and Chromium-helper verified"
 
   stage="renderer-$version"
+  electron_log=/var/tmp/symind-electron.log
   # Explicit argv; no inherited Node/Electron or sandbox override variables.
   # Guest root manages the package; runuser immediately drops to UID/GID1000.
   runuser -u "$user" -- env -i HOME="$home" USER="$user" LOGNAME="$user" PATH=/usr/bin:/bin LC_ALL=C \
     SYMIND_STAGED_ACCEPTANCE_ROOT="$root" SYMIND_STAGED_ACCEPTANCE_TOKEN="$token" \
-    timeout -k 10s 95s xvfb-run -a -s '-screen 0 1280x1024x24 -nolisten tcp' "$runtime/electron" >/var/tmp/symind-electron.log 2>&1 &
+    timeout -k 10s 95s xvfb-run -a -s '-screen 0 1280x1024x24 -nolisten tcp' "$runtime/electron" >"$electron_log" 2>&1 &
   launch=$!
   sandbox=0
+  exact_renderer_seen=0
+  owned_renderer_seen=0
   for ((n=0; n<2000; n++)); do
     if has_renderer "$launch"; then sandbox=1; break; fi
     kill -0 "$launch" 2>/dev/null || break
     sleep 0.015
   done
-  stage="archive-$version"
-  wait "$launch"
-  [[ "$sandbox" == 1 ]]
-  grep -qx "Staged desktop acceptance $version passed." /var/tmp/symind-electron.log
-  if [[ "$version" == 0.0.1 ]]; then [[ -s "$root/data/symind/symind-study.sqlite" && ! -e "$root/restored.sqlite" ]]; fi
+  launch_rc=0
+  wait "$launch" || launch_rc=$?
+  marker=0
+  grep -qx "Staged desktop acceptance $version passed." "$electron_log" && marker=1
+  original_exists=0
+  recovered_exists=0
+  [[ -s "$root/data/symind/symind-study.sqlite" ]] && original_exists=1
+  [[ -e "$root/restored.sqlite" ]] && recovered_exists=1
+  # Maintain original failure priority and the original v1 original-only
+  # requirement. The later v2 purge-and-hash gates remain untouched.
+  failure=
+  failure_rc=1
+  if [[ "$launch_rc" != 0 ]]; then failure="launcher-$version"; failure_rc=$launch_rc
+  elif [[ "$sandbox" != 1 ]]; then failure="renderer-$version"
+  elif [[ "$marker" != 1 ]]; then failure="archive-marker-$version"
+  elif [[ "$version" == 0.0.1 && ( "$original_exists" != 1 || "$recovered_exists" != 0 ) ]]; then
+    failure="archive-files-$version"
+  fi
+  if [[ -n "$failure" ]]; then
+    details=$(electron_failure_flags "$electron_log")
+    say "guest-electron-diagnostic version=$version exit=$launch_rc exactRenderer=$exact_renderer_seen ownedRenderer=$owned_renderer_seen sandbox=$sandbox marker=$marker original=$original_exists recovered=$recovered_exists $details"
+    say "FAIL $failure rc=$failure_rc"
+    exit "$failure_rc"
+  fi
   say "archive-$version PASS uid=1000 exact-installed-renderer=NoNewPrivs+seccomp protected-archive"
 done
 

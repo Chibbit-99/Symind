@@ -21,7 +21,7 @@ root=$(mktemp -d "$(realpath "$RUNNER_TEMP")/symind-debian-tcg.XXXXXXXX")
 mkdir "$root"/{payload,qemu}
 # Inputs: exact independently reviewed private scripts, not repo/CI outputs.
 printf '%s  %s\n' \
-  fa0852168a12eaea768f02f8e1c6360df8d5ef42f0656054436413e75c36ece9 "$tools/guest.sh" \
+  e84ac25bdb5beb9aae142951072df7040ff3ab0d10021a567082b1c4b373add6 "$tools/guest.sh" \
   5c917fa241a1f217c30f35071102e4bd353f968e02d40ddfc28681d80fbd337a "$tools/host-stage.mjs" \
   87cdc1f5cc4616a312b314658e54f9e90a8efd43543688ed3d9700a21bb1b179 "$tools/signed-apt.sh" \
   be253a963df4cc4a46d267177e5a4362f61fb451092f4b5e3c54eecfabc77c73 "$tools/vga-observe.py" |
