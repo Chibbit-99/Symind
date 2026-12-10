@@ -24,7 +24,7 @@ export function canvasTimedDraftDate(instant: string, timeZone: string): string 
   }
 }
 
-export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline) {
+export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisibleUpdate: (sourceHref: string) => boolean) {
   const panel = document.getElementById('canvas-today');
   const status = document.getElementById('today-canvas-status');
   const metadata = document.getElementById('today-canvas-freshness');
@@ -50,8 +50,8 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline) {
   const invalidateDraftActions = () => {
     closeTimedReview();
     reviewableSnapshot = null;
-    for (const button of list.querySelectorAll<HTMLButtonElement>('[data-canvas-draft]')) button.disabled = true;
-    for (const receipt of list.querySelectorAll('[data-canvas-draft-status]')) receipt.textContent = '';
+    for (const button of list.querySelectorAll<HTMLButtonElement>('[data-canvas-draft], [data-canvas-inbox]')) button.disabled = true;
+    for (const receipt of list.querySelectorAll('[data-canvas-draft-status], [data-canvas-inbox-status]')) receipt.textContent = '';
   };
   const showLinks = (visible: boolean) => {
     const handoff = !visible && signedIn && !panel.hidden && links.contains(document.activeElement);
@@ -117,9 +117,11 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline) {
       due.textContent = entry.due.kind === 'date' ? dayFormat.format(Date.parse(entry.due.value)) :
         format.format(Date.parse(entry.due.value));
       item.append(title, document.createTextNode(' · Due '), due);
+      let sourceHref: string | undefined;
       if (entry.sourceUrl && URL.canParse(entry.sourceUrl) && new URL(entry.sourceUrl).protocol === 'https:') {
         const source = document.createElement('a');
         source.href = entry.sourceUrl;
+        sourceHref = source.href;
         source.textContent = 'Open in Canvas';
         source.target = '_blank';
         source.rel = 'noopener noreferrer';
@@ -202,6 +204,29 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline) {
           cancel.focus();
         });
         actions.append(button, receipt);
+        item.append(actions);
+      }
+      if (sourceHref && reviewableSnapshot === snapshot) {
+        const href = sourceHref;
+        const actions = document.createElement('div');
+        actions.className = 'draft-controls';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = 'Find in Inbox';
+        button.setAttribute('aria-label', `Find in Inbox: ${entry.title}`);
+        button.dataset.canvasInbox = '';
+        const feedback = document.createElement('span');
+        feedback.dataset.canvasInboxStatus = '';
+        feedback.setAttribute('role', 'status');
+        button.addEventListener('click', () => {
+          if (!signedIn || panel.hidden || document.hidden || button.disabled ||
+              reviewableSnapshot !== snapshot || !list.contains(button)) return;
+          feedback.textContent = '';
+          if (!findVisibleUpdate(href)) {
+            feedback.textContent = 'No unique visible Inbox update for this exact source link. Inbox filters were not changed.';
+          }
+        });
+        actions.append(button, feedback);
         item.append(actions);
       }
       return item;

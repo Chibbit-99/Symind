@@ -513,6 +513,10 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
     assert.equal(await todayLink.getAttribute('rel'), 'noopener noreferrer');
     const copy = deadline.getByRole('button', { name: `Copy to manual draft: ${movedDeadline.title}`, exact: true });
     await copy.waitFor();
+    const findInInbox = deadline.getByRole('button', { name: `Find in Inbox: ${movedDeadline.title}`, exact: true });
+    await findInInbox.waitFor();
+    const originalInboxJump = await findInInbox.elementHandle();
+    assert.ok(originalInboxJump);
     const timed = deadlines.locator('li:has(time[datetime*="T"])');
     assert.ok(await timed.count(), 'Fixture has a timed deadline.');
     assert.equal(await timed.getByRole('button', { name: /^Copy to manual draft:/ }).count(), 0);
@@ -577,6 +581,10 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
     await today.getByText('Could not refresh Canvas deadlines. The list may be out of date.', { exact: true }).waitFor();
     assert.equal(await copy.isDisabled(), true);
     assert.equal(await reviewTimed.isDisabled(), true);
+    assert.equal(await findInInbox.isDisabled(), true);
+    await originalInboxJump.dispatchEvent('click');
+    await findInInbox.dispatchEvent('click');
+    assert.equal(new URL(page.url()).hash, '#planner');
     assert.equal(await timedReview.isVisible(), false);
     await staleConfirm.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     await staleConfirm.dispose();
@@ -589,7 +597,12 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
     assert.deepEqual([await draftTitle.inputValue(), await draftDate.inputValue()], initialDraft);
     const activeCopy = await copy.elementHandle();
     assert.ok(activeCopy);
+    const activeInboxJump = await findInInbox.elementHandle();
+    assert.ok(activeInboxJump);
+    await originalInboxJump.dispatchEvent('click');
+    assert.equal(new URL(page.url()).hash, '#planner');
     await previousCopy.dispose();
+    await originalInboxJump.dispose();
 
     await nav.getByRole('link', { name: 'Inbox', exact: true }).press('Enter');
     assert.equal(new URL(page.url()).hash, '#inbox');
@@ -686,6 +699,50 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
     assert.equal(await draftForm.getByLabel('Subject (optional)', { exact: true }).inputValue(), '');
     assert.deepEqual(await page.evaluate(() => globalThis.activityRouteIO), []);
     assert.deepEqual(routeAttempts, []);
+
+    const selectedDraft = [await draftTitle.inputValue(), await draftDate.inputValue()];
+    const matchedHeading = row.getByRole('heading', { name: entry.title, exact: true });
+    assert.equal(await context.pages().length, 1);
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme });
+      await copy.focus();
+      await page.keyboard.press('Tab');
+      assert.equal(await focused(findInInbox), true);
+      await findInInbox.scrollIntoViewIfNeeded();
+      assert.equal(await findInInbox.evaluate(button => {
+        const rect = button.getBoundingClientRect();
+        return rect.left >= 0 && rect.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth &&
+          button.contains(document.elementFromPoint((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2)) &&
+          button.matches(':focus-visible');
+      }), true);
+      await page.keyboard.press('Enter');
+      await hashIs('#inbox');
+      assert.equal(await focused(matchedHeading), true);
+      assert.equal(await row.getByText('Unread', { exact: true }).isVisible(), true);
+      assert.equal(await link.getAttribute('href'), entry.sourceUrl);
+      await page.goBack();
+      await hashIs('#planner');
+      assert.equal(await findInInbox.isVisible(), true);
+      assert.deepEqual([await draftTitle.inputValue(), await draftDate.inputValue()], selectedDraft);
+    }
+    await page.emulateMedia({ colorScheme: 'light' });
+    assert.equal(await context.pages().length, 1, 'Looking up this source must never open Canvas.');
+    await nav.getByRole('link', { name: 'Inbox', exact: true }).press('Enter');
+    const inboxSearch = panel.getByRole('searchbox', { name: 'Find in loaded Inbox updates', exact: true });
+    await inboxSearch.fill('Synthetic filter that excludes the receipt');
+    assert.equal(await matchedHeading.count(), 0);
+    await nav.getByRole('link', { name: 'Today', exact: true }).press('Enter');
+    await findInInbox.press('Enter');
+    assert.equal(await focused(findInInbox), true);
+    assert.equal(new URL(page.url()).hash, '#planner');
+    await deadline.getByText('No unique visible Inbox update for this exact source link. Inbox filters were not changed.',
+      { exact: true }).waitFor();
+    assert.equal(await inboxSearch.inputValue(), 'Synthetic filter that excludes the receipt');
+    await nav.getByRole('link', { name: 'Inbox', exact: true }).press('Enter');
+    await panel.getByRole('button', { name: 'Clear Inbox search', exact: true }).press('Enter');
+    assert.equal(await matchedHeading.isVisible(), true);
+    assert.equal(await row.getByText('Unread', { exact: true }).isVisible(), true);
+    assert.deepEqual([await draftTitle.inputValue(), await draftDate.inputValue()], selectedDraft);
     await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
     await nav.getByRole('link', { name: 'Goals', exact: true }).press('Enter');
     await hashIs('#school-goal');
@@ -811,6 +868,9 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
     assert.equal(await deadlines.textContent(), '');
     await activeCopy.evaluate(button => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     await activeCopy.dispose();
+    await activeInboxJump.dispatchEvent('click');
+    await activeInboxJump.dispose();
+    assert.equal(page.url(), lockedLocation);
     assert.equal(await page.locator('#draft-form [name=title]').inputValue(), '');
     assert.equal(await today.locator('#today-canvas-freshness').textContent(), '');
     assert.equal(await history.textContent(), '');
@@ -822,7 +882,112 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
     assert.deepEqual(requests.filter(([method]) => method !== 'GET'), [['POST', '/api/owner/login', '']]);
     assert.equal(blocked, 0);
     assert.equal(errors, 0);
+    await context.close();
+    await witnessRefusedInboxJump(browser, expected, movedDeadline);
   } finally { await browser.close(); }
+}
+
+async function witnessRefusedInboxJump(browser, expected, movedDeadline) {
+  const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC',
+    locale: 'en-US', viewport: { width: 320, height: 780 } });
+  const entry = expected.entries[0];
+  const differentSource = new URL(entry.sourceUrl);
+  differentSource.hash = '#assignment_99999999999999999999';
+  const decoy = { ...entry, id: 'synthetic-same-title', sourceUrl: differentSource.href };
+  const duplicate = { ...entry, id: 'synthetic-same-link', title: 'Synthetic other receipt from the same link' };
+  let fixture = { entries: [decoy], nextBefore: null };
+  let unavailable = false;
+  let measure = false;
+  const activity = [];
+  const blocked = [];
+  try {
+    await context.route('**/*', route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const method = request.method();
+      if (measure) activity.push(method);
+      if (browserTriedLocalData(request) || url.origin !== origin ||
+          !(method === 'GET' || (method === 'POST' && url.pathname === '/api/owner/login' && !url.search))) {
+        blocked.push(method);
+        return route.abort();
+      }
+      if (url.pathname === inboxPath) {
+        assert.equal(url.search, '');
+        return unavailable ? route.fulfill({ status: 503 }) : route.fulfill({ json: fixture });
+      }
+      return route.continue();
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8_000);
+    await page.goto(origin);
+    await page.getByText('Worker connected', { exact: true }).waitFor();
+    const owner = page.getByLabel('Owner access token');
+    await owner.evaluate((input, testToken) => { input.value = testToken; }, token);
+    const startReads = ['/api/owner/connections/canvas', goalPath, activityPath, todayPath, inboxPath].map(async path => {
+      const response = await page.waitForResponse(origin + path);
+      assert.equal(response.status(), 200);
+      assert.equal(await response.finished(), null);
+    });
+    await Promise.all([...startReads, page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter')]);
+    await page.getByText('Signed in as the owner.', { exact: true }).waitFor();
+    await page.getByText('No drafts yet. Add a deadline to get started.', { exact: true }).waitFor();
+    await page.evaluate(() => {
+      globalThis.refusedLookupTransactions = 0;
+      const transaction = IDBDatabase.prototype.transaction;
+      IDBDatabase.prototype.transaction = function (...args) {
+        globalThis.refusedLookupTransactions++;
+        return transaction.apply(this, args);
+      };
+    });
+    const nav = page.getByRole('navigation', { name: 'Study desk', exact: true });
+    const inbox = page.locator('#inbox');
+    const refresh = inbox.getByRole('button', { name: 'Refresh inbox', exact: true });
+    const find = page.getByRole('button', { name: `Find in Inbox: ${movedDeadline.title}`, exact: true });
+    const exactHeading = inbox.getByRole('heading', { name: entry.title, exact: true });
+    const caseLabel = 'No unique visible Inbox update for this exact source link. Inbox filters were not changed.';
+    async function refuse() {
+      await nav.getByRole('link', { name: 'Today', exact: true }).press('Enter');
+      assert.equal(new URL(page.url()).hash, '#planner');
+      await context.setOffline(true);
+      await page.getByText('Browser offline', { exact: true }).waitFor();
+      measure = true;
+      await find.press('Enter');
+      await page.locator('#canvas-today').getByText(caseLabel, { exact: true }).waitFor();
+      assert.equal(new URL(page.url()).hash, '#planner');
+      assert.equal(await find.evaluate(button => document.activeElement === button), true);
+      assert.deepEqual(activity, []);
+      assert.equal(await page.evaluate(() => globalThis.refusedLookupTransactions), 0);
+      assert.equal(await context.pages().length, 1);
+      measure = false;
+      await context.setOffline(false);
+      await nav.getByRole('link', { name: 'Inbox', exact: true }).press('Enter');
+    }
+    await exactHeading.waitFor();
+    assert.equal(await inbox.getByRole('link', { name: 'Open in Canvas' }).getAttribute('href'), differentSource.href);
+    await refuse(); // The title alone must not select the different assignment.
+
+    fixture = { entries: [entry, duplicate], nextBefore: null };
+    await refresh.press('Enter');
+    await inbox.getByRole('heading', { name: duplicate.title, exact: true }).waitFor();
+    const search = inbox.getByRole('searchbox', { name: 'Find in loaded Inbox updates', exact: true });
+    await search.fill(entry.title);
+    assert.equal(await exactHeading.count(), 1);
+    assert.equal(await inbox.getByRole('heading', { name: duplicate.title, exact: true }).count(), 0);
+    await refuse(); // Even a filtered-out duplicate makes the exact source ambiguous.
+    assert.equal(await search.inputValue(), entry.title);
+
+    fixture = { entries: [entry], nextBefore: null };
+    await refresh.press('Enter');
+    await exactHeading.waitFor();
+    await page.waitForFunction(() => !document.querySelector('#inbox-refresh').disabled);
+    unavailable = true;
+    await refresh.press('Enter');
+    await inbox.getByText('Could not load updates. Try Refresh inbox.', { exact: true }).waitFor();
+    assert.equal(await exactHeading.count(), 1);
+    await refuse(); // A retained row after a failed refresh is not an available projection.
+    assert.equal(await inbox.getByText('Unread', { exact: true }).isVisible(), true);
+    assert.deepEqual(blocked, []);
+  } finally { await context.close(); }
 }
 
 async function witnessDisconnectWithReceivedSnapshot(db, previous) {
@@ -1039,6 +1204,7 @@ try {
   assert.equal(receipt.read_at, null);
   await witnessScheduledPlanner(inbox, after);
   assert.deepEqual(inboxState.all(), [receipt]);
+  console.log('Offline Inbox lookup: exact scheduled source link, existing filters/unread/draft preserved, no I/O; same title, ambiguity, stale refresh and Lock refused.');
   console.log('Real browser Today and Inbox showed the moved date and one linked unread receipt. Date-only and confirmed timed-to-date drafts worked offline; stale and dirty copy attempts were refused, and locking cleared the draft without saving or changing the receipt.');
   await witnessDisconnectWithReceivedSnapshot(db, after);
   assert.deepEqual(inboxState.all(), [receipt]);
