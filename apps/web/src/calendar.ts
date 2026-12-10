@@ -99,7 +99,7 @@ function attachPreviewFind(list: HTMLElement, items: CalendarPreview['items'], m
   const clear = document.createElement('button');
   clear.type = 'button';
   clear.textContent = 'Clear';
-  clear.setAttribute('aria-label', 'Clear preview search');
+  clear.setAttribute('aria-label', 'Clear title search');
   const next = document.createElement('button');
   next.type = 'button';
   next.textContent = 'Go to match';
