@@ -46,12 +46,19 @@ export function wireGoals() {
   window.addEventListener('hashchange', releasePauseFocus);
   let last: State | null = null;
   let readyForReview = false;
+  let initialRetryEligible = true;
+  let retryOffered = false;
   let review: Review | null = null;
   const elapsedNotice = document.createElement('p');
   elapsedNotice.id = 'goal-planned-elapsed';
   elapsedNotice.className = 'desk-settings-status';
   elapsedNotice.setAttribute('role', 'status');
-  status.after(elapsedNotice);
+  const retry = document.createElement('button');
+  retry.type = 'button';
+  retry.textContent = 'Retry loading goal settings';
+  retry.setAttribute('aria-describedby', status.id);
+  status.tabIndex = -1;
+  status.after(elapsedNotice, retry);
   let boundaryTimer: number | undefined;
   const cancelBoundary = () => {
     if (boundaryTimer !== undefined) window.clearTimeout(boundaryTimer);
@@ -86,6 +93,9 @@ export function wireGoals() {
   window.addEventListener('focus', drawElapsed);
   window.addEventListener('pagehide', clearElapsed);
   const reflect = () => {
+    retry.hidden = panel.hidden || !retryOffered;
+    if (pending && !retry.hidden) retry.setAttribute('aria-disabled', 'true');
+    else retry.removeAttribute('aria-disabled');
     fields.disabled = pending || !readyForReview || !last?.sourceReady;
     // Keep the initiating control focusable while its real Pause request is pending.
     pause.disabled = pending && !pausePending;
@@ -112,6 +122,8 @@ export function wireGoals() {
   };
   const draw = (state: State) => {
     last = state;
+    initialRetryEligible = false;
+    retryOffered = false;
     localTime.value = state.goal?.localTime ?? '08:00';
     timeZone.value = state.goal?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
     const goal = state.goal;
@@ -125,7 +137,6 @@ export function wireGoals() {
       { dateStyle: 'medium', timeStyle: 'short', timeZone: goal.timeZone }).format(new Date(goal.nextRunAt))} (${goal.timeZone}).`;
     if (!state.dispatchEnabled) status.textContent += ' ' + disabled;
     readyForReview = true;
-    reflect();
     drawElapsed();
   };
   const request = async (change?: { action: 'pause' } | Readonly<Save>) => {
@@ -136,6 +147,10 @@ export function wireGoals() {
     pausePending = change?.action === 'pause';
     pauseFocusHash = pausePending && document.activeElement === pause ? location.hash : null;
     let handoffPauseFocus = false;
+    // Only a failed fetch (no response) or an explicit transient HTTP status
+    // can offer a retry. Parsing errors, credentials and failed writes cannot.
+    let transient = true;
+    if (retryOffered) status.textContent = 'Checking goal settings…';
     readyForReview = false;
     clearElapsed();
     reflect();
@@ -143,6 +158,7 @@ export function wireGoals() {
       const response = await fetch(path, change ? {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change),
       } : { cache: 'no-store' });
+      transient = response.status === 429 || response.status === 503;
       if (!response.ok) throw new Error(response.status === 400 ? 'Use a valid time and time zone, such as Australia/Sydney.' :
         response.status === 409 ? 'Save an approved Canvas feed first.' : 'Goal settings are unavailable.');
       const state: State = await response.json();
@@ -155,15 +171,20 @@ export function wireGoals() {
       }
     } catch (error) {
       if (ticket === version) {
+        retryOffered = !change && initialRetryEligible && last === null && transient;
+        if (!retryOffered) initialRetryEligible = false;
         const message = error instanceof Error ? error.message : 'Goal settings are unavailable.';
-        status.textContent = message + ' Reload this page before reviewing another schedule change.';
+        status.textContent = retryOffered ? 'Goal settings are temporarily unavailable.' :
+          message + ' Reload this page before reviewing another schedule change.';
       }
     } finally {
       if (ticket === version) {
         pending = false;
         pausePending = false;
         releasePauseFocus();
+        const heldRetry = document.activeElement === retry && document.hasFocus() && !document.hidden;
         reflect();
+        if (heldRetry && retry.hidden && !panel.hidden) status.focus({ preventScroll: true });
         const active = document.activeElement;
         if (handoffPauseFocus && !panel.hidden && (active === pause || active === document.body)) {
           (fields.disabled ? panel : submit).focus();
@@ -247,6 +268,10 @@ export function wireGoals() {
   pause.addEventListener('click', () => {
     if (!pause.hidden && !pending) void request({ action: 'pause' });
   });
+  retry.addEventListener('click', () => {
+    if (!retryOffered || retry.hidden || !retry.isConnected || panel.hidden || pending || document.hidden) return;
+    void request();
+  });
   document.addEventListener('symind-canvas-settings', () => { void request(); });
   return (show: boolean) => {
     version++;
@@ -256,6 +281,8 @@ export function wireGoals() {
     releasePauseFocus();
     readyForReview = false;
     last = null;
+    initialRetryEligible = show;
+    retryOffered = false;
     clearElapsed();
     clearReview(false);
     status.textContent = show ? 'Checking goal settings…' : '';
