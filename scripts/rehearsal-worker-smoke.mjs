@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { readdir } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
+import { openStudyStore } from '../apps/desktop/src/study-store.mjs';
 import { REHEARSAL_FEED, REHEARSAL_ORIGIN } from '../apps/worker/src/synthetic-calendar.ts';
 
 const [state, switchText] = process.argv.slice(2);
@@ -17,6 +19,66 @@ const todayPath = '/api/owner/today/canvas';
 const inboxPath = '/api/owner/inbox';
 const activityPath = '/api/owner/activity';
 let cookie = '';
+const privateDeadline = 'Synthetic browser-only canary cedar 4f2c';
+const privateDate = '2027-03-14';
+const noteTitle = 'Synthetic SQLite-only canary alder 9c83';
+const noteBody = 'Synthetic SQLite-only body quartz 8a21.';
+const localMarkers = new Set([privateDeadline, noteTitle, noteBody]);
+let rejectedForLocalData = 0;
+
+function hasLocalMarker(value) {
+  if (typeof value !== 'string' && !(value instanceof Uint8Array)) return false;
+  for (const marker of localMarkers) {
+    if (typeof value === 'string' ? value.includes(marker) : Buffer.from(value).includes(marker)) return true;
+  }
+  return false;
+}
+
+function browserTriedLocalData(request) {
+  const url = new URL(request.url());
+  const found = [url.href, ...url.searchParams.values(), request.postDataBuffer(),
+    ...Object.values(request.headers())].some(hasLocalMarker);
+  if (found) rejectedForLocalData += 1;
+  return found;
+}
+
+async function preparePrivateArchive() {
+  const root = await mkdtemp(join(tmpdir(), 'symind-rehearsal-local-note-'));
+  try {
+    const file = join(root, 'archive.sqlite');
+    const store = openStudyStore(file);
+    let note;
+    try { note = store.create({ title: noteTitle, body: noteBody }, Date.parse('2027-01-05T12:00:00Z')); }
+    finally { store.close(); }
+    localMarkers.add(note.id);
+    const original = await readFile(file);
+    return {
+      async verify() {
+        assert.ok((await readFile(file)).equals(original), 'The separate archive bytes must stay unchanged.');
+        const reopened = openStudyStore(file, { readOnly: true });
+        try {
+          assert.deepEqual(reopened.read(note.id), note);
+          assert.deepEqual(reopened.search('quartz').map(row => row.id), [note.id]);
+        } finally { reopened.close(); }
+      },
+      close: () => rm(root, { recursive: true, force: true }),
+    };
+  } catch (error) {
+    await rm(root, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+function assertD1HasNoLocalMarker(db) {
+  const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*'").all();
+  assert.ok(tables.length > 0 && tables.length <= 32);
+  for (const { name } of tables) {
+    assert.match(name, /^[A-Za-z_][A-Za-z0-9_]*$/);
+    const rows = db.prepare(`SELECT * FROM "${name}" LIMIT 257`).all();
+    assert.ok(rows.length <= 256, 'Fixture table exceeded the bounded privacy scan; do not silently sample.');
+    for (const row of rows) assert.ok(!Object.values(row).some(hasLocalMarker), 'A private-local canary reached D1.');
+  }
+}
 
 function request(path, data) {
   const headers = new Headers(cookie ? { Cookie: cookie } : undefined);
@@ -24,7 +86,9 @@ function request(path, data) {
     headers.set('Origin', origin);
     headers.set('Content-Type', 'application/json');
   }
-  return fetch(origin + path, { headers, method: data ? 'POST' : 'GET', body: data ? JSON.stringify(data) : undefined });
+  const body = data ? JSON.stringify(data) : undefined;
+  assert.ok(![path, body, ...headers.values()].some(hasLocalMarker), 'A local canary was about to leave the fixture.');
+  return fetch(origin + path, { headers, method: data ? 'POST' : 'GET', body, redirect: 'error' });
 }
 
 async function json(path, data) {
@@ -67,6 +131,7 @@ async function setupThroughOwnerUI(db) {
     assert.equal(allows(new URL(origin + inboxPath), 'POST'), false);
     await context.route('**/*', route => {
       const request = route.request();
+      if (browserTriedLocalData(request)) return route.abort();
       const url = new URL(request.url());
       const method = request.method();
       if (!allows(url, method)) {
@@ -94,6 +159,18 @@ async function setupThroughOwnerUI(db) {
     assert.equal((await signedIn).status(), 200);
     await page.getByText('Signed in as the owner.', { exact: true }).waitFor();
     const nav = page.getByRole('navigation', { name: 'Study desk', exact: true });
+    await nav.getByRole('link', { name: 'Today', exact: true }).press('Enter');
+    const manual = page.getByRole('form', { name: 'Add a manual deadline', exact: true });
+    const localRow = page.locator('[data-deadline-row]').filter({ hasText: privateDeadline });
+    await manual.getByLabel('Title', { exact: true }).fill(privateDeadline);
+    await manual.getByLabel('Due date', { exact: true }).fill(privateDate);
+    await manual.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
+    await localRow.waitFor();
+    const localId = await localRow.getAttribute('data-deadline-row');
+    assert.match(localId, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i);
+    const localText = privateDeadline + ' · Due ' + privateDate;
+    assert.equal(await localRow.textContent(), localText);
+    localMarkers.add(localId);
     await nav.getByRole('link', { name: 'Connections', exact: true }).press('Enter');
     const saveFeed = page.getByRole('button', { name: 'Save private feed', exact: true });
     const feed = page.getByLabel('Private Canvas calendar feed URL', { exact: true });
@@ -235,9 +312,39 @@ async function setupThroughOwnerUI(db) {
     assert.deepEqual(writes, [loginPath, connectionPath, connectionPath, goalPath, logoutPath]);
     assert.equal(blocked, 0);
     assert.equal(pageErrors, 0);
-    await context.close();
+    assert.equal(await localRow.count(), 0);
+    assertD1HasNoLocalMarker(db);
     console.log('Real owner UI saved the synthetic feed, reviewed and armed one schedule in D1, and revoked its session before forced ticks.');
-  } finally { await browser.close(); }
+    return {
+      close: () => browser.close(),
+      async verifyLocal() {
+        // Retain the real browser context through scheduled runs. Re-authorize
+        // explicitly only after the no-session Cron/D1 receipt is asserted.
+        await page.reload();
+        await page.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+        await page.getByLabel('Owner access token').evaluate((input, synthetic) => { input.value = synthetic; }, token);
+        const loginAgain = post(loginPath);
+        await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+        assert.equal((await loginAgain).status(), 200);
+        await nav.getByRole('link', { name: 'Today', exact: true }).press('Enter');
+        await localRow.waitFor();
+        assert.equal(await localRow.getAttribute('data-deadline-row'), localId);
+        assert.equal(await localRow.textContent(), localText);
+        const revokeAgain = post(logoutPath);
+        await page.getByRole('button', { name: 'Sign out', exact: true }).press('Enter');
+        assert.equal((await revokeAgain).status(), 200);
+        await page.getByText('Signed out.', { exact: true }).waitFor();
+        assert.equal(await localRow.count(), 0);
+        assert.equal(sessions.get().n, 0);
+        assert.deepEqual(writes, [loginPath, connectionPath, connectionPath, goalPath, logoutPath, loginPath, logoutPath]);
+        assert.equal(blocked, 0);
+        assert.equal(pageErrors, 0);
+      },
+    };
+  } catch (error) {
+    await browser.close();
+    throw error;
+  }
 }
 
 const health = await json('/api/health');
@@ -250,12 +357,22 @@ const file = files.find(name => name.includes('d1/') && name.endsWith('.sqlite')
 assert(file, 'Disposable SQLite backing for D1 was not found.');
 const db = new DatabaseSync(join(state, file));
 db.exec('PRAGMA busy_timeout = 5000');
+let localBrowser;
+let localArchive;
+async function closeFixtures() {
+  try { await localBrowser?.close(); }
+  finally {
+    try { db.close(); }
+    finally { await localArchive?.close(); }
+  }
+}
 try {
-  await setupThroughOwnerUI(db);
+  localArchive = await preparePrivateArchive();
+  localBrowser = await setupThroughOwnerUI(db);
   // Use a fresh test session for the independent baseline and revoked-cookie assertions below.
   await login();
 } catch (error) {
-  db.close();
+  await closeFixtures();
   throw error;
 }
 // The real weekday schedule is tested separately. On any CI weekday or
@@ -264,14 +381,10 @@ const setDue = at => assert.equal(db.prepare(
   "UPDATE goals SET next_run_at = ? WHERE id = 'canvas-school-day' AND status = 'active'",
 ).run(at).changes, 1);
 
-const expiredAt = switchAt - 40 * 86_400_000;
-db.prepare(`INSERT INTO run_history (id, goal_id, goal_revision, scheduled_at, status, created_at, finished_at, summary)
-  VALUES ('synthetic-expired-quiet', 'canvas-school-day', 1, ?, 'completed', ?, ?, 'no_change')`)
-  .run(expiredAt, expiredAt, expiredAt);
-
 async function trigger(at) {
   const query = new URLSearchParams({ format: 'json', cron: '*/15 * * * *', time: String(at) });
-  const response = await fetch(`${origin}/cdn-cgi/local/scheduled?${query}`);
+  assert.ok(!hasLocalMarker(query.toString()));
+  const response = await fetch(`${origin}/cdn-cgi/local/scheduled?${query}`, { redirect: 'error' });
   assert.equal(response.status, 200);
   const result = await response.json();
   assert.equal(result.outcome, 'ok', JSON.stringify(result));
@@ -311,6 +424,7 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
     let failToday = false;
     await context.route('**/*', route => {
       const request = route.request();
+      if (browserTriedLocalData(request)) return route.abort();
       const url = new URL(request.url());
       const method = request.method();
       if (!allowed(url, method)) {
@@ -732,6 +846,7 @@ async function witnessDisconnectWithReceivedSnapshot(db, previous) {
       viewport: { width: 320, height: 780 } });
     await context.route('**/*', route => {
       const request = route.request();
+      if (browserTriedLocalData(request)) return route.abort();
       const url = new URL(request.url());
       if (url.origin === origin && (request.method() === 'GET' ||
           (request.method() === 'POST' && [login, connection].includes(url.pathname)))) return route.continue();
@@ -857,6 +972,10 @@ async function witnessDisconnectWithReceivedSnapshot(db, previous) {
 
 const chemistryFrom = json => json.deadlines.find(row => row.title.startsWith('Synthetic chemistry notes'));
 try {
+  const expiredAt = switchAt - 40 * 86_400_000;
+  db.prepare(`INSERT INTO run_history (id, goal_id, goal_revision, scheduled_at, status, created_at, finished_at, summary)
+    VALUES ('synthetic-expired-quiet', 'canvas-school-day', 1, ?, 'completed', ?, ?, 'no_change')`)
+    .run(expiredAt, expiredAt, expiredAt);
   await runAt(switchAt - quarter, 'baseline');
   const expiredRow = db.prepare("SELECT id FROM run_history WHERE id = 'synthetic-expired-quiet'");
   for (let attempt = 0; attempt < 100 && expiredRow.get(); attempt++) await delay(100);
@@ -896,6 +1015,9 @@ try {
     title: 'Deadline moved: ' + baseline.title, source_url: expectedSource.href, scheduled_at: movedAt,
   }]);
   console.log('Local synthetic Cron completed with no owner session; exactly one source-linked change survived replay and a quiet check.');
+  assertD1HasNoLocalMarker(db);
+  await localBrowser.verifyLocal();
+  await localArchive.verify();
 
   await login();
   const after = chemistryFrom(await json(todayPath));
@@ -920,5 +1042,8 @@ try {
   console.log('Real browser Today and Inbox showed the moved date and one linked unread receipt. Date-only and confirmed timed-to-date drafts worked offline; stale and dirty copy attempts were refused, and locking cleared the draft without saving or changing the receipt.');
   await witnessDisconnectWithReceivedSnapshot(db, after);
   assert.deepEqual(inboxState.all(), [receipt]);
+  assert.equal(rejectedForLocalData, 0, 'The browser tried to send a private-local canary.');
+  assertD1HasNoLocalMarker(db);
+  console.log('Local storage boundary: browser-local deadline and separate SQLite note stayed readable; neither source canary reached rehearsal requests or migrated local D1 rows.');
   console.log('Enabled synthetic rehearsal: real local Cron, Workflow and D1 produced exactly one linked deadline move.');
-} finally { db.close(); }
+} finally { await closeFixtures(); }
