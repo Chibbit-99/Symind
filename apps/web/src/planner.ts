@@ -10,7 +10,7 @@ import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS } from 
 import { nextStudyAction } from './next-study-action.ts';
 import { wireDeadlinePrepPlan, wireManualStudyWeek, wireStudySlot } from './study-slot.ts';
 import type { ReviewedCalendarExclusion, TemporaryCalendarConflict } from './study-slot.ts';
-import { summarizeManualSubjects, wireSubjectsSummary } from './subjects-summary.ts';
+import { summarizeManualSubjects, wireSubjectShelf, wireSubjectsSummary } from './subjects-summary.ts';
 import { manualAgendaForWeek, wireWeeklyAgenda } from './weekly-agenda.ts';
 import type { AgendaHours } from './weekly-agenda.ts';
 
@@ -1540,6 +1540,22 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     const selected = filter.selectedOptions[0];
     return selected?.hasAttribute('data-unassigned') ? null : selected?.value;
   };
+  const prepareSubjectDraft = (subject: string, current: boolean) => {
+    if (panel.hidden || document.visibilityState !== 'visible' || !store || opening || busy ||
+        !agendaTasksReady || fieldset.disabled || !current) {
+      return 'The manual deadline form or subject is not available in this tab.';
+    }
+    if (editing || snoozing !== null || cleanupReview || renameReview || content.inert || renameName.value !== '' ||
+        titleInput.value !== '' || subjectInput.value !== '' || due.value !== defaultDraftDay || due.validity.badInput) {
+      return 'Finish or clear the open planner draft or review before starting a new deadline here.';
+    }
+    subjectInput.value = subject;
+    status.textContent = 'Subject filled in. Enter a title and review the due date. Use Add draft to save.';
+    titleInput.focus();
+    return '';
+  };
+  const subjectShelf = wireSubjectShelf(panel, () => !opening && agendaTasksReady ? store : null,
+    subject => prepareSubjectDraft(subject, true));
   const subjectsSummary = wireSubjectsSummary(panel, subject => {
     if (panel.hidden || document.visibilityState !== 'visible') return '';
     if (!store || opening || busy || !agendaTasksReady || filter.disabled || subjectScope() !== drawnSubjectScope) {
@@ -1562,19 +1578,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   }, () => {
     if (panel.hidden || !agendaTasksReady || !store || opening || busy || fieldset.disabled || tasks.length !== 0) return;
     titleInput.focus();
-  }, subject => {
-    if (panel.hidden || document.visibilityState !== 'visible' || !store || opening || busy ||
-        !agendaTasksReady || fieldset.disabled ||
-        !tasks.some(task => task.subject === subject)) return 'The manual deadline form or subject is not available in this tab.';
-    if (editing || snoozing !== null || cleanupReview || renameReview || content.inert || renameName.value !== '' ||
-        titleInput.value !== '' || subjectInput.value !== '' || due.value !== defaultDraftDay || due.validity.badInput) {
-      return 'Finish or clear the open planner draft or review before starting a new deadline here.';
-    }
-    subjectInput.value = subject;
-    status.textContent = 'Subject filled in. Enter a title and review the due date. Use Add draft to save.';
-    titleInput.focus();
-    return '';
-  }, (reviewed, day) => {
+  }, subject => prepareSubjectDraft(subject, tasks.some(task => task.subject === subject)), (reviewed, day) => {
     if (panel.hidden || document.visibilityState !== 'visible') return '';
     const today = localDay(new Date());
     if (day !== today) return 'The local date changed. Find the deadline from the current manual list instead.';
@@ -2485,6 +2489,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       if (attempt !== session) return;
       tasks = result;
       agendaTasksReady = true;
+      subjectShelf?.show();
       showManualCopy(db);
       draw();
       fieldset.disabled = false;
@@ -2505,6 +2510,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       }
       agenda?.unavailable();
       subjectsSummary?.clear('Manual subjects could not be read from browser storage.');
+      subjectShelf?.reset();
       nextAction?.clear('Your local plan could not be read.');
       prep?.unavailable();
       manualWeek?.unavailable();
@@ -2646,6 +2652,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     agenda?.showSavedFileDeadlineCounts('hidden');
     agenda?.clear();
     subjectsSummary?.clear(visible ? 'Reading manual deadlines from this browser…' : '');
+    subjectShelf?.reset();
     nextAction?.clear(visible ? 'Reading your local plan…' : '');
     fieldset.disabled = true;
     filter.disabled = true;

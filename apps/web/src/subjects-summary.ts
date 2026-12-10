@@ -1,5 +1,5 @@
-import { tasksForView } from './planner-store.ts';
-import type { DraftTask } from './planner-store.ts';
+import { MAX_SAVED_SUBJECT_NAME, MAX_SAVED_SUBJECTS, savedSubjectName, tasksForView } from './planner-store.ts';
+import type { DraftTask, openDraftStore, SavedSubject } from './planner-store.ts';
 
 const MAX_SUBJECT_SEARCH = 60;
 const unassignedLabel = 'No subject assigned';
@@ -248,4 +248,152 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
       render();
     },
   };
+}
+
+type ShelfStore = Pick<Awaited<ReturnType<typeof openDraftStore>>, 'readSavedSubjects' | 'changeSavedSubjects'>;
+
+export function wireSubjectShelf(panel: HTMLElement, store: () => ShelfStore | null, prepare: (name: string) => string) {
+  const section = panel.querySelector('#subjects');
+  if (!section) return null;
+  const button = (text: string) => {
+    const node = document.createElement('button');
+    node.type = 'button';
+    node.textContent = text;
+    return node;
+  };
+  const toggle = button('Saved subject names');
+  toggle.setAttribute('aria-controls', 'subject-shelf');
+  const shelf = document.createElement('section');
+  shelf.id = 'subject-shelf';
+  shelf.setAttribute('aria-label', 'Saved subject names');
+  const help = document.createElement('p');
+  help.textContent = 'Names are saved only in this browser on this device, not in the desktop archive or planner backup. ' +
+    'Forgetting a name here does not remove subjects or deadlines. Close and reopen to see changes from other tabs.';
+  const form = document.createElement('form');
+  form.setAttribute('aria-label', 'Save a subject name');
+  const label = document.createElement('label');
+  label.htmlFor = 'subject-shelf-name';
+  label.textContent = 'Subject name';
+  const input = document.createElement('input');
+  input.id = label.htmlFor;
+  input.maxLength = MAX_SAVED_SUBJECT_NAME;
+  input.autocomplete = 'off';
+  input.required = true;
+  const add = button('Save name');
+  add.type = 'submit';
+  form.append(label, ' ', input, ' ', add);
+  const status = document.createElement('p');
+  status.setAttribute('role', 'status');
+  const list = document.createElement('ul');
+  shelf.append(help, form, status, list);
+  section.append(toggle, shelf);
+
+  let generation = 0;
+  let busy = false;
+  let names: SavedSubject[] = [];
+  const visible = (control: HTMLElement) => panel.contains(control) &&
+    !control.closest('[hidden], [inert]') && document.visibilityState === 'visible';
+  const close = () => {
+    generation++;
+    busy = false;
+    add.removeAttribute('aria-disabled');
+    names = [];
+    input.value = '';
+    status.textContent = '';
+    list.replaceChildren();
+    shelf.hidden = true;
+    form.hidden = true;
+    toggle.setAttribute('aria-expanded', 'false');
+  };
+  const reset = () => { close(); toggle.hidden = true; };
+  const render = () => {
+    const current = generation;
+    const nodes = document.createDocumentFragment();
+    for (const subject of names) {
+      const row = document.createElement('li');
+      const title = document.createElement('p');
+      title.textContent = subject.name;
+      const use = button('New deadline');
+      const forget = button('Forget name');
+      use.setAttribute('aria-label', 'New deadline using saved name: ' + subject.name);
+      forget.setAttribute('aria-label', 'Forget saved name: ' + subject.name);
+      const actions = document.createElement('div');
+      actions.className = 'draft-controls';
+      actions.append(use, forget);
+      row.append(title, actions);
+      nodes.append(row);
+      use.addEventListener('click', event => {
+        if (!event.isTrusted || busy || current !== generation || !visible(use) || !store()) return;
+        status.textContent = prepare(subject.name);
+      });
+      forget.addEventListener('click', event => {
+        if (!event.isTrusted || busy || current !== generation || !visible(forget)) return;
+        void change('forget', subject, forget);
+      });
+    }
+    list.replaceChildren(nodes);
+  };
+  const change = async (kind: 'remember' | 'forget', subject: SavedSubject, control: HTMLElement) => {
+    const db = store();
+    if (!db || busy || form.hidden || !visible(control)) return;
+    const current = generation;
+    const submitted = input.value;
+    const mayWrite = () => current === generation && store() === db && visible(control);
+    busy = true;
+    add.setAttribute('aria-disabled', 'true');
+    try {
+      const result = await db.changeSavedSubjects({ kind, subject }, mayWrite);
+      if (!mayWrite() || result.kind === 'stale') return;
+      const focusName = kind === 'forget' && document.activeElement === control;
+      names = result.subjects;
+      render();
+      if (focusName) input.focus();
+      if (result.kind === 'saved') {
+        if (kind === 'remember' && input.value === submitted) input.value = '';
+        status.textContent = kind === 'remember' ? 'Subject name saved on this browser.' :
+          'Name forgotten. No deadlines were removed.';
+      } else {
+        status.textContent = result.kind === 'duplicate' ? 'That exact name is already saved.' :
+          result.kind === 'full' ? `You can save up to ${MAX_SAVED_SUBJECTS} subject names.` :
+          'This saved name changed in another tab. Nothing was forgotten.';
+      }
+    } catch {
+      if (mayWrite()) status.textContent = 'Could not change saved subject names.';
+    } finally {
+      if (current === generation) {
+        busy = false;
+        add.removeAttribute('aria-disabled');
+      }
+    }
+  };
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (!event.isTrusted || !visible(form) || busy) return;
+    const name = savedSubjectName(input.value);
+    if (!name) { status.textContent = 'Enter a plain-text subject name of up to 60 characters.'; return; }
+    void change('remember', { id: crypto.randomUUID(), name }, add);
+  });
+  toggle.addEventListener('click', async event => {
+    if (!event.isTrusted || !visible(toggle)) return;
+    if (!shelf.hidden) { close(); return; }
+    const db = store();
+    const current = generation;
+    shelf.hidden = false;
+    toggle.setAttribute('aria-expanded', 'true');
+    status.textContent = db ? 'Reading saved subject names…' : 'Saved subject names are not available in this tab.';
+    if (!db) return;
+    try {
+      const result = await db.readSavedSubjects();
+      if (current !== generation || store() !== db) return;
+      names = result;
+      render();
+      form.hidden = false;
+      status.textContent = names.length ? '' : 'No subject names saved separately yet.';
+    } catch {
+      if (current === generation && store() === db) status.textContent = 'Saved subject names could not be read in this browser.';
+    }
+  });
+  reset();
+  window.addEventListener('pagehide', reset);
+  return { reset, show: () => { toggle.hidden = false; } };
 }
