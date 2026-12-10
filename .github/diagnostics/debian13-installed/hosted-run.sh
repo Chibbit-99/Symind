@@ -14,7 +14,7 @@ trap 'rc=$?; if [[ $rc != 0 ]]; then printf "SYMIND_DEBIAN wrapper FAIL %s rc=%s
 repo=$(realpath "$1")
 tools=$(dirname "$(realpath "$0")")
 [[ "$(git -C "$repo" rev-parse HEAD)" == 70637ae4dbbf845c7d0f009009509cb2346bc099 ]]
-for utility in git unzip node gpg sha256sum sha512sum dpkg-deb timeout ldd awk; do command -v "$utility" >/dev/null; done
+for utility in git unzip node gpg sha256sum sha512sum dpkg-deb timeout ldd awk blkid; do command -v "$utility" >/dev/null; done
 root=$(mktemp -d "$(realpath "$RUNNER_TEMP")/symind-debian-tcg.XXXXXXXX")
 [[ "$root" =~ ^/[A-Za-z0-9_./-]+$ ]]
 mkdir "$root"/{payload,qemu}
@@ -90,7 +90,10 @@ write_files:
 YAML
   sed 's/^/      /' "$tools/guest.sh"
 cat <<'YAML'
+bootcmd:
+  - [/bin/sh, -c, "echo SYMIND_DEBIAN_PROBE cloud-bootcmd > /dev/ttyS0"]
 runcmd:
+  - [/bin/sh, -c, "echo SYMIND_DEBIAN_PROBE cloud-runcmd > /dev/ttyS0"]
   - [/bin/bash, /run/symind-guest-acceptance.sh]
 power_state:
   mode: poweroff
@@ -106,6 +109,12 @@ YAML
   done
 ) >"$root/payload/payload.sha256"
 t "$iso" -as mkisofs -r -J -V CIDATA -o "$root/seed.iso" "$root/payload" >"$root/iso.log" 2>&1
+[[ "$(blkid -p -s LABEL -o value "$root/seed.iso")" == CIDATA ]]
+t "$iso" -indev "$root/seed.iso" -osirrox on -extract /meta-data "$root/iso-meta-data" \
+  -extract /user-data "$root/iso-user-data" >"$root/iso-readback.log" 2>&1
+cmp -s "$root/payload/meta-data" "$root/iso-meta-data"
+cmp -s "$root/payload/user-data" "$root/iso-user-data"
+printf 'SYMIND_DEBIAN seed-files PASS label=CIDATA byte-exact=meta-data,user-data\n'
 t "$img" create -f qcow2 -F qcow2 -b "$root/$image" "$root/overlay.qcow2" >"$root/overlay.log" 2>&1
 t "$img" info --output=json "$root/overlay.qcow2" | node -e '
   const s=JSON.parse(require("node:fs").readFileSync(0,"utf8"));
@@ -119,8 +128,52 @@ rc=0
 timeout -k 15s 720s env LD_LIBRARY_PATH="$lib" QEMU_MODULE_DIR="$modules" \
   "$qemu" -L "$fw" -bios "$bios" -machine q35 -accel tcg,thread=multi -cpu max -smp 2 -m 4096 \
   -nic none -vga none -display none -monitor none -no-reboot -serial "file:$root/serial.log" \
+  -chardev "file,id=seabios,path=$root/firmware.log" -device isa-debugcon,iobase=0x402,chardev=seabios \
   -drive "file=$root/overlay.qcow2,format=qcow2,if=virtio" \
   -drive "file=$root/seed.iso,format=raw,media=cdrom,readonly=on" >"$root/qemu.log" 2>&1 || rc=$?
+# Observe only fixed buckets. Never forward serial, firmware or other VM logs.
+node --input-type=module - "$root" "$rc" <<'BOOT_PROBE'
+import { lstatSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const [root, result] = process.argv.slice(2);
+const read = (file, maximum) => {
+  const path = join(root, file);
+  try {
+    const info = lstatSync(path);
+    if (!info.isFile()) return { state: 'not-file', size: 0, text: '' };
+    if (info.size > maximum) return { state: 'over-limit', size: info.size, text: '' };
+    return { state: 'read', size: info.size, text: readFileSync(path, 'utf8').replaceAll('\r', '') };
+  } catch {
+    return { state: 'unavailable', size: 0, text: '' };
+  }
+};
+const firmware = read('firmware.log', 1024 * 1024);
+const serial = read('serial.log', 8 * 1024 * 1024);
+const launcher = read('qemu.log', 256 * 1024);
+const reached = pattern => Number(pattern.test(serial.text));
+const debug = pattern => Number(pattern.test(firmware.text));
+console.log('SYMIND_DEBIAN boot-observation', JSON.stringify({
+  qemuExit: /^(?:0|[1-9][0-9]{0,2})$/.test(result) ? Number(result) : null,
+  firmware: { state: firmware.state, bytes: firmware.size,
+    banner: debug(/SeaBIOS \(version /),
+    diskAttempt: debug(/Booting from Hard Disk/),
+    cdAttempt: debug(/Booting from DVD\/CD/),
+    bootEntry: debug(/Booting from [0-9a-f]{4}:[0-9a-f]{4}/i),
+    diskNotBootable: debug(/Boot failed: not a bootable disk/),
+    noBootDevice: debug(/No bootable device/) },
+  serial: { state: serial.state, bytes: serial.size,
+    bootloader: reached(/GRUB|Loading Linux/),
+    linux: reached(/Linux version /), panic: reached(/Kernel panic - not syncing/),
+    init: reached(/systemd\[1\]:/), emergency: reached(/emergency mode/),
+    cloudInit: reached(/cloud-init|Cloud-init/),
+    noCloud: reached(/DataSourceNoCloud/),
+    seedBoot: reached(/^SYMIND_DEBIAN_PROBE cloud-bootcmd$/m),
+    seedRun: reached(/^SYMIND_DEBIAN_PROBE cloud-runcmd$/m) },
+  launcher: { state: launcher.state, bytes: launcher.size,
+    termination: Number(/terminating on signal 15/.test(launcher.text)) },
+}));
+BOOT_PROBE
 [[ -f "$root/serial.log" && "$(stat -c %s "$root/serial.log")" -le 8388608 ]]
 tr -d '\r' <"$root/serial.log" | grep -aE '^SYMIND_DEBIAN [A-Za-z0-9+._=,: -]{1,240}$' >"$root/safe-receipts" || true
 [[ $(wc -l <"$root/safe-receipts") -le 10 ]]
