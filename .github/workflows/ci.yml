@@ -77,17 +77,17 @@ jobs:
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/manual-deadline-activity-filter-browser-smoke.mjs
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/quick-review-selected-questions-browser-smoke.mjs
           SYMIND_SMOKE_TOKEN="$TOKEN" node scripts/quick-review-recall-previous-browser-smoke.mjs
-      - name: Verify keyboard focus on local Goals Pause
+      - name: Verify Goals Pause focus and initial read retry on fresh local databases
         run: |
           set -euo pipefail
           export WRANGLER_SEND_METRICS=false
-          for dark in 0 1; do (
+          for scenario in 0 1 retry; do (
             umask 077
             scratch="$(mktemp -d)"
             pid=''
             trap 'if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; rm -rf -- "$scratch"' EXIT
             export XDG_CONFIG_HOME="$scratch/config" XDG_CACHE_HOME="$scratch/cache"
-            port=$((8794 + dark))
+            if [[ "$scenario" == retry ]]; then port=8796; else port=$((8794 + scenario)); fi
             state="$scratch/d1"
             token="$(node -e 'console.log(require("node:crypto").randomBytes(32).toString("base64url"))')"
             key="$(node -e 'console.log(require("node:crypto").randomBytes(32).toString("base64url"))')"
@@ -97,7 +97,11 @@ jobs:
             pid=$!
             origin="http://127.0.0.1:$port"
             curl --noproxy '*' --fail --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 --output /dev/null "$origin/api/health"
-            SYMIND_SMOKE_TOKEN="$token" SYMIND_SMOKE_ORIGIN="$origin" SYMIND_SMOKE_GOAL_DARK="$dark" timeout 180s node scripts/goal-pause-focus-browser-smoke.mjs
+            if [[ "$scenario" == retry ]]; then
+              SYMIND_SMOKE_TOKEN="$token" SYMIND_SMOKE_ORIGIN="$origin" timeout 180s node scripts/goal-settings-retry-browser-smoke.mjs
+            else
+              SYMIND_SMOKE_TOKEN="$token" SYMIND_SMOKE_ORIGIN="$origin" SYMIND_SMOKE_GOAL_DARK="$scenario" timeout 180s node scripts/goal-pause-focus-browser-smoke.mjs
+            fi
           ); done
       - name: Verify the owner’s recorded Canvas check summary in Chrome
         run: |
