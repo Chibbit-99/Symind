@@ -1154,3 +1154,41 @@ test('a present manual planner key blocks restore even if the record is empty or
     }
   } finally { source.close(); }
 });
+
+test('the browser-local subject shelf is bounded, survives reopen and preserves concurrent names and unrelated data', async () => {
+  const factory = new IDBFactory();
+  const a = await openDraftStore(factory), b = await openDraftStore(factory);
+  const live = () => true;
+  const remember = (id: string, name: string) => ({ kind: 'remember' as const, subject: { id, name } });
+  assert.deepEqual(await a.readSavedSubjects(), []);
+  const drafts = await a.update(make('existing', '2027-03-11', 'Café [lab]+'));
+  const backup = await a.prepareManualCopy();
+  const both = await Promise.all([
+    a.changeSavedSubjects(remember('a', 'Café [lab]+'), live), b.changeSavedSubjects(remember('b', 'Another'), live),
+  ]);
+  assert.deepEqual(both.map(outcome => outcome.kind), ['saved', 'saved']);
+  const names = await a.readSavedSubjects();
+  assert.deepEqual(names, [{ id: 'a', name: 'Café [lab]+' }, { id: 'b', name: 'Another' }]);
+  assert.equal((await b.changeSavedSubjects(remember('third', 'Café [lab]+'), live)).kind, 'duplicate');
+  assert.deepEqual(await b.changeSavedSubjects(remember('c', 'Locked'), () => false), { kind: 'stale' });
+  const forget = { kind: 'forget' as const, subject: names[0] };
+  assert.equal((await b.changeSavedSubjects(forget, live)).kind, 'saved');
+  assert.equal((await b.changeSavedSubjects(remember('c', 'Café [lab]+'), live)).kind, 'saved');
+  assert.equal((await a.changeSavedSubjects(forget, live)).kind, 'changed');
+  a.close();
+  const reopened = await openDraftStore(factory);
+  assert.deepEqual(await reopened.readSavedSubjects(), [{ id: 'b', name: 'Another' }, { id: 'c', name: 'Café [lab]+' }]);
+  assert.deepEqual(await reopened.read(), drafts);
+  assert.deepEqual(await reopened.prepareManualCopy(), backup);
+  for (let i = 0; i < 30; i++) assert.equal((await reopened.changeSavedSubjects(remember('fill-' + i, 'Name ' + i), live)).kind, 'saved');
+  assert.equal((await reopened.changeSavedSubjects(remember('over', 'Too many'), live)).kind, 'full');
+  for (const name of [' ', 'Leading ', 'a'.repeat(61), 'Control\u0000']) {
+    await assert.rejects(reopened.changeSavedSubjects(remember('invalid', name), live));
+  }
+  const all = await reopened.readSavedSubjects();
+  assert.equal(all.length, 32);
+  for (const subject of all) assert.equal((await reopened.changeSavedSubjects({ kind: 'forget', subject }, live)).kind, 'saved');
+  assert.deepEqual(await reopened.readSavedSubjects(), []);
+  b.close();
+  reopened.close();
+});

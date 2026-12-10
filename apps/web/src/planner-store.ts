@@ -19,6 +19,30 @@ export type StudyHours = { start: string; end: string };
 type StudyHoursWrite = { kind: 'saved' | 'stale' } | { kind: 'changed'; current: StudyHours | null };
 const studyHoursKey = 'study-hours';
 const studyBlocksKey = 'study-blocks';
+const subjectShelfKey = 'saved-subject-names-v1';
+export const MAX_SAVED_SUBJECTS = 32;
+export const MAX_SAVED_SUBJECT_NAME = 60;
+export type SavedSubject = { id: string; name: string };
+type SubjectShelfMutation = { kind: 'remember' | 'forget'; subject: SavedSubject };
+type SubjectShelfResult = { kind: 'saved' | 'duplicate' | 'full' | 'changed'; subjects: SavedSubject[] } |
+  { kind: 'stale' };
+
+export function savedSubjectName(raw: string): string | null {
+  return raw.length <= MAX_SAVED_SUBJECT_NAME && !/\p{Cc}/u.test(raw) ? raw.trim() || null : null;
+}
+
+function checkedSavedSubjects(value: unknown): SavedSubject[] {
+  if (!Array.isArray(value) || value.length > MAX_SAVED_SUBJECTS) throw new Error('Saved subject names are unavailable.');
+  const ids = new Set<string>(), names = new Set<string>();
+  for (const entry of value) {
+    if (!entry || Object.keys(entry).length !== 2 || typeof entry.id !== 'string' ||
+      !/^[a-z0-9-]{1,64}$/.test(entry.id) || typeof entry.name !== 'string' || savedSubjectName(entry.name) !== entry.name ||
+      ids.has(entry.id) || names.has(entry.name)) throw new Error('Saved subject names are unavailable.');
+    ids.add(entry.id);
+    names.add(entry.name);
+  }
+  return value;
+}
 export const MAX_STUDY_BLOCKS = 100;
 type StudyBlockDetails = StudyHours & { title: string; day: string };
 export type StudyBlock = StudyBlockDetails & { id: string };
@@ -525,6 +549,8 @@ type ManualPlannerRestore =
 
 export function openDraftStore(factory: IDBFactory): Promise<{
   read: () => Promise<DraftTask[]>;
+  readSavedSubjects: () => Promise<SavedSubject[]>;
+  changeSavedSubjects: (change: SubjectShelfMutation, mayWrite: () => boolean) => Promise<SubjectShelfResult>;
   prepareManualCopy: () => Promise<ReturnType<typeof plannerCopyFromKeys>>;
   checkManualRestoreDestination: () => Promise<ManualRestoreDestination>;
   restoreManualCopy: (bytes: Uint8Array) => Promise<ManualPlannerRestore>;
@@ -552,6 +578,49 @@ export function openDraftStore(factory: IDBFactory): Promise<{
       const db = open.result;
       if (blocked) { db.close(); return; }
       db.onversionchange = () => db.close();
+      function readSavedSubjects(): Promise<SavedSubject[]> {
+        return new Promise((finish, fail) => {
+          const tx = db.transaction('planner', 'readonly');
+          const request = tx.objectStore('planner').openCursor(subjectShelfKey);
+          tx.oncomplete = () => {
+            try { finish(request.result ? checkedSavedSubjects(request.result.value) : []); }
+            catch { fail(new Error('Saved subject names are unavailable.')); }
+          };
+          tx.onabort = () => fail(new Error('Saved subject names are unavailable.'));
+        });
+      }
+      async function changeSavedSubjects(change: SubjectShelfMutation, mayWrite: () => boolean): Promise<SubjectShelfResult> {
+        const { kind, subject: { id, name } } = change;
+        checkedSavedSubjects([{ id, name }]);
+        return new Promise((finish, fail) => {
+          const tx = db.transaction('planner', 'readwrite');
+          const table = tx.objectStore('planner');
+          const request = table.openCursor(subjectShelfKey);
+          let result: SubjectShelfResult = { kind: 'stale' };
+          tx.oncomplete = () => finish(result);
+          tx.onabort = () => fail(new Error('Could not change saved subject names.'));
+          request.onsuccess = () => {
+            try {
+              if (!mayWrite()) return;
+              const subjects = request.result ? checkedSavedSubjects(request.result.value) : [];
+              if (kind === 'remember') {
+                if (subjects.some(row => row.name === name)) { result = { kind: 'duplicate', subjects }; return; }
+                if (subjects.length === MAX_SAVED_SUBJECTS) { result = { kind: 'full', subjects }; return; }
+                if (subjects.some(row => row.id === id)) throw new Error('Duplicate local saved subject ID.');
+                subjects.push({ id, name });
+              } else {
+                // A name forgotten and then re-saved elsewhere is a different record.
+                const index = subjects.findIndex(row => row.id === id && row.name === name);
+                if (index < 0) { result = { kind: 'changed', subjects }; return; }
+                subjects.splice(index, 1);
+              }
+              if (subjects.length) table.put(subjects, subjectShelfKey);
+              else table.delete(subjectShelfKey);
+              result = { kind: 'saved', subjects };
+            } catch { tx.abort(); }
+          };
+        });
+      }
       function access(change?: DraftMutation): Promise<DraftTask[]> {
         return new Promise((finish, fail) => {
           const tx = db.transaction('planner', change ? 'readwrite' : 'readonly');
@@ -741,6 +810,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
         });
       }
       resolve({
+        readSavedSubjects, changeSavedSubjects,
         read: () => access(), update: change => access(change), prepareManualCopy, checkManualRestoreDestination, restoreManualCopy,
         appendDeadlinesFromCopy: async (reviewed, mayWrite) => {
           if (!Array.isArray(reviewed) || reviewed.length < 1 || reviewed.length > MAX_DEADLINES_FROM_COPY) {

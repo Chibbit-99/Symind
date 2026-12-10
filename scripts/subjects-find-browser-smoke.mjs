@@ -497,9 +497,162 @@ async function witness(colorScheme) {
   assert.equal(errors, 0);
   await context.close();
 }
+async function witnessShelf(colorScheme) {
+  const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC', colorScheme,
+    viewport: { width: 320, height: 780 } });
+  const blocked = [];
+  try {
+    await context.route('**/*', route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin === origin.origin && (request.method() === 'GET' ||
+        (request.method() === 'POST' && ['/api/owner/login', '/api/owner/logout'].includes(url.pathname)))) return route.continue();
+      blocked.push(request.method());
+      return route.abort();
+    });
+    const [a, b] = [await context.newPage(), await context.newPage()];
+    const opts = page => ({
+      toggle: page.getByRole('button', { name: 'Saved subject names', exact: true }),
+      shelf: page.getByRole('region', { name: 'Saved subject names', exact: true }),
+      name: page.getByLabel('Subject name', { exact: true }),
+      save: page.getByRole('button', { name: 'Save name', exact: true }),
+      draft: page.getByRole('form', { name: 'Add a manual deadline', exact: true }),
+    });
+    const A = opts(a), B = opts(b);
+    const ready = async (page, navigate = false) => {
+      const routes = ['/api/owner/connections/canvas', '/api/owner/goals/school-day', '/api/owner/inbox',
+        '/api/owner/activity', '/api/owner/today/canvas'];
+      const bootstrap = Promise.all(routes.map(path => page.waitForResponse(origin.origin + path)));
+      if (navigate) await page.goto(origin.href);
+      else {
+        await page.getByLabel('Owner access token').evaluate((input, testToken) => { input.value = testToken; }, token);
+        await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+      }
+      await bootstrap;
+      await page.locator('#subjects-status').getByText('No manual deadlines saved in this browser.', { exact: true }).waitFor();
+      await page.locator('#desk-nav').getByRole('link', { name: 'Subjects', exact: true }).press('Enter');
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%';
+        document.documentElement.style.fontFamily = 'DejaVu Sans';
+      });
+    };
+    for (const page of [a, b]) {
+      page.setDefaultTimeout(8_000);
+      await page.clock.setFixedTime(new Date('2027-03-10T12:00:00Z'));
+    }
+    await a.goto(origin.href);
+    await a.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    assert.equal(await A.toggle.isVisible(), false);
+    await ready(a);
+    await ready(b, true);
+    for (const page of [a, b]) {
+      await page.evaluate(() => {
+        window.shelfWrites = [];
+        for (const method of ['put', 'delete']) {
+          const original = IDBObjectStore.prototype[method];
+          IDBObjectStore.prototype[method] = function (...args) {
+            window.shelfWrites.push([this.name, method, args[method === 'put' ? 1 : 0]]);
+            return original.apply(this, args);
+          };
+        }
+      });
+    }
+    await context.setOffline(true);
+    await a.getByText('Browser offline', { exact: true }).waitFor();
+    await b.getByText('Browser offline', { exact: true }).waitFor();
+    const requests = [];
+    for (const page of [a, b]) page.on('request', request => requests.push(request.method()));
+    const reveal = async (page, ui) => {
+      await page.bringToFront();
+      await ui.toggle.press('Enter');
+      await ui.name.waitFor();
+      assert.equal(await ui.toggle.getAttribute('aria-expanded'), 'true');
+    };
+    const save = async (ui, name) => {
+      await ui.name.fill(name);
+      await ui.save.press('Enter');
+      await ui.shelf.getByText('Subject name saved on this browser.', { exact: true }).waitFor();
+    };
+    const names = ui => ui.shelf.locator('li > p');
+    await reveal(a, A);
+    await reveal(b, B);
+    // Both tabs opened the empty shelf. The second write must not replace the first.
+    assert.equal(await names(A).count(), 0);
+    assert.equal(await names(B).count(), 0);
+    await a.bringToFront();
+    await save(A, 'Café [lab]+');
+    await b.bringToFront();
+    await save(B, '<b>literal</b>');
+    assert.deepEqual(await names(B).allTextContents(), ['Café [lab]+', '<b>literal</b>']);
+    assert.equal(await B.shelf.locator('b').count(), 0);
+    const use = B.shelf.getByRole('button', { name: 'New deadline using saved name: Café [lab]+', exact: true });
+    await use.scrollIntoViewIfNeeded();
+    assert.equal(await use.evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      return rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth &&
+        document.documentElement.scrollWidth === innerWidth && (hit === button || button.contains(hit));
+    }), true);
+    const title = B.draft.getByLabel('Title', { exact: true });
+    const subject = B.draft.getByLabel('Subject (optional)', { exact: true });
+    await title.fill('Unsaved synthetic draft');
+    await use.press('Enter');
+    await B.shelf.getByText(/Finish or clear the open planner draft/).waitFor();
+    assert.equal(await subject.inputValue(), '');
+    assert.equal(await title.inputValue(), 'Unsaved synthetic draft');
+    await title.fill('');
+    await use.press('Enter');
+    assert.equal(await subject.inputValue(), 'Café [lab]+');
+    assert.equal(await title.evaluate(input => input === document.activeElement), true);
+    assert.equal(await b.locator('#subjects-summary > li').count(), 0, 'Prefill is not Add');
+    await subject.fill('');
+    const forget = ui => ui.shelf.getByRole('button', { name: 'Forget saved name: Café [lab]+', exact: true });
+    await forget(B).press('Enter');
+    await B.shelf.getByText('Name forgotten. No deadlines were removed.', { exact: true }).waitFor();
+    await save(B, 'Café [lab]+');
+    await a.bringToFront();
+    await forget(A).press('Enter');
+    await A.shelf.getByText('This saved name changed in another tab. Nothing was forgotten.', { exact: true }).waitFor();
+    assert.deepEqual(await names(A).allTextContents(), ['<b>literal</b>', 'Café [lab]+']);
+    const writes = page => page.evaluate(() => window.shelfWrites);
+    const write = ['planner', 'put', 'saved-subject-names-v1'];
+    assert.deepEqual(await writes(a), [write]);
+    assert.deepEqual(await writes(b), [write, write, write]);
+    await A.name.fill('Unsaved name should clear');
+    const retired = await forget(A).elementHandle();
+    await a.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await a.getByText(/This tab is locked locally/).waitFor();
+    await retired.dispatchEvent('click');
+    await retired.dispose();
+    assert.equal(await A.toggle.isVisible(), false);
+    assert.equal(await a.locator('#subject-shelf-name').inputValue(), '');
+    assert.equal(await a.locator('#subject-shelf li').count(), 0);
+    assert.deepEqual(await writes(a), [write]);
+    assert.deepEqual(requests, []);
+    await context.setOffline(false);
+    await ready(a);
+    assert.equal(await A.shelf.isVisible(), false);
+    await reveal(a, A);
+    assert.deepEqual(await names(A).allTextContents(), ['<b>literal</b>', 'Café [lab]+']);
+    await a.locator('#owner-logout').press('Enter');
+    await a.getByText('Signed out.', { exact: true }).waitFor();
+    assert.equal(await A.toggle.isVisible(), false);
+    assert.equal(await a.locator('#subject-shelf li').count(), 0);
+    await a.reload();
+    await a.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+    assert.equal(await A.toggle.isVisible(), false);
+    await ready(a);
+    await reveal(a, A);
+    assert.deepEqual(await names(A).allTextContents(), ['<b>literal</b>', 'Café [lab]+']);
+    assert.deepEqual(blocked, []);
+  } finally { await context.close(); }
+}
 try {
   await witness('light');
   await witness('dark');
+  await witnessShelf('light');
+  await witnessShelf('dark');
+  console.log('Real Chromium saved subject names: offline two tabs, no lost names or stale forget, blank draft prefill only, Lock/re-auth and sign-out, 320px/200% both themes.');
   console.log('Real offline Chromium Subjects: 320px/200% both themes, literal/active search, exact earliest urgency and tie refusal, named/unassigned focus, one explicit named deadline Add, draft/filter/old rows preserved, stale and lock refusal, zero extra HTTP/storage.');
 } finally {
   await browser.close();
