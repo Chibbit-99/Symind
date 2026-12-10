@@ -52,7 +52,8 @@ export function wireGoals() {
   let initialRetryEligible = true;
   let retryOffered = false;
   let reviewVersion: string | null = null;
-  let recovery: 'conflict' | 'uncertain' | null = null;
+  let recovery: 'conflict' | 'uncertain' | 'uncertain-pause' | null = null;
+  const outcomeUncertain = () => recovery === 'uncertain' || recovery === 'uncertain-pause';
   let review: Review | null = null;
   const elapsedNotice = document.createElement('p');
   elapsedNotice.id = 'goal-planned-elapsed';
@@ -99,14 +100,14 @@ export function wireGoals() {
   window.addEventListener('pagehide', clearElapsed);
   const reflect = () => {
     retry.hidden = panel.hidden || !retryOffered;
-    retry.textContent = recovery === 'uncertain' ? 'Check saved schedule' :
+    retry.textContent = outcomeUncertain() ? 'Check saved schedule' :
       recovery === 'conflict' ? 'Reload saved goal settings' : 'Retry loading goal settings';
     if (pending && !retry.hidden) retry.setAttribute('aria-disabled', 'true');
     else retry.removeAttribute('aria-disabled');
     fields.disabled = pending || !readyForReview || !last?.sourceReady || !reviewVersion || recovery !== null;
     // Keep the initiating control focusable while its real Pause request is pending.
     pause.disabled = pending && !pausePending;
-    if (pausePending) pause.setAttribute('aria-disabled', 'true');
+    if (pausePending || recovery === 'uncertain-pause') pause.setAttribute('aria-disabled', 'true');
     else pause.removeAttribute('aria-disabled');
     pause.hidden = last?.goal?.status !== 'active';
     const showSourceAction = !panel.hidden && !pending && readyForReview && last?.sourceReady === false;
@@ -128,7 +129,7 @@ export function wireGoals() {
     if (moveFocus && hadFocus && !panel.hidden) panel.focus();
   };
   const draw = (state: State, reportedVersion: string | null, checkSaved: boolean) => {
-    const checkedUncertain = recovery === 'uncertain' && checkSaved;
+    const checkedUncertain = outcomeUncertain() && checkSaved;
     const recovered = recovery !== null && checkSaved && state.sourceReady && reportedVersion !== null;
     if (recovery === null) {
       localTime.value = state.goal?.localTime ?? '08:00';
@@ -154,14 +155,14 @@ export function wireGoals() {
         ' No weekday schedule is currently saved.';
     }
     if (recovered) status.textContent += ' Your draft was kept. Review it again before saving.';
-    else if (recovery === 'uncertain') status.textContent += ' Check saved schedule before reviewing your draft again.';
+    else if (outcomeUncertain()) status.textContent += ' Check saved schedule before reviewing your draft again.';
     else if (recovery === 'conflict') status.textContent += ' Reload saved goal settings before reviewing your draft again.';
     else if (state.sourceReady && !reviewVersion) status.textContent += ' Schedule review is unavailable. Reload before changing it.';
     readyForReview = true;
     drawElapsed();
   };
   const request = async (change?: { action: 'pause' } | Readonly<Save>, approved?: string, checkSaved = false) => {
-    if (panel.hidden || (change && pending) ||
+    if (panel.hidden || (change && pending) || (change?.action === 'pause' && recovery === 'uncertain-pause') ||
       (change?.action === 'save' && (!readyForReview || recovery !== null || !approved || approved !== reviewVersion))) return;
     clearReview(true);
     const ticket = ++version;
@@ -169,10 +170,13 @@ export function wireGoals() {
     pausePending = change?.action === 'pause';
     pauseFocusHash = pausePending && document.activeElement === pause ? location.hash : null;
     let handoffPauseFocus = false;
+    let handoffPauseRecovery = false;
     let transient = true;
-    // Before an HTTP response, a failed Save may already have reached the
-    // Worker; a 503 can also arrive after the update. Offer a read, not a repeat.
-    let unconfirmedSave = change?.action === 'save';
+    // A transport failure or 503 can arrive after a mutation. Verify the
+    // current state with an explicit read rather than replaying the action.
+    let unconfirmed = change?.action;
+    const pauseFocusHeld = () => pausePending && pauseFocusHash === location.hash &&
+      document.activeElement === pause && document.hasFocus() && !document.hidden;
     if (retryOffered) status.textContent = 'Checking goal settings…';
     readyForReview = false;
     clearElapsed();
@@ -184,7 +188,7 @@ export function wireGoals() {
         }, body: JSON.stringify(change),
       } : { cache: 'no-store' });
       transient = response.status === 429 || response.status === 503;
-      unconfirmedSave = change?.action === 'save' && response.status === 503;
+      unconfirmed = response.status === 503 || (change?.action === 'pause' && response.ok) ? change?.action : undefined;
       if (change?.action === 'save' && response.status === 412) {
         if (ticket === version) {
           recovery = 'conflict';
@@ -197,9 +201,9 @@ export function wireGoals() {
       if (!response.ok) throw new Error(response.status === 400 ? 'Use a valid time and time zone, such as Australia/Sydney.' :
         response.status === 409 ? 'Save an approved Canvas feed first.' : 'Goal settings are unavailable.');
       const state: State = await response.json();
+      unconfirmed = undefined;
       if (ticket === version) {
-        const shouldHandoffPause = pausePending && state.goal?.status === 'paused' && pauseFocusHash === location.hash &&
-          document.activeElement === pause && document.hasFocus() && !document.hidden;
+        const shouldHandoffPause = state.goal?.status === 'paused' && pauseFocusHeld();
         const returned = response.headers.get(goalReviewHeader);
         const usable = returned && /^v1\.[1-9][0-9]{0,15}\.(none|[1-9][0-9]{0,15})$/.test(returned) ? returned : null;
         draw(state, usable, checkSaved);
@@ -208,11 +212,14 @@ export function wireGoals() {
       }
     } catch (error) {
       if (ticket === version) {
-        if (unconfirmedSave) {
-          recovery = 'uncertain';
+        if (unconfirmed) {
+          recovery = unconfirmed === 'pause' ? 'uncertain-pause' : 'uncertain';
           retryOffered = true;
           reviewVersion = null;
-          status.textContent = 'Could not confirm whether the schedule was saved. Your draft was kept. Check saved schedule before reviewing again.';
+          handoffPauseRecovery = unconfirmed === 'pause' && pauseFocusHeld();
+          status.textContent = unconfirmed === 'pause' ?
+            'Could not confirm whether the schedule was paused. It may still be active. Your draft was kept. Check saved schedule before trying again.' :
+            'Could not confirm whether the schedule was saved. Your draft was kept. Check saved schedule before reviewing again.';
         } else {
           retryOffered = !change && transient && (recovery !== null || (initialRetryEligible && last === null));
           if (!retryOffered) initialRetryEligible = false;
@@ -230,6 +237,7 @@ export function wireGoals() {
         reflect();
         if (heldRetry && retry.hidden && !panel.hidden) status.focus({ preventScroll: true });
         const active = document.activeElement;
+        if (handoffPauseRecovery && !retry.hidden && active === pause) retry.focus();
         if (handoffPauseFocus && !panel.hidden && (active === pause || active === document.body)) {
           (fields.disabled ? panel : submit).focus();
         }
@@ -323,7 +331,9 @@ export function wireGoals() {
     if (!retryOffered || retry.hidden || !retry.isConnected || panel.hidden || pending || document.hidden) return;
     void request(undefined, undefined, recovery !== null);
   });
-  document.addEventListener('symind-canvas-settings', () => { void request(); });
+  document.addEventListener('symind-canvas-settings', () => {
+    if (recovery !== 'uncertain-pause') void request();
+  });
   return (show: boolean) => {
     version++;
     panel.hidden = !show;
