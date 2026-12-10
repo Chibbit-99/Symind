@@ -1,4 +1,5 @@
 """Find one native Chrome toolbar button on the disposable proof display."""
+from collections import Counter
 import ctypes as c
 import os
 from pathlib import Path
@@ -53,12 +54,19 @@ def native_click(binary, profile, title, click):
 
     def owner(window):
         actual, count, after, fmt, data = UL(), UL(), UL(), I(), P()
-        result = prop(d, window, pid_atom, 0, 1, 0, 6, c.byref(actual), c.byref(fmt),
+        # Request any type to distinguish absent from malformed. Only one
+        # complete CARDINAL still counts as a PID.
+        result = prop(d, window, pid_atom, 0, 1, 0, 0, c.byref(actual), c.byref(fmt),
                       c.byref(count), c.byref(after), c.byref(data))
         try:
-            if result == 0 and data and actual.value == 6 and fmt.value == 32 and count.value == 1 and not after.value:
-                return c.cast(data, c.POINTER(UL))[0]
-            return None
+            if result != 0:
+                return None, "pid-read-failed"
+            if actual.value == 0:
+                return None, "pid-absent"
+            if not (data and actual.value == 6 and fmt.value == 32 and count.value == 1 and not after.value):
+                return None, "pid-malformed"
+            value = c.cast(data, c.POINTER(UL))[0]
+            return (value, "pid-typed") if 1 < value <= 0x7fffffff else (None, "pid-invalid")
         finally:
             if data:
                 free(data)
@@ -77,41 +85,54 @@ def native_click(binary, profile, title, click):
             if data:
                 free(data)
 
-    def owned_process(pid):
-        if not pid or pid <= 1:
-            return False
+    def process_receipt(pid):
         proc = Path("/proc") / str(pid)
         try:
-            cmds = (proc / "cmdline").read_bytes().split(b"\0")
-            return (proc.stat().st_uid == os.getuid() and (proc / "exe").resolve() == binary
-                    and os.fsencode("--user-data-dir=" + str(profile)) in cmds
-                    and not any(a in cmds for a in (b"--no-sandbox", b"--disable-seccomp-filter-sandbox")))
+            if proc.stat().st_uid != os.getuid():
+                return "uid-mismatch"
         except OSError:
-            return False
+            return "proc-stat-failed"
+        try:
+            if (proc / "exe").resolve(strict=True) != binary:
+                return "exe-mismatch"
+        except OSError:
+            return "exe-unreadable"
+        try:
+            cmds = (proc / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            return "cmdline-unreadable"
+        if os.fsencode("--user-data-dir=" + str(profile)) not in cmds:
+            return "profile-mismatch"
+        if any(a in cmds for a in (b"--no-sandbox", b"--disable-seccomp-filter-sandbox")):
+            return "forbidden-flag"
+        return "owned"
 
     names = {value.encode("utf-8") for value in (title, title + " - Google Chrome for Testing", title + " - Google Chrome")}
     windows = []
     # Authenticated Xvfb is deliberately unmanaged: only a direct root
     # client can also satisfy the exact XQueryPointer child check below.
     roots = children()
-    mapped = owned = titled = exact_title = 0
+    mapped = titled = exact_title = 0
+    receipts = Counter()
     for window in roots:
         state = Attr()
         if not attrs(d, window, c.byref(state)) or state.map_state != 2:
             continue
         mapped += 1
-        pid = owner(window)
-        if not owned_process(pid):
-            continue
-        owned += 1
         label_bytes = name(window)
         titled += bool(label_bytes)
-        if label_bytes not in names:
-            continue
-        exact_title += 1
-        windows.append((window, pid))
+        title_matches = label_bytes in names
+        exact_title += title_matches
+        pid, pid_receipt = owner(window)
+        receipts[pid_receipt] += 1
+        if pid is not None:
+            receipt = process_receipt(pid)
+            receipts[receipt] += 1
+            if receipt == "owned" and title_matches:
+                windows.append((window, pid))
+    counts = ", ".join(f"{key}={count}" for key, count in sorted(receipts.items()))
     demand(len(windows) == 1, "one owned visible Chrome A window not found "
-           f"(root={len(roots)}, mapped={mapped}, owned={owned}, titled={titled}, exact-title={exact_title})")
+           f"(root={len(roots)}, mapped={mapped}, titled={titled}, exact-title={exact_title}; {counts})")
     window, pid = windows[0]
     bind(x, "XSetInputFocus", I, P, UL, I, UL)(d, window, 2, 0)
     sync(d, 0)
@@ -223,7 +244,7 @@ def native_click(binary, profile, title, click):
     state = Attr()
 
     def current_window():
-        return (owner(window) == pid and owned_process(pid) and name(window) in names
+        return (owner(window)[0] == pid and process_receipt(pid) == "owned" and name(window) in names
                 and attrs(d, window, c.byref(state)) and state.map_state == 2 and focused())
 
     demand(current_window(), "native Chrome window changed before pointer delivery")
