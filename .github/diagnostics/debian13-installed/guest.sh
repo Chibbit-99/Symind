@@ -194,20 +194,70 @@ renderer_descends_from() {
   return 1
 }
 
+# Check NUL-delimited argv before forking readlink. In the disposable guest
+# this polls for the exact renderer token only; it never logs any argument.
+renderer_arg_matches() {
+  local arg
+  while IFS= read -r -d '' arg; do
+    if [[ "$arg" == --type=renderer ]]; then return 0; fi
+  done 2>/dev/null < "$1"
+  return 1
+}
+
+proc_start_ticks() {
+  local row rest
+  local -a fields
+  IFS= read -r row 2>/dev/null < "$1/stat" || return 1
+  # Strip through the final ')' of comm, which itself may contain ')'.
+  rest=${row##*) }
+  [[ "$rest" != "$row" ]] || return 1
+  read -r -a fields <<<"$rest"
+  [[ "${fields[19]:-}" =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "${fields[19]}"
+}
+
 has_renderer() {
-  local launcher=$1 path pid
+  local launcher=$1 path pid exe start after bits
   for path in /proc/[0-9]*; do
+    renderer_arg_matches "$path/cmdline" || continue
     pid=${path#/proc/}
-    [[ "$(readlink "$path/exe" 2>/dev/null || true)" == "$runtime/electron" && -r "$path/status" ]] || continue
-    grep -qzFx -- '--type=renderer' "$path/cmdline" 2>/dev/null || continue
+    # Arg identity is diagnostic only. Retain the exact executable, renderer,
+    # ancestry, forbidden-args, UID and kernel sandbox requirements below.
+    if ! renderer_descends_from "$pid" "$launcher"; then continue; fi
+    owned_renderer_arg_seen=1
+    start=$(proc_start_ticks "$path") || { renderer_proc_gone=1; continue; }
+    if ! exe=$(readlink -v -- "$path/exe" 2>&1); then
+      case "$exe" in
+        *'Permission denied'*|*'Operation not permitted'*) renderer_exe_denied=1 ;;
+        *'No such file or directory'*) renderer_proc_gone=1 ;;
+        *) renderer_exe_unreadable=1 ;;
+      esac
+      continue
+    fi
+    if [[ "$exe" != "$runtime/electron" ]]; then renderer_exe_other=1; continue; fi
     exact_renderer_seen=1
-    if renderer_descends_from "$pid" "$launcher"; then owned_renderer_seen=1; fi
-    if grep -zEq -- '^--(no-sandbox|disable-setuid-sandbox)(=|$)' "$path/cmdline" 2>/dev/null; then return 1; fi
-    awk -v inherited="$baseline_filters" '/^Uid:/ {uid=($2==1000 && $3==1000)} /^NoNewPrivs:/ {nnp=($2==1)}
+    owned_renderer_seen=1
+    if grep -zEq -- '^--(no-sandbox|disable-setuid-sandbox)(=|$)' "$path/cmdline" 2>/dev/null; then
+      renderer_bad_flag=1
+      return 1
+    fi
+    bits=$(awk -v inherited="$baseline_filters" '/^Uid:/ {uid=($2==1000 && $3==1000)} /^NoNewPrivs:/ {nnp=($2==1)}
          /^Seccomp:/ {seccomp=($2==2)} /^Seccomp_filters:/ {filters=($2>inherited)}
-         END { exit !(uid && nnp && seccomp && filters) }' "$path/status" 2>/dev/null || continue
-    # Keep the original ancestry check at the sandbox acceptance point.
-    if renderer_descends_from "$pid" "$launcher"; then owned_renderer_seen=1; return 0; fi
+         END { printf "%d%d%d%d", uid, nnp, seccomp, filters }' "$path/status" 2>/dev/null) || continue
+    after=$(proc_start_ticks "$path") || { renderer_proc_gone=1; continue; }
+    if [[ "$after" != "$start" ]]; then renderer_proc_gone=1; continue; fi
+    renderer_sandbox_bits=$bits
+    [[ "$bits" == 1111 ]] || continue
+    # Repeat exact executable/type, forbidden argv and ancestry after the
+    # positive sample; do not accept an ambiguous/reused process identity.
+    [[ "$(readlink -- "$path/exe" 2>/dev/null || true)" == "$runtime/electron" ]] || continue
+    renderer_arg_matches "$path/cmdline" || continue
+    if grep -zEq -- '^--(no-sandbox|disable-setuid-sandbox)(=|$)' "$path/cmdline" 2>/dev/null; then
+      renderer_bad_flag=1
+      return 1
+    fi
+    if renderer_descends_from "$pid" "$launcher" &&
+       [[ "$(proc_start_ticks "$path" || true)" == "$start" ]]; then return 0; fi
   done
   return 1
 }
@@ -262,7 +312,16 @@ for version in 0.0.1 0.0.2; do
   sandbox=0
   exact_renderer_seen=0
   owned_renderer_seen=0
+  owned_renderer_arg_seen=0
+  renderer_exe_denied=0
+  renderer_proc_gone=0
+  renderer_exe_unreadable=0
+  renderer_exe_other=0
+  renderer_bad_flag=0
+  renderer_sandbox_bits=none
+  renderer_polls=0
   for ((n=0; n<2000; n++)); do
+    renderer_polls=$((renderer_polls + 1))
     if has_renderer "$launch"; then sandbox=1; break; fi
     kill -0 "$launch" 2>/dev/null || break
     sleep 0.015
@@ -287,6 +346,7 @@ for version in 0.0.1 0.0.2; do
   fi
   if [[ -n "$failure" ]]; then
     details=$(electron_failure_flags "$electron_log")
+    say "guest-electron-proc version=$version polls=$renderer_polls ownedArg=$owned_renderer_arg_seen exeDenied=$renderer_exe_denied gone=$renderer_proc_gone exeUnreadable=$renderer_exe_unreadable exeOther=$renderer_exe_other forbidden=$renderer_bad_flag bitsUidNnpSeccompFilters=$renderer_sandbox_bits"
     say "guest-electron-diagnostic version=$version exit=$launch_rc exactRenderer=$exact_renderer_seen ownedRenderer=$owned_renderer_seen sandbox=$sandbox marker=$marker original=$original_exists recovered=$recovered_exists $details"
     say "FAIL $failure rc=$failure_rc"
     exit "$failure_rc"
