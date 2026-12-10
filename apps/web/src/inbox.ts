@@ -12,7 +12,9 @@ export function wireInbox() {
   const status = document.getElementById('inbox-status');
   const refresh = document.querySelector<HTMLButtonElement>('#inbox-refresh');
   const more = document.querySelector<HTMLButtonElement>('#inbox-more');
-  if (!panel || !list || !status || !refresh || !more) return (_signedIn: boolean) => {};
+  if (!panel || !list || !status || !refresh || !more) {
+    return { show: (_signedIn: boolean) => {}, findVisibleUpdate: (_sourceHref: string) => false };
+  }
   return mountInbox(panel, nav, list, status, refresh, more);
 }
 
@@ -51,6 +53,7 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
   let locked = false;
   let loaded = false;
   let rows: HTMLLIElement[] = [];
+  const sourceHrefByRow = new WeakMap<HTMLLIElement, string>();
   let unreadOnly = false;
   let query = '';
   let badgeCurrent = false;
@@ -105,6 +108,20 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
   }
 
   const canFilter = () => Boolean(session && !panel.hidden && !locked && loaded);
+  // Join existing loaded views only. An exact link can identify a source,
+  // not a run or an alert outside the current Inbox. Never change the filters.
+  const findVisibleUpdate = (sourceHref: string) => {
+    if (!canFilter() || !badgeCurrent || document.hidden) return false;
+    const linked = rows.filter(row => sourceHrefByRow.get(row) === sourceHref);
+    const row = linked.length === 1 ? linked[0] : undefined;
+    if (!row || !list.contains(row)) return false;
+    const heading = row.querySelector('h3');
+    if (!heading || !heading.getClientRects().length) return false;
+    location.hash = panel.id;
+    heading.tabIndex = -1;
+    heading.focus();
+    return true;
+  };
   const applyFilters = () => {
     list.replaceChildren(...rows.filter(matches));
     reflectFilter();
@@ -167,6 +184,7 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
       if (url.protocol === 'https:') {
         const link = document.createElement('a');
         link.href = url.href;
+        sourceHrefByRow.set(item, link.href);
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
         link.textContent = 'Open in Canvas';
@@ -285,7 +303,7 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
   controls(false);
   refresh.addEventListener('click', () => void load());
   more.addEventListener('click', () => void load(true));
-  return (signedIn: boolean) => {
+  const show = (signedIn: boolean) => {
     session?.abort();
     session = signedIn ? new AbortController() : null;
     panel.hidden = !signedIn;
@@ -295,4 +313,5 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
     controls(false);
     if (signedIn) void load();
   };
+  return { show, findVisibleUpdate };
 }
