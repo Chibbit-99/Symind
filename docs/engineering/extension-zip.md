@@ -96,3 +96,22 @@ independent `unzip` on the ZIP it just generated. Neither these static checks
 nor the separate DOM smoke load the extension into branded Chrome or verify
 its toolbar grant. Keep the manual result separate; there is no Chrome Web
 Store publication step.
+
+## Verified Linux toolbar result
+
+The [hosted native run](https://github.com/Chibbit-99/Symind/actions/runs/48499634401/job/148990434312) on 2026-12-10 verified the exact
+five-file ZIP (`3f2072369868d448dd44f6f8e21deae81b2085b0167110e1cb37ee2fe64fa580`)
+in sandboxed Linux Chrome for Testing `160.0.8195.19`. The disposable
+profile and synthetic pages contained no student or personal data. The
+test found the owned extension toolbar button and clicked it through
+native X11 input. Neither tab on the same origin was granted access
+before the click; only the selected tab gained access afterward.
+Closing that tab and reopening the same URL did not inherit the grant.
+
+The actual toolbar popup began blank. Pointer input scoped to that live
+popup selected **Preview selection**, showing only the synthetic
+selection and a link without its query or fragment. **Clear preview**
+removed the result. The separate diagnostic branch did not change the
+packager or extension files on `main`. This result does not verify
+Windows or macOS, publish the extension, or validate account pairing,
+capture upload or the offline queue.

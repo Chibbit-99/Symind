@@ -184,7 +184,7 @@ Engineering note: the synthetic extension DOM/privacy smoke uses one bounded 40-
 - [x] Build the [self-deployment Worker ZIP](docs/engineering/worker-zip.md) with compiled assets, D1 migrations, a sanitized template and setup instructions. Verify the extracted ZIP in local Wrangler with synthetic data; cloud setup and publication remain separate.
 - [x] Verify a packaged local D1 migration and separate pre-upgrade checkpoint recovery using synthetic data. The [owner runbook](docs/engineering/owner-worker-runbook.md) distinguishes code rollback from hosted D1 recovery; hosted setup is not verified.
 - [x] Build and independently extract the [Chrome selection preview ZIP](docs/engineering/extension-zip.md), with `manifest.json` at the archive root. No Chrome Web Store publishing.
-- [ ] Load the extracted ZIP into a fresh Chrome profile as an unpacked extension and verify the actual toolbar action and temporary tab permission with synthetic content.
+- [x] Load the extracted ZIP into a fresh Chrome profile as an unpacked extension and verify the actual toolbar action and temporary tab permission with synthetic content. [Verified in sandboxed Linux Chrome](docs/engineering/extension-zip.md#verified-linux-toolbar-result); shipping and offline capture sync are separate.
 - [ ] Add a GitHub Actions release workflow with a deliberate owner-approved version gate. Publish the verified desktop packages, Worker ZIP, extension ZIP, and SHA-256 checksums under **GitHub Releases**, not only as CI artifacts or a tag. Do not publish anything on normal pushes/PRs, and never deploy the Worker from the workflow.
 
 ## Later, after the personal pilot
