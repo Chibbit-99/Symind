@@ -364,7 +364,11 @@ try {
   await lockedPreviewNext.dispatchEvent('click');
   await lockedPreviewCopy.dispatchEvent('click');
   assert.equal(await previewRows.count(), 0);
-  assert.equal(await deadline.inputValue(), '');
+  const lockedDraft = a.locator('#draft-form');
+  assert.equal(await lockedDraft.isHidden(), true);
+  assert.equal(await lockedDraft.locator('input[name="title"]').isDisabled(), true);
+  assert.equal(await lockedDraft.locator('input[name="title"]').inputValue(), '');
+  assert.equal(await lockedDraft.locator('input[name="due"]').inputValue(), '');
   assert.equal(await search(a).isVisible(), false);
   assert.equal(await a.locator('#calendar-saved-search').inputValue(), '');
   assert.equal(await rows(a).count(), 0);
