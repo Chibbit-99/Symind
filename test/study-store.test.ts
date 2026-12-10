@@ -315,6 +315,82 @@ test('SQLite restore CLI rebuilds a missing search index without modifying the b
   } finally { rmSync(folder, { recursive: true, force: true }); }
 });
 
+test('verify-json checks portable CLI exports read-only and reports only a fixed result', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'symind-verify-json-'));
+  const scratch = join(folder, 'temporary files');
+  mkdirSync(scratch);
+  const cli = fileURLToPath(new URL('../scripts/study-archive.mjs', import.meta.url));
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], {
+    cwd: folder, encoding: 'utf8', timeout: 10_000,
+    env: { ...process.env, TMPDIR: scratch, TMP: scratch, TEMP: scratch },
+  });
+  const input = join(folder, 'Local archive.sqlite');
+  const empty = join(folder, 'Empty archive.sqlite');
+  const good = join(folder, 'Portable notes café.json');
+  const goodEmpty = join(folder, 'Portable empty.json');
+  const badJson = join(folder, 'Private malformed.json');
+  const duplicate = join(folder, 'Private duplicate.json');
+  const invalidUtf8 = join(folder, 'Private invalid UTF-8.json');
+  const oversized = join(folder, 'Private oversized.json');
+  const target = join(folder, 'No recovered file.sqlite');
+  try {
+    const store = openStudyStore(input);
+    try {
+      store.create({ title: 'Synthetic private title', body: 'Synthetic private body 藻類 café' });
+    } finally { store.close(); }
+    openStudyStore(empty).close();
+    for (const [database, file] of [[input, good], [empty, goodEmpty]]) {
+      const exported = run('export', database, file);
+      assert.equal(exported.status, 0, exported.error?.message);
+    }
+    const document = JSON.parse(readFileSync(good, 'utf8'));
+    assert.equal(document.notes.length, 1);
+    const note = document.notes[0];
+    writeFileSync(badJson, '{"private":"Synthetic invalid content"');
+    writeFileSync(duplicate, JSON.stringify({ ...document, notes: [note, { ...note, id: note.id.toUpperCase() }] }));
+    writeFileSync(invalidUtf8, Buffer.concat([Buffer.from('{"invalid":"'), Buffer.from([0xc3, 0x28]), Buffer.from('"}')]));
+    writeFileSync(oversized, '');
+    truncateSync(oversized, 16 * 1024 * 1024 + 1);
+    const link = join(folder, 'Portable symlink.json');
+    if (process.platform !== 'win32') symlinkSync(good, link);
+    const stable = [input, empty, good, goodEmpty, badJson, duplicate, invalidUtf8];
+    const bytes = stable.map(file => readFileSync(file));
+    const tree = readdirSync(folder).sort();
+
+    for (const file of [good, goodEmpty]) {
+      const verified = run('verify-json', file);
+      assert.equal(verified.status, 0, verified.error?.message);
+      assert.equal(verified.stdout, 'Portable Symind notes export verified. No restore was performed.\n');
+      assert.equal(verified.stderr, '');
+    }
+
+    const reject = (...args: string[]) => {
+      const refused = run('verify-json', ...args);
+      assert.equal(refused.status, 1, refused.error?.message);
+      assert.equal(refused.stdout, '');
+      assert.equal(refused.stderr, 'Symind archive: Could not verify a portable Symind notes export.\n');
+    };
+    for (const path of [badJson, duplicate, invalidUtf8, oversized, input, folder, 'Portable empty.json',
+      join(folder, 'Missing.json'), 'https://portable-fixture.invalid/notes.json']) reject(path);
+    reject();
+    reject(good, target);
+    if (process.platform === 'win32') {
+      // Local shapes only: never direct the fixture at a real UNC/SMB endpoint.
+      assert.match(good, /^[A-Za-z]:[\\/]/);
+      reject(good.slice(2)); // Root-relative path to the synthetic file.
+      reject(good.slice(0, 2) + 'Portable empty.json'); // Drive-relative in our scratch cwd.
+      reject(good + ':synthetic-stream'); // Windows alternate data stream.
+    } else {
+      reject(link);
+      reject('C:synthetic-relative.json');
+    }
+    assert.equal(existsSync(target), false);
+    assert.deepEqual(readdirSync(folder).sort(), tree);
+    assert.deepEqual(readdirSync(scratch), []);
+    assert.deepEqual(stable.map(file => readFileSync(file)), bytes);
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
 test('verify-backup checks only an exact detached SQLite archive and never writes source, destination or temporary files', () => {
   const root = mkdtempSync(join(tmpdir(), 'symind-verify-backup-'));
   const emptyTemp = join(root, 'empty-temp');

@@ -1,11 +1,13 @@
+import { isAbsolute } from 'node:path';
 import { desktopArchivePath } from '../apps/desktop/src/archive-path.mjs';
-import { archiveFileOperation, isArchiveCommand } from '../apps/desktop/src/archive-files.mjs';
+import { archiveFileOperation, isArchiveCommand, portablePreflight } from '../apps/desktop/src/archive-files.mjs';
 import { verifyStudyBackup } from '../apps/desktop/src/study-store.mjs';
 
 const usage = `Symind local archive tools (Node.js 24)
   node scripts/study-archive.mjs path
   node scripts/study-archive.mjs backup <archive.sqlite> <new-folder>
   node scripts/study-archive.mjs verify-backup <detached-backup.sqlite>
+  node scripts/study-archive.mjs verify-json <notes.json>
   node scripts/study-archive.mjs export <archive.sqlite> <new-notes.json>
   node scripts/study-archive.mjs restore-sqlite <backup.sqlite> <new-archive.sqlite>
   node scripts/study-archive.mjs restore-json <notes.json> <new-archive.sqlite>
@@ -27,6 +29,21 @@ function main(args) {
     if (args.length !== 2) throw new Error('Provide exactly one absolute detached backup path.');
     const count = verifyStudyBackup(input);
     console.log(`SQLite backup verified: ${count} recoverable note(s). No restore was performed.`);
+    return;
+  }
+  if (command === 'verify-json') {
+    try {
+      if (args.length !== 2 || !isAbsolute(input) ||
+        (process.platform === 'win32' && (!/^[A-Za-z]:[\\/]/.test(input) || input.slice(2).includes(':')))) {
+        throw new Error();
+      }
+      // Use the same bounded read and validation as desktop restore preflight.
+      // The internal digest is only for binding a later restore, not CLI output.
+      archiveFileOperation(portablePreflight, input);
+    } catch {
+      throw new Error('Could not verify a portable Symind notes export.');
+    }
+    console.log('Portable Symind notes export verified. No restore was performed.');
     return;
   }
   if (args.length !== 3 || !isArchiveCommand(command)) {

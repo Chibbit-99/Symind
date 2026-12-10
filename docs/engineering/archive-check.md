@@ -1,4 +1,6 @@
-# Check an offline Symind SQLite backup
+# Check local Symind archive copies
+
+## Check an offline Symind SQLite backup
 
 Use Node.js 24 and a detached SQLite backup made by Symind's backup command.
 Choose a closed, ordinary file on a private local disk. Do not point this
@@ -25,3 +27,22 @@ authentication/signature check, verification of the existing search index,
 or a substitute for actually restoring into a new archive and testing search.
 An idle live archive can look like a detached backup. This check cannot
 protect against concurrent or hostile writers. Leave the backup in a private location; backup files themselves are not encrypted.
+
+## Check a portable notes JSON export
+
+Use Node.js 24 and the absolute path to a stable, private file from Symind's
+notes export. Use a local disk, not a shared or mapped network location.
+
+```text
+node scripts/study-archive.mjs verify-json "/absolute/private/notes.json"
+```
+
+This uses the same bounded validation as desktop restore preflight. It checks
+UTF-8, the supported export format, and its note records (up to 16 MiB).
+The command takes no destination, opens no archive, and reports only whether
+the check passed. It does not print note contents, paths, or the file digest,
+and does not upload anything.
+
+A pass means the selected file has a supported format. It does not certify
+who produced it, perform a restore, or test search. Restoring into a new
+archive is a separate command. The JSON export is not encrypted.
