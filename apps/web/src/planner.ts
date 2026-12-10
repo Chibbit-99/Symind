@@ -1574,6 +1574,16 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     status.textContent = 'Subject filled in. Enter a title and review the due date. Use Add draft to save.';
     titleInput.focus();
     return '';
+  }, (reviewed, day) => {
+    if (panel.hidden || document.visibilityState !== 'visible') return '';
+    const today = localDay(new Date());
+    if (day !== today) return 'The local date changed. Find the deadline from the current manual list instead.';
+    if (renameName.value !== '') return 'Finish or clear the subject name draft before finding a deadline.';
+    const current = summarizeManualSubjects(tasks, today).find(group => group.subject === (reviewed.subject || null))?.earliestTask;
+    if (!current || current.id !== reviewed.id || current.title !== reviewed.title || current.dueDate !== reviewed.dueDate) {
+      return 'The earliest deadline for this subject changed. Use the current manual list.';
+    }
+    return findDisplayedDeadline(current);
   });
   const slot = wireStudySlot(panel, proposal => studyBlocks?.prepare(proposal) ?? 'unavailable');
   const prep = wireDeadlinePrepPlan(panel, proposal => {
@@ -1918,7 +1928,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       const full = tasks.length >= MAX_DRAFTS ? ' Remove a draft to make room.' : '';
       setCapacity(draftCapacity, `Manual deadlines in this browser: ${tasks.length} of ${MAX_DRAFTS} saved, ` +
         `including completed and snoozed. Last loaded count.${full}`);
-      subjectsSummary?.draw(summarizeManualSubjects(tasks, today));
+      subjectsSummary?.draw(summarizeManualSubjects(tasks, today), today);
     }
     const subjectNames = new Set(tasks.map(task => task.subject).filter(Boolean));
     if (preserveFilter && subject) subjectNames.add(subject);

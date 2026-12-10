@@ -57,6 +57,7 @@ async function witness(colorScheme) {
     ['Current notes', 'Café [lab]+'],
     ['Finished notes', 'CAFÉ archive'],
     ['Named notes', 'No subject assigned'],
+    ['Current notes', 'No subject assigned'],
     ['Unassigned notes', ''],
   ]) {
     await title.fill(name);
@@ -191,7 +192,80 @@ async function witness(colorScheme) {
   assert.deepEqual(requests.slice(prior), []);
   assert.deepEqual(await page.evaluate(() => globalThis.subjectFindStorageCalls), []);
 
+  const navigation = page.locator('#subjects-navigation-status');
+  const earliest = list.getByRole('button', { name: 'Find earliest deadline for subject: Café [lab]+', exact: true });
+  const exactRows = await page.evaluate(() => globalThis.readSyntheticSubjectRows());
+  const exactDeadline = exactRows.find(row => row.title === 'Current notes' && row.subject === 'Café [lab]+');
+  const duplicate = exactRows.find(row => row.title === 'Current notes' && row.subject === 'No subject assigned');
+  assert.ok(exactDeadline?.id && duplicate?.id && exactDeadline.id !== duplicate.id);
+  const target = page.locator('[data-deadline-row="' + exactDeadline.id + '"]');
+  const otherRow = page.locator('[data-deadline-row="' + duplicate.id + '"]');
+  await page.evaluate(scheme => {
+    document.documentElement.style.fontSize = '200%';
+    if (scheme === 'dark') document.documentElement.style.fontFamily = 'DejaVu Sans';
+  }, colorScheme);
+  await find.fill('[lab]+');
+  await list.getByText('Earliest active deadline: 2027-03-13 · Current notes', { exact: true }).waitFor();
+  const untouched = [await plannerFilter.inputValue(), await find.inputValue(), await title.inputValue(), await subject.inputValue()];
+  await list.getByRole('button', { name: 'New deadline in subject: Café [lab]+', exact: true }).focus();
+  await page.keyboard.press('Tab');
+  assert.equal(await earliest.evaluate(el => el === document.activeElement && el.matches(':focus-visible')), true);
+  await earliest.scrollIntoViewIfNeeded();
+  assert.equal(await earliest.evaluate(el => {
+    const b = el.getBoundingClientRect();
+    return b.left >= 0 && b.right <= innerWidth &&
+      el.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)) &&
+      document.documentElement.scrollWidth <= innerWidth;
+  }), true);
+  await page.keyboard.press('Enter');
+  assert.equal(await target.evaluate(row => document.activeElement === row), true);
+  assert.equal(await otherRow.evaluate(row => document.activeElement === row), false);
+  assert.deepEqual([await plannerFilter.inputValue(), await find.inputValue(), await title.inputValue(), await subject.inputValue()],
+    untouched);
+  await plannerFilter.selectOption('No subject assigned');
+  await earliest.press('Enter');
+  assert.equal(await navigation.textContent(), 'This deadline is hidden by your manual planner filters or search.');
+  assert.equal(await earliest.evaluate(el => el === document.activeElement), true);
+  assert.equal(await plannerFilter.inputValue(), 'No subject assigned');
+  await plannerFilter.selectOption('');
+  await earliest.press('Enter');
+  assert.equal(await target.evaluate(row => document.activeElement === row), true);
+  await page.keyboard.press('Tab');
+  const editTarget = page.locator('[data-edit-draft="' + exactDeadline.id + '"]');
+  assert.equal(await editTarget.evaluate(button => document.activeElement === button), true);
+  await page.keyboard.press('Enter');
+  const activeEdit = page.getByRole('form', { name: 'Edit a manual deadline', exact: true });
+  await activeEdit.getByLabel('Title', { exact: true }).fill('Unsaved target edit stays');
+  await earliest.press('Enter');
+  assert.equal(await navigation.textContent(), 'Finish what you are doing in the manual planner before finding a deadline.');
+  assert.equal(await activeEdit.getByLabel('Title', { exact: true }).inputValue(), 'Unsaved target edit stays');
+  assert.equal(await earliest.evaluate(el => el === document.activeElement), true);
+  await activeEdit.getByRole('button', { name: 'Cancel edit', exact: true }).press('Enter');
+
+  await page.clock.setFixedTime(new Date('2027-03-11T12:00:00Z'));
+  await earliest.press('Enter');
+  assert.equal(await navigation.textContent(), 'The local date changed. Find the deadline from the current manual list instead.');
+  assert.equal(await earliest.evaluate(el => el === document.activeElement), true);
+  await page.clock.setFixedTime(new Date('2027-03-10T12:00:00Z'));
+  const oldEarliest = await earliest.elementHandle();
   await find.fill('NO SUBJECT ASSIGNED');
+  const tied = list.getByRole('listitem').filter({
+    has: page.getByRole('heading', { name: 'Subject: No subject assigned', exact: true }),
+  });
+  assert.equal(await tied.getByText('Earliest active deadline: 2027-03-13 · 2 active deadlines share this date.',
+    { exact: true }).count(), 1);
+  assert.equal(await tied.getByRole('button', { name: /^Find earliest deadline/ }).count(), 0);
+  assert.equal(await list.getByRole('button', { name: 'Find earliest deadline for unassigned deadlines', exact: true }).count(), 1);
+  await oldEarliest.evaluate(button => button.click());
+  await oldEarliest.dispose();
+  assert.equal(await find.evaluate(el => el === document.activeElement), true);
+  assert.deepEqual(await page.evaluate(() => globalThis.subjectFindStorageCalls), []);
+  assert.deepEqual(requests.slice(prior), []);
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '';
+    document.documentElement.style.fontFamily = '';
+  });
+
   assert.deepEqual(await headings(), original.filter(name => name.toLowerCase().includes('no subject assigned')));
   const named = list.getByRole('button', { name: 'Show deadlines for subject: No subject assigned', exact: true });
   const unassigned = list.getByRole('button', { name: 'Show unassigned deadlines', exact: true });
@@ -203,7 +277,6 @@ async function witness(colorScheme) {
   assert.equal(await title.inputValue(), 'Unsaved synthetic draft');
   assert.equal(await subject.inputValue(), 'Still editing');
 
-  const navigation = page.locator('#subjects-navigation-status');
   const matches = page.locator('#draft-search');
   const due = page.getByRole('button', { name: 'Due today only', exact: true });
   const rename = page.getByRole('form', { name: 'Rename a manual subject', exact: true });
@@ -382,7 +455,7 @@ async function witness(colorScheme) {
   assert.deepEqual(await filterState(), initialFilters);
   assert.deepEqual(await ops(), []);
   const priorRows = await saved();
-  assert.equal(priorRows.length, 4);
+  assert.equal(priorRows.length, 5);
   await title.fill('Synthetic subject deadline through explicit Add');
   await draftDate.fill('2027-03-14');
   await add.press('Enter');
@@ -397,12 +470,15 @@ async function witness(colorScheme) {
   assert.deepEqual(await filterState(), initialFilters);
 
   const droppedShortcut = await newDeadline.elementHandle();
+  const droppedEarliest = await earliest.elementHandle();
   assert.ok(droppedShortcut);
   await newDeadline.press('Enter');
   assert.equal(await subject.inputValue(), label);
   await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
   await droppedShortcut.evaluate(button => button.click());
   await droppedShortcut.dispose();
+  await droppedEarliest.evaluate(button => button.click());
+  await droppedEarliest.dispose();
   assert.equal(await page.locator('#draft-form [name=subject]').inputValue(), '');
   await page.getByText(/This tab is locked locally/).waitFor();
   assert.equal(await section.isVisible(), false);
@@ -424,7 +500,7 @@ async function witness(colorScheme) {
 try {
   await witness('light');
   await witness('dark');
-  console.log('Real offline Chromium Subjects: 320px/200% both themes, literal/active search, exact active-deadline sorting, named/unassigned focus, one explicit named deadline Add, draft/filter/old rows preserved, stale and lock refusal, zero extra HTTP/storage.');
+  console.log('Real offline Chromium Subjects: 320px/200% both themes, literal/active search, exact earliest urgency and tie refusal, named/unassigned focus, one explicit named deadline Add, draft/filter/old rows preserved, stale and lock refusal, zero extra HTTP/storage.');
 } finally {
   await browser.close();
 }
