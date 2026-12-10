@@ -2057,9 +2057,68 @@ try {
     assert.equal(route.request().method(), 'GET');
     return route.fulfill({ headers: { [reviewHeader]: savedVersion }, json: { ...updated, dispatchEnabled: true } });
   }, { times: 1 });
+  const enabledToday = page.waitForResponse(response => response.url() === origin + todayApi);
   await refreshGoal();
+  assert.equal((await enabledToday).status(), 200);
   await goalsPanel.getByText('Schedule armed. Next planned check:', { exact: false }).waitFor();
-  await reviewSchedule('Update weekday schedule');
+
+  const planStatus = goalsPanel.locator('#goal-status');
+  const planned = await planStatus.textContent();
+  const noChange = ' No change from the last loaded weekday schedule. Nothing was saved.';
+  const noChangeRequests = [];
+  const watchNoChange = request => noChangeRequests.push(request.method());
+  const noChangeStorage = await page.evaluateHandle(() => {
+    let count = 0;
+    const undo = [];
+    for (const [proto, names] of [[IDBFactory.prototype, ['open', 'deleteDatabase']],
+      [IDBDatabase.prototype, ['transaction']], [Storage.prototype, ['getItem', 'setItem', 'removeItem', 'clear']]]) {
+      for (const name of names) {
+        const original = proto[name];
+        proto[name] = function (...args) { count++; return original.apply(this, args); };
+        undo.push(() => { proto[name] = original; });
+      }
+    }
+    return { count: () => count, restore: () => { for (const restore of undo) restore(); } };
+  });
+  const previousScheduleViewport = page.viewportSize();
+  page.on('request', watchNoChange);
+  try {
+    await page.setViewportSize({ width: 320, height: 780 });
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    for (const equivalentZone of [update.timeZone, ' america/new_york ']) {
+      await goalZone.fill(equivalentZone);
+      await reviewButton.press('Enter');
+      await assertFocused(reviewButton);
+      assert.equal(await planStatus.textContent(), planned + noChange);
+      assert.equal(await goalReview.isVisible(), false);
+      assert.equal(await reviewConfirm.isVisible(), false);
+      assert.equal(await goalTime.inputValue(), update.localTime);
+      assert.equal(await goalZone.inputValue(), equivalentZone);
+      await reviewConfirm.dispatchEvent('click');
+      assert.equal(await planStatus.textContent(), planned + noChange);
+    }
+    await goalZone.fill('America/Chicago');
+    assert.equal(await planStatus.textContent(), planned);
+    await reviewSchedule('Update weekday schedule');
+    await goalReview.getByText('Monday to Friday at 07:55 in America/Chicago. School holidays are not skipped.', { exact: true }).waitFor();
+    await reviewCancel.press('Enter');
+    await goalZone.fill(update.timeZone);
+    await goalTime.fill('08:05');
+    await reviewSchedule('Update weekday schedule');
+    await goalReview.getByText('Monday to Friday at 08:05 in America/New_York. School holidays are not skipped.', { exact: true }).waitFor();
+    assert.deepEqual(noChangeRequests, []);
+    assert.equal(await noChangeStorage.evaluate(probe => probe.count()), 0);
+    assert.deepEqual(scheduleWrites, [create, { action: 'pause' }, create, update]);
+  } finally {
+    page.off('request', watchNoChange);
+    await noChangeStorage.evaluate(probe => probe.restore());
+    await noChangeStorage.dispose();
+    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+    await page.setViewportSize(previousScheduleViewport);
+  }
+  assert.deepEqual(await goal(), updated); // Independent read: same revision and scheduled occurrence.
+  console.log('Browser Canvas schedule: unchanged active time/zone stops without review or I/O, real time and zone edits still preview.');
+
   await goalReview.getByText('This deployment allows automatic checks. Saving the schedule does not run a check now.',
     { exact: true }).waitFor();
   await page.route(origin + goalApi, route => {
@@ -2077,6 +2136,7 @@ try {
 
   await refreshGoal();
   await goalsPanel.getByText(disabledSchedule, { exact: true }).waitFor();
+  await goalTime.fill('08:05');
   await reviewSchedule('Update weekday schedule');
   await page.route(origin + goalApi, route => {
     assert.equal(route.request().method(), 'GET');
@@ -2092,6 +2152,7 @@ try {
 
   await refreshGoal();
   await goalsPanel.getByText(disabledSchedule, { exact: true }).waitFor();
+  await goalTime.fill('08:05');
   await reviewSchedule('Update weekday schedule');
   await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
   await assertOwnerPresentationCleared(page);
