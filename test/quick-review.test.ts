@@ -493,3 +493,41 @@ test('revisit the last prompt only before feedback, preserving order, direction 
   assert.deepEqual(quickReviewView(revealed), { kind: 'card', prompt: 'A', number: 1, total: 1, answer: 'First?' });
   assert.equal(revisitLastQuickRecall(revealed), revealed);
 });
+
+test('shuffles once without losing duplicate identities, authored order, or the recall sequence', () => {
+  const cards = Object.freeze([
+    Object.freeze({ prompt: 'Same cue', answer: 'First answer', hint: 'First hint' }),
+    Object.freeze({ prompt: 'Same cue', answer: 'Second answer', hint: 'Second hint' }),
+    Object.freeze({ prompt: 'Other cue', answer: 'Third answer' }),
+  ]);
+  const authoredFile = encodeQuickReviewFile(cards);
+  let draws = 0;
+  const random = () => { draws++; return 0; };
+  assert.equal(beginQuickReview([], false, false, 'as-written', random), null);
+  assert.equal(beginQuickReview(Array(11).fill(cards[0]), false, false, 'as-written', random), null);
+  assert.equal(beginQuickReview(cards.slice(0, 1), false, false, 'as-written', random)?.kind, 'card');
+  assert.equal(draws, 0);
+  assert.deepEqual(quickReviewView(beginQuickReview(cards)),
+    { kind: 'card', number: 1, total: 3, prompt: 'Same cue', hasHint: true });
+  const first = beginQuickReview(cards, true, true, 'as-written', random);
+  const second = advanceQuickRecall(first);
+  const last = advanceQuickRecall(second);
+  assert.equal(draws, 2);
+  const secondView = quickReviewView(second);
+  assert.equal(secondView?.kind === 'recall' && secondView.prompt, 'Other cue');
+  assert.deepEqual(previousQuickRecall(second), first);
+  const ready = advanceQuickRecall(last);
+  assert.deepEqual(revisitLastQuickRecall(ready), last);
+  let review = startQuickFeedback(ready);
+  for (const index of [1, 2, 0]) {
+    const revealed = revealQuickReview(review);
+    const face = quickReviewView(revealed);
+    assert.equal(face?.kind === 'card' && face.answer, cards[index].answer);
+    review = scoreQuickReview(revealed, index === 2 ? 'got' : 'needs-practice');
+  }
+  assert.equal(encodeMissedQuickReviewFile(review), encodeQuickReviewFile(cards.slice(0, 2)));
+  const retry = quickReviewView(revealQuickReview(retryQuickReview(review)));
+  assert.equal(retry?.kind === 'card' && retry.answer, cards[0].answer);
+  assert.equal(draws, 2, 'Recall, feedback, scoring, exporting, and retry never shuffle again.');
+  assert.equal(encodeQuickReviewFile(cards), authoredFile);
+});

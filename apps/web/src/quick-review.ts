@@ -1,11 +1,12 @@
 type Card = Readonly<{ prompt: string; answer: string; hint?: string }>;
 type ReviewCounts = Readonly<{ total: number; got: number; needsPractice: number }>;
 type QueuedCard = Readonly<{ card: Card; position: number; deferred?: true }>;
+type RecallCards = { cards: readonly Card[]; keepMissed: boolean; positions?: readonly number[] };
 type Review = (ReviewCounts & { kind: 'card'; remaining: readonly QueuedCard[]; revealed: boolean;
   hintRevealed?: boolean; retryQueue?: readonly QueuedCard[] }) |
   (ReviewCounts & { kind: 'done'; retryQueue?: readonly QueuedCard[] }) |
-  { kind: 'recall'; cards: readonly Card[]; index: number; keepMissed: boolean } |
-  { kind: 'feedback-ready'; cards: readonly Card[]; keepMissed: boolean };
+  (RecallCards & { kind: 'recall'; index: number }) |
+  (RecallCards & { kind: 'feedback-ready' });
 type ParseResult = { ok: true; cards: Card[] } |
   { ok: false; code: 'empty' | 'too-long' | 'too-many' } |
   { ok: false; code: 'bad-line'; line: number };
@@ -157,23 +158,42 @@ export function addQuickReviewHints(cards: readonly Card[], text: string): HintR
   };
 }
 
+function reviewCards(cards: readonly Card[], keepMissed: boolean, positions?: readonly number[]): Review {
+  return { kind: 'card', remaining: cards.map((card, index) => ({ card, position: positions?.[index] ?? index })),
+    total: cards.length, got: 0, needsPractice: 0, revealed: false,
+    ...(keepMissed ? { retryQueue: [] } : {}) };
+}
+
+function shuffleCards(cards: readonly Card[], random: () => number): QueuedCard[] {
+  const ordered = cards.map((card, position) => ({ card, position }));
+  for (let end = ordered.length - 1; end > 0; end--) {
+    const index = Math.floor(random() * (end + 1));
+    const first = ordered[index], last = ordered[end];
+    if (first && last) [ordered[end], ordered[index]] = [first, last];
+  }
+  return ordered;
+}
+
 export function beginQuickReview(
   cards: readonly Card[], keepMissed = false, recallFirst = false, direction: 'as-written' | 'swapped' = 'as-written',
+  random?: () => number,
 ): Review | null {
   if (!cards.length || cards.length > MAX_CARDS) return null;
   // Original hints can disclose the new answer. The local file and authored pairs are never changed.
-  const round = direction === 'swapped' ? cards.map(({ prompt, answer }) => ({ prompt: answer, answer: prompt })) : cards;
-  if (recallFirst) return { kind: 'recall', cards: round, index: 0, keepMissed };
-  return { kind: 'card', remaining: round.map((card, position) => ({ card, position })), total: round.length,
-    got: 0, needsPractice: 0, revealed: false,
-    ...(keepMissed ? { retryQueue: [] } : {}) };
+  const oriented = direction === 'swapped' ? cards.map(({ prompt, answer }) => ({ prompt: answer, answer: prompt })) : cards;
+  const shuffled = random && cards.length > 1 ? shuffleCards(oriented, random) : undefined;
+  const positions = shuffled?.map(entry => entry.position);
+  const round = shuffled?.map(entry => entry.card) ?? oriented;
+  if (recallFirst) return { kind: 'recall', cards: round, index: 0, keepMissed, ...(positions ? { positions } : {}) };
+  return reviewCards(round, keepMissed, positions);
 }
 
 export function advanceQuickRecall(review: Review | null): Review | null {
   if (review?.kind !== 'recall') return review;
   const index = review.index + 1;
-  return index < review.cards.length ? { ...review, index } :
-    { kind: 'feedback-ready', cards: review.cards, keepMissed: review.keepMissed };
+  if (index < review.cards.length) return { ...review, index };
+  const { cards, keepMissed, positions } = review;
+  return { kind: 'feedback-ready', cards, keepMissed, ...(positions ? { positions } : {}) };
 }
 
 function canRevisitRecall(review: Review | null): review is Extract<Review, { kind: 'recall' }> {
@@ -186,11 +206,11 @@ export function previousQuickRecall(review: Review | null): Review | null {
 
 export function revisitLastQuickRecall(review: Review | null): Review | null {
   if (review?.kind !== 'feedback-ready') return review;
-  return { kind: 'recall', cards: review.cards, index: review.cards.length - 1, keepMissed: review.keepMissed };
+  return { ...review, kind: 'recall', index: review.cards.length - 1 };
 }
 
 export function startQuickFeedback(review: Review | null): Review | null {
-  return review?.kind === 'feedback-ready' ? beginQuickReview(review.cards, review.keepMissed) : review;
+  return review?.kind === 'feedback-ready' ? reviewCards(review.cards, review.keepMissed, review.positions) : review;
 }
 
 export function revealQuickReviewHint(review: Review | null): Review | null {
@@ -281,6 +301,7 @@ export function wireQuickReview() {
   const keepMissed = form?.querySelector<HTMLInputElement>('#quick-review-keep-missed');
   const recallFirst = form?.querySelector<HTMLInputElement>('#quick-review-recall-first');
   const swap = form?.querySelector<HTMLInputElement>('#quick-review-swap');
+  const shuffle = form?.querySelector<HTMLInputElement>('#quick-review-shuffle');
   const status = panel?.querySelector<HTMLElement>('#quick-review-status');
   const card = panel?.querySelector<HTMLElement>('#quick-review-card');
   const prompt = card?.querySelector<HTMLElement>('#quick-review-prompt');
@@ -320,7 +341,7 @@ export function wireQuickReview() {
   const discardCopy = copyEditor?.querySelector<HTMLButtonElement>('#quick-review-copy-discard');
   const copyDownload = copyEditor?.querySelector<HTMLAnchorElement>('#quick-review-copy-download');
   if (!panel || !form || !input || !hints || !modeButton || !pastedEditor || !structuredEditor ||
-      structuredInputs.length !== 3 || !keepMissed || !recallFirst || !swap || !status || !card || !prompt ||
+      structuredInputs.length !== 3 || !keepMissed || !recallFirst || !swap || !shuffle || !status || !card || !prompt ||
       !recallNext || !feedback || !hint || !revealHint || !answer || !reveal || !defer || !scoring || !got ||
       !needsPractice || !clear || !retry || !missedFile || !prepareMissed || !downloadMissed || !missedStatus ||
       !files || !prepareFile || !download || !fileInput || !startFile || !range || !rangeControls || !rangeStatus ||
@@ -609,6 +630,7 @@ export function wireQuickReview() {
     keepMissed.checked = false;
     recallFirst.checked = false;
     swap.checked = false;
+    shuffle.checked = false;
   };
   const draw = (deferred = false) => {
     const view = quickReviewView(review);
@@ -679,7 +701,8 @@ export function wireQuickReview() {
   });
 
   const start = (cards: readonly Card[]) => {
-    review = beginQuickReview(cards, keepMissed.checked, recallFirst.checked, swap.checked ? 'swapped' : 'as-written');
+    review = beginQuickReview(cards, keepMissed.checked, recallFirst.checked,
+      swap.checked ? 'swapped' : 'as-written', shuffle.checked ? Math.random : undefined);
     clearEditor();
     clearFiles();
     files.open = false;
