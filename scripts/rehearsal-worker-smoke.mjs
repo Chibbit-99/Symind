@@ -405,6 +405,172 @@ async function runAt(at, expected) {
   assert.fail('The exact rehearsal Workflow did not finish in local Workerd.');
 }
 
+async function witnessPausedOccurrence(db, missedAt, expectedSource) {
+  const goalRow = db.prepare("SELECT status, time_zone, schedule_json, revision, next_run_at FROM goals WHERE id = 'canvas-school-day'");
+  const sessions = db.prepare('SELECT count(*) AS n FROM owner_sessions');
+  const committed = () => ({
+    runs: db.prepare('SELECT * FROM run_history ORDER BY id').all(),
+    inbox: db.prepare('SELECT * FROM inbox_items ORDER BY id').all(),
+    cache: db.prepare('SELECT * FROM canvas_working_cache ORDER BY connection_id').all(),
+  });
+  const missed = db.prepare('SELECT id FROM run_history WHERE scheduled_at = ?');
+  const before = committed();
+  assert.equal(sessions.get().n, 0);
+  assert.equal(before.runs.length, 3);
+  assert.equal(before.inbox.length, 1);
+  assert.equal(before.inbox[0].read_at, null);
+  assert.equal(before.inbox[0].source_url, expectedSource);
+  assert.equal(missed.get(missedAt), undefined);
+  // Preset a due occurrence while the goal is still active using the existing
+  // disposable test clock helper. Never write SQL to pause, resume, or make
+  // the old slot due again after the real owner action.
+  assert(missedAt <= Date.now() && missedAt === switchAt + 3 * quarter);
+  setDue(missedAt);
+  const active = goalRow.get();
+  assert.equal(active.status, 'active');
+  assert.equal(active.next_run_at, missedAt);
+  assert.equal(active.time_zone, 'UTC');
+  assert.equal(JSON.parse(active.schedule_json).localTime, '12:00');
+
+  const executablePath = process.env.SYMIND_SMOKE_CHROMIUM;
+  const browser = await chromium.launch({ ...(executablePath ? { executablePath, chromiumSandbox: true } : { channel: 'chrome' }),
+    headless: true, timeout: 20_000 });
+  const loginPath = '/api/owner/login';
+  const logoutPath = '/api/owner/logout';
+  const allowedPost = [loginPath, logoutPath, goalPath];
+  const posts = [];
+  const blocked = [];
+  const errors = [];
+  let phase = 'first owner sign-in';
+  try {
+    const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC',
+      viewport: { width: 320, height: 780 } });
+    await context.route('**/*', route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const method = request.method();
+      if (browserTriedLocalData(request) || url.origin !== origin || url.username || url.password ||
+          !(method === 'GET' || (method === 'POST' && !url.search && allowedPost.includes(url.pathname)))) {
+        blocked.push(method);
+        return route.abort();
+      }
+      if (method === 'POST') posts.push(url.pathname);
+      return route.continue();
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8_000);
+    page.on('pageerror', error => errors.push(error.name));
+    await page.goto(origin);
+    const nav = page.getByRole('navigation', { name: 'Study desk', exact: true });
+    const goals = page.getByRole('region', { name: 'School-day deadline check', exact: true });
+    const inbox = page.locator('#inbox-items');
+    const today = page.locator('#canvas-today');
+    const responseFor = (path, method) => page.waitForResponse(response =>
+      response.url() === origin + path && response.request().method() === method);
+    const assertRehearsal = response => {
+      assert.equal(response.status(), 200);
+      assert.equal(response.headers()['x-symind-mode'], 'synthetic-rehearsal');
+    };
+    const signIn = async () => {
+      const opened = responseFor(loginPath, 'POST');
+      const projections = [goalPath, todayPath, inboxPath, activityPath].map(path => responseFor(path, 'GET'));
+      await page.getByLabel('Owner access token').evaluate((input, value) => { input.value = value; }, token);
+      await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+      assertRehearsal(await opened);
+      for (const read of await Promise.all(projections)) assertRehearsal(read);
+      await page.getByText('Signed in as the owner.', { exact: true }).waitFor();
+      assert.equal(sessions.get().n, 1);
+    };
+    const signOut = async () => {
+      const closed = responseFor(logoutPath, 'POST');
+      await page.getByRole('button', { name: 'Sign out', exact: true }).press('Enter');
+      assertRehearsal(await closed);
+      await page.getByText('Signed out.', { exact: true }).waitFor();
+      assert.equal(await goals.isVisible(), false);
+      assert.equal(await inbox.textContent(), '');
+      assert.equal(sessions.get().n, 0);
+    };
+    await signIn();
+    phase = 'open Goals';
+    await nav.getByRole('link', { name: 'Goals', exact: true }).press('Enter');
+    assert.equal(new URL(page.url()).hash, '#school-goal');
+    await goals.getByText(/^Schedule armed\. Next planned check:/).waitFor();
+    phase = 'Pause and retained source-linked receipt';
+    const [pausedReply, pausedToday] = await Promise.all([
+      responseFor(goalPath, 'POST'), responseFor(todayPath, 'GET'),
+      goals.getByRole('button', { name: 'Pause schedule', exact: true }).press('Enter'),
+    ]);
+    assert.deepEqual(pausedReply.request().postDataJSON(), { action: 'pause' });
+    assert.equal(pausedReply.request().headers()['x-symind-goal-review'], undefined);
+    assertRehearsal(pausedReply);
+    const persistedPaused = { ...active, status: 'paused', next_run_at: null, revision: active.revision + 1 };
+    assert.deepEqual({ ...goalRow.get() }, persistedPaused);
+    assertRehearsal(pausedToday);
+    await goals.getByText(/^Schedule paused\./).waitFor();
+    await nav.getByRole('link', { name: 'Today', exact: true }).press('Enter');
+    await today.getByText('Canvas schedule paused. No new automatic checks will start.', { exact: false }).waitFor();
+    await nav.getByRole('link', { name: 'Inbox', exact: true }).press('Enter');
+    const retained = inbox.getByRole('listitem');
+    await retained.getByRole('heading', { name: before.inbox[0].title, exact: true }).waitFor();
+    assert.equal(await retained.count(), 1);
+    assert.equal(await retained.getByRole('link', { name: 'Open in Canvas', exact: true }).getAttribute('href'), expectedSource);
+    assert.equal(await retained.getByText('Unread', { exact: true }).isVisible(), true);
+
+    phase = 'sign out and tick while paused';
+    await signOut();
+    await trigger(missedAt);
+    await trigger(missedAt);
+    assert.equal(missed.get(missedAt), undefined);
+    assert.deepEqual({ ...goalRow.get() }, persistedPaused);
+    assert.deepEqual(committed(), before);
+
+    phase = 'sign back in and explicitly review Resume';
+    await signIn();
+    await nav.getByRole('link', { name: 'Goals', exact: true }).press('Enter');
+    await goals.getByText(/^Schedule paused\./).waitFor();
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    await goals.getByRole('button', { name: 'Review weekday schedule', exact: true }).press('Enter');
+    const review = goals.getByRole('region', { name: 'Review weekday schedule', exact: true });
+    await review.getByText('Monday to Friday at 12:00 in UTC. School holidays are not skipped.', { exact: true }).waitFor();
+    const confirm = review.getByRole('button', { name: 'Resume weekday schedule', exact: true });
+    await confirm.scrollIntoViewIfNeeded();
+    assert.equal(await confirm.evaluate(button => {
+      const rect = button.getBoundingClientRect();
+      return rect.left >= 0 && rect.right <= innerWidth && button.contains(document.elementFromPoint(
+        (rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2));
+    }), true);
+    assert.deepEqual(posts, [loginPath, goalPath, logoutPath, loginPath]);
+    phase = 'Resume and replay the old tick';
+    const resumeBefore = Date.now();
+    const [resumeReply, resumedToday] = await Promise.all([
+      responseFor(goalPath, 'POST'), responseFor(todayPath, 'GET'), confirm.press('Enter'),
+    ]);
+    const resumeAfter = Date.now();
+    assert.deepEqual(resumeReply.request().postDataJSON(), { action: 'save', localTime: '12:00', timeZone: 'UTC' });
+    assert.match(resumeReply.request().headers()['x-symind-goal-review'] ?? '', /^v1\./);
+    assertRehearsal(resumeReply);
+    const persistedResumed = { ...goalRow.get() };
+    assert([nextUtcNoon(resumeBefore), nextUtcNoon(resumeAfter)].includes(persistedResumed.next_run_at));
+    assert(persistedResumed.next_run_at > resumeBefore && persistedResumed.next_run_at > missedAt);
+    assert.deepEqual(persistedResumed, { ...active, next_run_at: persistedResumed.next_run_at, revision: persistedPaused.revision + 1 });
+    assertRehearsal(resumedToday);
+    await goals.getByText(/^Schedule armed\. Next planned check:/).waitFor();
+    await signOut();
+    // A replay of the skipped old tick must not create backfill after resuming.
+    await trigger(missedAt);
+    assert.equal(missed.get(missedAt), undefined);
+    assert.deepEqual({ ...goalRow.get() }, persistedResumed);
+    assert.deepEqual(committed(), before);
+    assert.deepEqual(posts, [loginPath, goalPath, logoutPath, loginPath, goalPath, logoutPath]);
+    assert.deepEqual(blocked, []);
+    assert.deepEqual(errors, []);
+    console.log('Local scheduled Canvas: real Pause and server sign-out skipped the due slot; reviewed Resume booked only a future weekday. No replay, cache, history or Inbox change.');
+  } catch (error) {
+    console.error('Pause/Resume rehearsal stopped during ' + phase);
+    throw error;
+  } finally { await browser.close(); }
+}
+
 async function witnessScheduledPlanner(expected, movedDeadline) {
   const executablePath = process.env.SYMIND_SMOKE_CHROMIUM;
   const browser = await chromium.launch({ ...(executablePath ? { executablePath, chromiumSandbox: true } : { channel: 'chrome' }),
@@ -1183,6 +1349,7 @@ try {
   assertD1HasNoLocalMarker(db);
   await localBrowser.verifyLocal();
   await localArchive.verify();
+  await witnessPausedOccurrence(db, switchAt + 3 * quarter, expectedSource.href);
 
   await login();
   const after = chemistryFrom(await json(todayPath));
