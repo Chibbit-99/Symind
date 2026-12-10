@@ -87,12 +87,15 @@ try {
   });
   const filter = page.locator('#inbox-unread-only');
   const counter = page.locator('#inbox-unread-status');
+  const search = inbox.getByRole('searchbox', { name: 'Find in loaded Inbox updates', exact: true });
+  const clearSearch = inbox.getByRole('button', { name: 'Clear Inbox search', exact: true });
   const list = inbox.locator('#inbox-items');
   const refresh = inbox.getByRole('button', { name: 'Refresh inbox', exact: true });
   const more = inbox.getByRole('button', { name: 'Show older updates', exact: true });
   const notice = text => list.getByRole('listitem').filter({ has: page.getByRole('heading', { name: text, exact: true }) });
   assert.equal(await filter.isVisible(), false);
   assert.equal(await filter.isDisabled(), true);
+  assert.equal(await search.isVisible(), false);
   await noBadge();
   await page.getByLabel('Owner access token').fill(token);
   await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
@@ -174,6 +177,41 @@ try {
   assert.deepEqual(await list.getByRole('heading').allTextContents(), ['Synthetic unread <label>']);
   assert.equal(await more.isEnabled(), true);
   await readBadge(true);
+  await page.keyboard.press('Tab');
+  assert.equal(await focusOn(search), true);
+  await page.keyboard.insertText('<LABEL>');
+  assert.equal(await counter.textContent(),
+    'Showing 1 matching unread of 2 loaded updates. Older updates are not included until loaded.');
+  assert.deepEqual(await list.getByRole('heading').allTextContents(), ['Synthetic unread <label>']);
+  await search.fill('example.test');
+  assert.equal(await counter.textContent(), 'No matching unread loaded updates. Older updates are not included until loaded.');
+  assert.deepEqual(await list.getByRole('heading').allTextContents(), []);
+  await readBadge(true);
+  await search.fill('older unread');
+  assert.equal(await list.getByRole('listitem').count(), 0, 'Do not search an unloaded page.');
+  await search.fill('read notice');
+  assert.equal(await list.getByRole('listitem').count(), 0);
+  await filter.press('Enter');
+  assert.deepEqual(await list.getByRole('heading').allTextContents(), ['Synthetic read notice']);
+  await filter.press('Enter');
+  assert.equal(await list.getByRole('listitem').count(), 0);
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+  for (const target of [search, clearSearch]) {
+    assert.equal(await target.evaluate(el => {
+      el.scrollIntoView({ block: 'center' });
+      const r = el.getBoundingClientRect();
+      return r.left >= 0 && r.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth &&
+        el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }), true);
+  }
+  await search.focus();
+  await page.keyboard.press('Tab');
+  assert.equal(await focusOn(clearSearch), true);
+  await page.keyboard.press('Enter');
+  assert.equal(await focusOn(search), true);
+  assert.equal(await search.inputValue(), '');
+  assert.equal(await counter.textContent(), 'Showing 1 unread of 2 loaded updates. Older updates are not included until loaded.');
+  await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
   const source = notice('Synthetic unread <label>').getByRole('link', { name: 'Open in Canvas', exact: true });
   assert.equal(await source.getAttribute('href'), 'https://example.test/synthetic-source');
   assert.equal(await source.getAttribute('target'), '_blank');
@@ -280,10 +318,13 @@ try {
   assert.equal(await moved.evaluate(el => el === document.activeElement), true, 'Late older rows must not steal Tab focus.');
   await moved.dispose();
   await readBadge(true);
+  await search.fill('older unread');
   nextReadStatus = 401;
   await refresh.press('Enter');
   await inbox.getByText('Your session has ended. Reload and sign in to see updates.', { exact: true }).waitFor();
   assert.equal(await filter.isDisabled(), true);
+  assert.equal(await search.isVisible(), false);
+  assert.equal(await inbox.locator('#inbox-search').inputValue(), '');
   assert.equal(await filter.getAttribute('aria-pressed'), 'false');
   assert.equal(await counter.textContent(), '');
   assert.equal(await list.getByRole('listitem').count(), 0);
@@ -292,6 +333,7 @@ try {
   nextReadStatus = 0;
   await refresh.press('Enter');
   await more.waitFor();
+  await search.fill('<label>');
   await holdNextPage();
   await more.press('Enter');
   await waitForHeldPage();
@@ -305,6 +347,8 @@ try {
   const hiddenMore = page.locator('#inbox-more');
   await hiddenMore.dispatchEvent('click');
   assert.equal(await filter.isVisible(), false);
+  assert.equal(await search.isVisible(), false);
+  assert.equal(await inbox.locator('#inbox-search').inputValue(), '');
   assert.equal(await list.getByRole('listitem').count(), 0, 'A received body may not restore older rows after Lock.');
   assert.equal(await hiddenMore.getAttribute('aria-disabled'), null);
   assert.equal(await counter.textContent(), '');
@@ -313,7 +357,7 @@ try {
   assert.deepEqual(inboxCalls.slice(-4), [['get', 'read-page-1'], ['get', null], ['get', null], ['get', 'read-page-1']]);
   assert.deepEqual(blocked, []);
   assert.deepEqual(errors, []);
-  console.log('Chromium loaded Inbox unread indicator: mobile dot and desktop badge, 200% text, unchanged offline keyboard and zero filter I/O, exact loaded count, mark, delayed pagination with guarded keyboard focus, failed refresh, expiry and late Lock.');
+  console.log('Chromium loaded Inbox filtering: literal title lookup, unread conjunction, mobile dot and desktop badge, 200% text, unchanged offline keyboard and zero filter I/O, exact loaded count, mark, delayed pagination with guarded keyboard focus, failed refresh, expiry and late Lock.');
 } finally {
   await browser.close();
 }
