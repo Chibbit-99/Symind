@@ -3,7 +3,8 @@ import type { ConnectorReadObservation } from './contracts.ts';
 /** Passive connector data, not a grant, a credential, a tool name or a transport. */
 export type ConnectorReadKind = 'calendar-events' | 'assignment-deadlines';
 export type ConnectorReadScope = Readonly<{
-  version: 1;
+  version: 2;
+  sourceRevision: number;
   sourceId: string;
   read: ConnectorReadKind;
   startDay: string;
@@ -17,7 +18,8 @@ export type ConnectorReadError = 'temporarily-unavailable' | 'access-unavailable
 
 type Observation = ConnectorReadObservation<string, ConnectorReadRecord>;
 export type ConnectorReadReceipt = Readonly<Omit<Observation, 'records'> & {
-  version: 1;
+  version: 2;
+  sourceRevision: number;
   read: ConnectorReadKind;
   error: ConnectorReadError | null;
   records: readonly ConnectorReadRecord[];
@@ -56,6 +58,10 @@ function sourceId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value);
 }
 
+function sourceRevision(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
 function httpsReference(value: unknown): URL | null {
   if (typeof value !== 'string' || value.length > 1024 || !value.startsWith('https://') ||
       /[?#\\\s\p{Cc}\p{Cs}]/u.test(value)) return null;
@@ -71,14 +77,14 @@ function httpsReference(value: unknown): URL | null {
 }
 
 export function parseConnectorReadScope(input: unknown): ConnectorReadScope | null {
-  const row = fields(input, ['version', 'sourceId', 'read', 'startDay', 'endDay', 'referenceOrigin']);
-  if (!row || row.version !== 1 || !sourceId(row.sourceId) ||
+  const row = fields(input, ['version', 'sourceId', 'sourceRevision', 'read', 'startDay', 'endDay', 'referenceOrigin']);
+  if (!row || row.version !== 2 || !sourceId(row.sourceId) || !sourceRevision(row.sourceRevision) ||
       (row.read !== 'calendar-events' && row.read !== 'assignment-deadlines') ||
       !day(row.startDay) || !day(row.endDay) || row.startDay > row.endDay ||
       Date.parse(row.endDay) - Date.parse(row.startDay) >= MAX_RANGE_DAYS * DAY_MS ||
       (row.referenceOrigin !== null && (typeof row.referenceOrigin !== 'string' ||
         httpsReference(row.referenceOrigin)?.origin !== row.referenceOrigin))) return null;
-  return Object.freeze({ version: 1, sourceId: row.sourceId, read: row.read,
+  return Object.freeze({ version: 2, sourceId: row.sourceId, sourceRevision: row.sourceRevision, read: row.read,
     startDay: row.startDay, endDay: row.endDay, referenceOrigin: row.referenceOrigin });
 }
 
@@ -108,8 +114,9 @@ function sourceRecords(input: unknown, scope: ConnectorReadScope): ConnectorRead
 /** The supplied scope must be obtained and authorized independently of the report. */
 export function parseConnectorReadReceipt(input: unknown, scope: ConnectorReadScope): ConnectorReadReceipt | null {
   const reviewed = parseConnectorReadScope(scope);
-  const row = fields(input, ['version', 'sourceId', 'read', 'attemptedAt', 'lastSuccess', 'outcome', 'error', 'records']);
-  if (!reviewed || !row || row.version !== 1 || row.sourceId !== reviewed.sourceId || row.read !== reviewed.read) return null;
+  const row = fields(input, ['version', 'sourceId', 'sourceRevision', 'read', 'attemptedAt', 'lastSuccess', 'outcome', 'error', 'records']);
+  if (!reviewed || !row || row.version !== 2 || row.sourceId !== reviewed.sourceId ||
+      row.sourceRevision !== reviewed.sourceRevision || row.read !== reviewed.read) return null;
   const { attemptedAt, lastSuccess, outcome, error } = row;
   if ((attemptedAt !== null && !epoch(attemptedAt)) || (lastSuccess !== null && !epoch(lastSuccess)) ||
       (lastSuccess !== null && (attemptedAt === null || lastSuccess > attemptedAt))) return null;
@@ -125,7 +132,8 @@ export function parseConnectorReadReceipt(input: unknown, scope: ConnectorReadSc
   } else return null;
   const records = sourceRecords(row.records, reviewed);
   if (!records || (lastSuccess === null && records.length)) return null;
-  return { version: 1, sourceId: reviewed.sourceId, read: reviewed.read, attemptedAt, lastSuccess, outcome, error, records };
+  return { version: 2, sourceId: reviewed.sourceId, sourceRevision: reviewed.sourceRevision, read: reviewed.read,
+    attemptedAt, lastSuccess, outcome, error, records };
 }
 
 /** Report freshness by the last successful snapshot, never a later failed attempt. */

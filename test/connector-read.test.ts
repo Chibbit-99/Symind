@@ -4,11 +4,11 @@ import { connectorReadFreshness, parseConnectorReadReceipt, parseConnectorReadSc
 
 const school = 'https://study.example';
 const scopeWire = () => ({
-  version: 1, sourceId: 'fixture-school', read: 'assignment-deadlines',
+  version: 2, sourceId: 'fixture-school', sourceRevision: 1, read: 'assignment-deadlines',
   startDay: '2028-02-01', endDay: '2028-03-02', referenceOrigin: school,
 });
 const receipt = () => ({
-  version: 1, sourceId: 'fixture-school', read: 'assignment-deadlines',
+  version: 2, sourceId: 'fixture-school', sourceRevision: 1, read: 'assignment-deadlines',
   attemptedAt: 1000, lastSuccess: 1000, outcome: 'available', error: null,
   records: [{ title: 'Synthetic assignment', day: '2028-02-29',
     source: { sourceId: 'fixture-school', itemId: 'entry_1', link: school + '/assignments/1' } }],
@@ -20,10 +20,16 @@ test('parses supported owner-reviewed read scope data for a bounded inclusive ra
   assert.ok(scope);
   assert.deepEqual(scope, wire);
   assert.ok(Object.isFrozen(scope));
+  const { sourceRevision: _removed, ...unversioned } = wire;
+  assert.equal(parseConnectorReadScope(unversioned), null);
+  assert.equal(parseConnectorReadScope({ ...unversioned, version: 1 }), null);
+  assert.equal(parseConnectorReadScope({ ...wire, sourceRevision: Number.MAX_SAFE_INTEGER })?.sourceRevision,
+    Number.MAX_SAFE_INTEGER);
   const calendar = { ...wire, read: 'calendar-events', startDay: wire.endDay, referenceOrigin: null };
   assert.deepEqual(parseConnectorReadScope(calendar), calendar);
   for (const change of [
-    { sourceId: 'https://study.example/synthetic' }, { read: 'delete-calendar-event' }, { version: 2 },
+    { sourceId: 'https://study.example/synthetic' }, { read: 'delete-calendar-event' }, { version: 1 }, { version: 3 },
+    ...[0, -1, 1.5, '1', Number.MAX_SAFE_INTEGER + 1].map(sourceRevision => ({ sourceRevision })),
     { startDay: '2027-02-29' }, { endDay: '2028-03-03' }, { endDay: '2028-01-31' },
     { endDay: '2028-02-29T01:02:03Z' }, { referenceOrigin: school + '/' }, { referenceOrigin: undefined },
     { referenceOrigin: 'http://study.example' }, { referenceOrigin: 'https://owner:synthetic@study.example' },
@@ -37,6 +43,12 @@ test('matches the explicit source, read kind, day range and per-item provenance 
   assert.ok(scope);
   const observed = receipt();
   assert.deepEqual(parseConnectorReadReceipt(observed, scope), observed);
+  const { sourceRevision: _removed, ...unversioned } = observed;
+  assert.equal(parseConnectorReadReceipt(unversioned, scope), null);
+  assert.equal(parseConnectorReadReceipt({ ...unversioned, version: 1 }, scope), null);
+  for (const sourceRevision of [0, '1', 2, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(parseConnectorReadReceipt({ ...observed, sourceRevision }, scope), null);
+  }
   assert.deepEqual(parseConnectorReadReceipt({ ...observed, records: [] }, scope), { ...observed, records: [] });
   const [seed] = observed.records;
   assert.ok(seed);
