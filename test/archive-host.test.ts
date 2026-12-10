@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { ARCHIVE_PANEL_URL, createArchiveHost } from '../apps/desktop/src/archive-host.mjs';
 import { MAX_NOTES_EXPORT_BYTES, openStudyStore, verifyStudyBackup } from '../apps/desktop/src/study-store.mjs';
 import { runArchiveInWorker } from '../apps/desktop/src/archive-storage.mjs';
+import { inspectManualPlannerCopy } from '../apps/web/src/planner-store.ts';
 
 function panelFixture() {
   const windowToken = Object.freeze({});
@@ -189,6 +190,20 @@ test('portable recovery validates before a destination is chosen and restores on
     await writeFile(portable, malformed);
     assert.deepEqual(await recover(), { status: 'invalid_export' });
   }
+  const planner = Buffer.from(JSON.stringify({
+    kind: 'symind-manual-planner-copy', version: 1,
+    deadlines: [{ id: 'synthetic-planner-deadline', title: 'Synthetic planner deadline', subject: 'General',
+      dueDate: '2027-03-10', completed: false, snoozedUntil: null }],
+    studyBlocks: [], preferredStudyHours: null,
+  }, null, 2) + '\n');
+  assert.equal(inspectManualPlannerCopy(planner).deadlineCount, 1);
+  await writeFile(portable, planner);
+  assert.deepEqual(await recover(), { status: 'invalid_export' });
+  assert.equal(targetCalls, 0, 'A valid browser planner copy must not open desktop Save');
+  assert.deepEqual(await readFile(portable), planner);
+  assert.deepEqual(await readFile(primary), untouched);
+  assert.deepEqual((await readdir(folder)).sort(), ['current.sqlite', 'reviewed.json', 'too-large.json']);
+
   source = oversized;
   assert.deepEqual(await recover(), { status: 'invalid_export' });
   assert.equal(targetCalls, 0);
