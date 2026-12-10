@@ -128,8 +128,30 @@ first. Repeat the access smoke after the update before enabling any jobs.
   [D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/)
   separately; restoring the selected database can discard newer writes.
   Rehearse recovery on disposable data before approving any action against
-  a real database. The local ZIP checkpoint verifies local recovery only,
-  not hosted restore or old Worker compatibility.
+  a real database. The local ZIP checkpoint verifies recovery from a local
+  copy, not a hosted restore.
+
+### Verified local code-only rollback
+
+In a disposable Workerd/D1 rehearsal, the older ZIP served synthetic owner
+reads on schema 0009, the current ZIP served them after applying migration
+0010, and the same older ZIP served them again with 0010 still applied. Today
+kept the same deadline and source link; Inbox kept its read state; Activity
+kept its recorded outcome. Anonymous reads remained blocked. The migration
+ledger, tested data rows, nonempty 0010 field, and pre-upgrade checkpoint
+stayed intact during the reads.
+
+| Fixture ZIP | Source commit | SHA-256 |
+| --- | --- | --- |
+| Older | `cd65361249a809ee9efff03c2026f6d1b268d5eb` | `8eb369ad9f8ec347fb8d1d78a727e494916487672db53cb8dd19b67954e8a1d6` |
+| Current | `a0c41eaee623a5b76271137836f41e04b0822e50` | `b648370283459266d020cb4250138b4fdc4e12ec2197ee73aa9f759f5538d473` |
+
+Treat the Worker and its bundled static assets as one rollback unit. The
+older Today response omitted the newer `schedule` field; do not assume that a
+newer cached page works with the older Worker. This was a read-only local
+test of the matching packages, not verification or approval of a hosted
+rollback or D1 Time Travel. Mixed-version assets and writes after rollback
+remain unverified.
 
 D1 holds the cloud working set, not the desktop SQLite archive. Browser
 drafts are scoped to their address and browser profile. Changing the Worker
