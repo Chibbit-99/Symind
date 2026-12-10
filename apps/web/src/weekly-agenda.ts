@@ -161,14 +161,16 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
   jump.setAttribute('aria-controls', content.id);
   jump.hidden = true;
   content.before(jump);
-  const staleDay = 'The local date changed. Switch away and back to refresh the agenda.';
+  const refreshEstimatesLabel = 'Refresh preferred time estimates';
+  const staleDay = () => loaded?.hours ? 'The local date changed. Switch away and back to refresh the agenda.' :
+    'The local date changed. Refresh agenda dates to update this view.';
   let todayHeading: HTMLHeadingElement | undefined;
   let fileScope: SavedFileDeadlineScope = 'hidden';
   let loaded: AgendaSnapshot | undefined;
   jump.addEventListener('click', () => {
     if (!loaded || !panel.contains(jump) || jump.closest('[hidden], [inert]') || document.visibilityState !== 'visible') return;
     if (localDay(loaded.now) !== localDay(new Date())) {
-      navigationStatus.textContent = staleDay;
+      navigationStatus.textContent = staleDay();
       return;
     }
     const heading = todayHeading;
@@ -242,7 +244,7 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
       plan.addEventListener('click', () => {
         if (loaded !== snapshot || panel.hidden || document.visibilityState !== 'visible' ||
             !content.contains(plan) || plan.closest('[hidden], [inert]')) return;
-        navigationStatus.textContent = today === localDay(new Date()) ? prepareBlockDay(day.date) : staleDay;
+        navigationStatus.textContent = today === localDay(new Date()) ? prepareBlockDay(day.date) : staleDay();
       });
       section.append(heading, plan);
       if (hours !== null) {
@@ -253,7 +255,7 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
         slot.addEventListener('click', event => {
           if (!event.isTrusted || loaded !== snapshot || panel.hidden || document.visibilityState !== 'visible' ||
               !content.contains(slot) || slot.closest('[hidden], [inert]')) return;
-          navigationStatus.textContent = today === localDay(new Date()) ? prepareSlotDay(day.date) : staleDay;
+          navigationStatus.textContent = today === localDay(new Date()) ? prepareSlotDay(day.date) : staleDay();
         });
         section.append(' ', slot);
       }
@@ -297,7 +299,7 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
           target.addEventListener('click', () => {
             if (loaded !== snapshot || panel.hidden || document.visibilityState !== 'visible' ||
                 !content.contains(target) || target.closest('[hidden], [inert]')) return;
-            navigationStatus.textContent = today === localDay(new Date()) ? findStudyBlock(block) : staleDay;
+            navigationStatus.textContent = today === localDay(new Date()) ? findStudyBlock(block) : staleDay();
           });
           row.append(target);
           items.append(row);
@@ -338,11 +340,13 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
       clearChoices();
       content.replaceChildren();
       refresh.disabled = true;
+      refresh.textContent = refreshEstimatesLabel;
       setStatus('');
     },
     unavailable() {
       clearChoices();
       refresh.disabled = true;
+      refresh.textContent = refreshEstimatesLabel;
       setStatus('Preferred time estimates are unavailable.');
       const message = document.createElement('p');
       message.textContent = 'The manual agenda is unavailable.';
@@ -350,7 +354,8 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
     },
     draw(days: AgendaDay[], hours: AgendaHours, now: Date) {
       const savedHours = hours && typeof hours === 'object' ? hours : null;
-      refresh.disabled = savedHours === null;
+      refresh.disabled = false;
+      refresh.textContent = savedHours ? refreshEstimatesLabel : 'Refresh agenda dates';
       if (savedHours) {
         const time = [now.getHours(), now.getMinutes()].map(value => String(value).padStart(2, '0')).join(':');
         setStatus(`Preferred time checked ${localDay(now)} at ${time} local time.`);

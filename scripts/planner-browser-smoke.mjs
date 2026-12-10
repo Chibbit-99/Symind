@@ -651,7 +651,7 @@ try {
   await slot.getByText('Save preferred study hours above to search for a slot.', { exact: true }).waitFor();
   assert.equal(await findSlot.isDisabled(), true);
   await agenda.getByText('Save preferred study hours to see unallocated time.', { exact: true }).waitFor();
-  assert.equal(await refreshPreferred.isDisabled(), true);
+  assert.equal(await agenda.getByRole('button', { name: 'Refresh agenda dates', exact: true }).isEnabled(), true);
   const hourRequests = [];
   const trackHours = (request) => hourRequests.push(`${request.method()} ${new URL(request.url()).pathname}`);
   await start.fill('16:15');
@@ -1665,7 +1665,7 @@ try {
   assert.deepEqual(hourRequests, [], 'Clearing preferred hours must not make requests.');
   assert.equal(await clearHours.isDisabled(), true);
   await agenda.getByText('Save preferred study hours to see unallocated time.', { exact: true }).waitFor();
-  assert.equal(await refreshPreferred.isDisabled(), true);
+  assert.equal(await agenda.getByRole('button', { name: 'Refresh agenda dates', exact: true }).isEnabled(), true);
   assert.equal(await agenda.getByText(/Unallocated preferred time:/).count(), 0);
   await slot.getByText('Save preferred study hours above to search for a slot.', { exact: true }).waitFor();
   assert.equal(await findSlot.isDisabled(), true);

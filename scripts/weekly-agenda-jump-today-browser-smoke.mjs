@@ -9,11 +9,11 @@ const token = process.env.SYMIND_SMOKE_TOKEN;
 if (!token) throw new Error('A synthetic local test token is required.');
 
 const executablePath = process.env.SYMIND_SMOKE_CHROMIUM;
-const browser = await chromium.launch({ ...(executablePath ? { executablePath } : { channel: 'chrome' }),
+const browser = await chromium.launch({ ...(executablePath ? { executablePath, chromiumSandbox: true } : { channel: 'chrome' }),
   headless: true, timeout: 20_000 });
 try {
   const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'America/Los_Angeles',
-    viewport: { width: 320, height: 780 } });
+    colorScheme: process.env.SYMIND_SMOKE_AGENDA_DARK === '1' ? 'dark' : 'light', viewport: { width: 320, height: 780 } });
   const blocked = [];
   const requests = [];
   await context.route('**/*', route => {
@@ -65,16 +65,6 @@ try {
     await form.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
     await page.getByText('Draft saved in this browser.', { exact: true }).waitFor();
   }
-  const hours = page.getByRole('form', { name: 'Preferred study hours', exact: true });
-  const start = hours.getByLabel('Start time', { exact: true });
-  await start.fill('08:00');
-  await hours.getByLabel('End time', { exact: true }).fill('17:00');
-  await hours.getByRole('button', { name: 'Save study hours', exact: true }).press('Enter');
-  await page.getByText('Preferred study hours saved in this browser.', { exact: true }).waitFor();
-  await start.fill('09:00');
-  await title.fill('Unsaved synthetic deadline');
-  await group.fill('Unsaved subject');
-
   const bootstrap = ['/api/owner/connections/canvas', '/api/owner/goals/school-day', '/api/owner/inbox',
     '/api/owner/activity', '/api/owner/today/canvas'];
   for (const path of bootstrap) {
@@ -100,6 +90,51 @@ try {
   });
   await context.setOffline(true);
   await page.getByText('Browser offline', { exact: true }).waitFor();
+
+  // A person using manual deadlines and blocks needs a fresh local date even without preferred hours.
+  const noHours = agenda.getByRole('button', { name: 'Refresh agenda dates', exact: true });
+  const hours = page.getByRole('form', { name: 'Preferred study hours', exact: true });
+  const start = hours.getByLabel('Start time', { exact: true });
+  await start.fill('08:00');
+  await title.fill('Unsaved synthetic deadline');
+  await group.fill('Unsaved subject');
+  await subject.selectOption({ label: 'Subject: Friday' });
+  await hide.press('Space');
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+  await page.clock.setFixedTime(new Date('2027-03-12T08:02:00Z'));
+  await jump.press('Enter');
+  assert.equal(await status.textContent(), 'The local date changed. Refresh agenda dates to update this view.');
+  assert.equal(await yesterday.count(), 1);
+  assert.equal(await noHours.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return rect.left >= 0 && rect.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth;
+  }), true);
+  await noHours.press('Enter');
+  assert.equal(await noHours.evaluate(el => el === document.activeElement && el.matches(':focus-visible')), true);
+  assert.equal(await yesterday.count(), 0);
+  assert.equal(await agenda.locator('h4 > time').first().getAttribute('datetime'), '2027-03-12');
+  assert.equal(await agenda.locator('h4 > time').last().getAttribute('datetime'), '2027-03-18');
+  assert.equal(await agenda.getByText('Save preferred study hours to see unallocated time.', { exact: true }).isVisible(), true);
+  assert.equal(await subject.inputValue(), 'subject:Friday');
+  assert.equal(await hide.isChecked(), true);
+  assert.equal(await title.inputValue(), 'Unsaved synthetic deadline');
+  assert.equal(await group.inputValue(), 'Unsaved subject');
+  assert.equal(await start.inputValue(), '08:00');
+  assert.deepEqual(requests.slice(before), []);
+  assert.deepEqual(await page.evaluate(() => globalThis.weekJumpStorageCalls), []);
+  await jump.press('Enter');
+  assert.equal(await tomorrow.evaluate(el => el === document.activeElement), true);
+
+  await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+  await page.clock.setFixedTime(new Date('2027-03-12T07:58:00Z'));
+  await noHours.press('Enter');
+  await hide.press('Space');
+  await subject.selectOption('all');
+  await hours.getByLabel('End time', { exact: true }).fill('17:00');
+  await hours.getByRole('button', { name: 'Save study hours', exact: true }).press('Enter');
+  await page.getByText('Preferred study hours saved in this browser.', { exact: true }).waitFor();
+  await page.evaluate(() => { globalThis.weekJumpStorageCalls.length = 0; });
+  await start.fill('09:00');
 
   await hide.focus();
   await page.keyboard.press('Tab');
@@ -153,7 +188,7 @@ try {
   assert.deepEqual(await page.evaluate(() => globalThis.weekJumpStorageCalls), []);
   assert.deepEqual(blocked, []);
   assert.equal(errors, 0);
-  console.log('Real Chromium agenda jump: native 320px keyboard/pointer, hidden today, local-midnight refusal and fresh target after refresh, drafts/filters unchanged, lock clear and zero added I/O.');
+  console.log('Real Chromium agenda jump: native 320px keyboard/pointer, hidden today, local-midnight refusal and fresh dates with or without saved hours, drafts/filters unchanged, lock clear and zero added I/O.');
 } finally {
   await browser.close();
 }
