@@ -252,6 +252,69 @@ test('archive CLI exports and recovers by explicit local paths without replacing
   } finally { rmSync(folder, { recursive: true, force: true }); }
 });
 
+test('SQLite restore CLI rebuilds a missing search index without modifying the backup or newer original', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'symind-rebuild-search-'));
+  const cli = fileURLToPath(new URL('../scripts/study-archive.mjs', import.meta.url));
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], {
+    encoding: 'utf8', timeout: 10_000,
+  });
+  const input = join(folder, 'Current archive.sqlite');
+  const target = join(folder, 'Recovered archive.sqlite');
+  try {
+    const current = openStudyStore(input);
+    let saved: ReturnType<typeof current.create>;
+    let newer: typeof saved;
+    let backup: string;
+    try {
+      const created = current.create({ title: 'Synthetic optics', body: 'Early note' }, 100);
+      saved = current.update(created.id, 1, { title: 'Synthetic optics', body: 'Recovered diffraction' }, 120);
+      backup = current.backupToNewFolder(join(folder, 'Saved backup'));
+      newer = current.update(created.id, 2, { title: 'Synthetic geology', body: 'Newer basalt' }, 140);
+    } finally { current.close(); }
+
+    // Simulate missing FTS entries in the disposable backup, not damaged note rows.
+    const index = new DatabaseSync(backup);
+    try { index.exec("INSERT INTO note_search(note_search) VALUES ('delete-all')"); }
+    finally { index.close(); }
+    const detached = openStudyStore(backup, { readOnly: true });
+    try {
+      assert.deepEqual(detached.read(saved.id), saved);
+      assert.deepEqual(detached.search('diffraction'), []);
+    } finally { detached.close(); }
+
+    const before = { input: readFileSync(input), backup: readFileSync(backup) };
+    const verified = run('verify-backup', backup);
+    assert.equal(verified.status, 0, verified.error?.message ?? verified.stderr);
+    assert.equal(verified.stdout, 'SQLite backup verified: 1 recoverable note(s). No restore was performed.\n');
+    assert.equal(existsSync(target), false);
+    const restored = run('restore-sqlite', backup, target);
+    assert.equal(restored.status, 0, restored.error?.message ?? restored.stderr);
+    assert.match(restored.stdout, /^Restored 1 note\(s\) into a new archive:/);
+    const reopen = openStudyStore(target, { readOnly: true });
+    try {
+      assert.deepEqual(reopen.read(saved.id), saved);
+      assert.deepEqual(reopen.search('diffraction').map(row => row.id), [saved.id]);
+      assert.deepEqual(reopen.search('basalt'), []);
+    } finally { reopen.close(); }
+
+    const restoredBytes = readFileSync(target);
+    const refused = run('restore-sqlite', backup, target);
+    assert.equal(refused.status, 1, refused.error?.message);
+    assert.equal(refused.stdout, '');
+    assert.deepEqual(readFileSync(target), restoredBytes);
+
+    const original = openStudyStore(input, { readOnly: true });
+    try {
+      assert.deepEqual(original.read(newer.id), newer);
+      assert.deepEqual(original.search('basalt').map(row => row.id), [newer.id]);
+    } finally { original.close(); }
+    assert.deepEqual(readFileSync(input), before.input);
+    assert.deepEqual(readFileSync(backup), before.backup);
+    assert.deepEqual(readdirSync(folder).sort(), ['Current archive.sqlite', 'Recovered archive.sqlite', 'Saved backup']);
+    assert.deepEqual(readdirSync(dirname(backup)), ['symind-study.sqlite']);
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
 test('verify-backup checks only an exact detached SQLite archive and never writes source, destination or temporary files', () => {
   const root = mkdtempSync(join(tmpdir(), 'symind-verify-backup-'));
   const emptyTemp = join(root, 'empty-temp');
