@@ -293,7 +293,7 @@ export function wireSubjectShelf(panel: HTMLElement, store: () => ShelfStore | n
   let names: SavedSubject[] = [];
   const visible = (control: HTMLElement) => panel.contains(control) &&
     !control.closest('[hidden], [inert]') && document.visibilityState === 'visible';
-  const reset = () => {
+  const close = () => {
     generation++;
     busy = false;
     add.removeAttribute('aria-disabled');
@@ -305,6 +305,7 @@ export function wireSubjectShelf(panel: HTMLElement, store: () => ShelfStore | n
     form.hidden = true;
     toggle.setAttribute('aria-expanded', 'false');
   };
+  const reset = () => { close(); toggle.hidden = true; };
   const render = () => {
     const current = generation;
     const nodes = document.createDocumentFragment();
@@ -374,7 +375,7 @@ export function wireSubjectShelf(panel: HTMLElement, store: () => ShelfStore | n
   });
   toggle.addEventListener('click', async event => {
     if (!event.isTrusted || !visible(toggle)) return;
-    if (!shelf.hidden) { reset(); return; }
+    if (!shelf.hidden) { close(); return; }
     const db = store();
     const current = generation;
     shelf.hidden = false;
@@ -394,5 +395,5 @@ export function wireSubjectShelf(panel: HTMLElement, store: () => ShelfStore | n
   });
   reset();
   window.addEventListener('pagehide', reset);
-  return { reset };
+  return { reset, show: () => { toggle.hidden = false; } };
 }

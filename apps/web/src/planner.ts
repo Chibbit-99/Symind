@@ -2489,6 +2489,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       if (attempt !== session) return;
       tasks = result;
       agendaTasksReady = true;
+      subjectShelf?.show();
       showManualCopy(db);
       draw();
       fieldset.disabled = false;
