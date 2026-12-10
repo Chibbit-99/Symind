@@ -23,6 +23,7 @@ try {
   page.setDefaultTimeout(8_000);
   const forbidden = [];
   const pauseRequests = [];
+  const goalReads = [];
   let pendingPause;
   await context.route('**/*', async route => {
     const request = route.request();
@@ -33,6 +34,7 @@ try {
       forbidden.push(method);
       return route.abort();
     }
+    if (method === 'GET' && url.pathname === goalPath) goalReads.push(method);
     if (method !== 'POST' || url.pathname !== goalPath || request.postDataJSON()?.action !== 'pause') {
       return route.continue();
     }
@@ -40,12 +42,14 @@ try {
     const held = pendingPause;
     if (!held || held.received) return route.fulfill({ status: 409, json: {} });
     held.received = true;
-    const actual = held.fail ? null : await route.fetch();
+    assert.deepEqual(request.postDataJSON(), { action: 'pause' });
+    assert.equal(request.headers()['x-symind-goal-review'], undefined);
+    const actual = held.withheldStatus ? null : await route.fetch();
     const payload = actual && await actual.json();
-    held.capture({ status: actual?.status() ?? 503, payload });
+    held.capture({ status: actual?.status() ?? held.withheldStatus, payload });
     await held.untilRelease;
-    if (actual) return route.fulfill({ response: actual });
-    return route.fulfill({ status: 503, json: {} });
+    if (actual && !held.loseReceipt) return route.fulfill({ response: actual });
+    return route.fulfill({ status: held.withheldStatus || 503, json: {} });
   });
   await page.goto(origin.href + '#school-goal');
   const goals = page.getByRole('region', { name: 'School-day deadline check', exact: true });
@@ -63,26 +67,43 @@ try {
   await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
   const review = button('Review weekday schedule');
   const pause = button('Pause schedule');
+  const time = goals.getByLabel('Check time', { exact: true });
+  const zone = page.locator('#goal-zone');
+  const reconcile = button('Check saved schedule');
+  const plannerTitle = page.locator('#draft-form [name=title]');
+  const separateDraft = 'Synthetic planner draft kept during Pause verification';
+  await plannerTitle.fill(separateDraft);
 
   async function checkPause(mode) {
-    if (mode === 'lock') await goals.getByLabel('Check time', { exact: true }).fill('08:01');
+    const uncertain = mode === 'lost' || mode === 'error';
+    const definitive = mode === 'unauthorized' || mode === 'conflict';
+    const withheldStatus = mode === 'error' ? 503 : mode === 'unauthorized' ? 401 : mode === 'conflict' ? 409 : 0;
+    if (definitive || mode === 'lock') await time.fill(
+      mode === 'unauthorized' ? '08:02' : mode === 'conflict' ? '08:03' : '08:01');
     await review.press('Enter');
     const armed = page.waitForResponse(result => result.url() === origin.origin + goalPath &&
       result.request().method() === 'POST' && result.request().postDataJSON()?.action === 'save');
     await button(mode === 'stay' ? 'Arm weekday schedule' :
-      mode === 'lock' ? 'Update weekday schedule' : 'Resume weekday schedule').press('Enter');
-    assert.equal((await (await armed).json()).goal.status, 'active');
+      definitive || mode === 'lock' ? 'Update weekday schedule' : 'Resume weekday schedule').press('Enter');
+    const saved = (await (await armed).json()).goal;
+    assert.equal(saved.status, 'active');
+    const expectedPaused = { ...saved, status: 'paused', nextRunAt: null, revision: saved.revision + 1 };
     await status.getByText(/^Weekday schedule saved/).waitFor();
     await pause.waitFor();
+    if (uncertain) {
+      await time.fill('06:37');
+      await zone.fill('Etc/UTC');
+    }
     const before = pauseRequests.length;
+    const beforeReads = goalReads.length;
     const { promise, resolve } = Promise.withResolvers();
     const { promise: untilRelease, resolve: release } = Promise.withResolvers();
-    pendingPause = { untilRelease, capture: resolve, fail: mode === 'error' };
+    pendingPause = { untilRelease, capture: resolve, withheldStatus, loseReceipt: mode === 'lost' };
     try {
       await pause.press('Enter');
       const response = await promise;
-      assert.equal(response.status, mode === 'error' ? 503 : 200);
-      if (mode !== 'error') assert.equal(response.payload.goal.status, 'paused');
+      assert.equal(response.status, withheldStatus || 200);
+      if (!withheldStatus) assert.deepEqual(response.payload.goal, expectedPaused);
       assert.equal(await isFocused(pause), true, 'Pending Pause must retain keyboard focus.');
       assert.equal(await pause.getAttribute('aria-disabled'), 'true');
       assert.equal(await pause.evaluate(node => node.disabled), false);
@@ -111,27 +132,69 @@ try {
       if (mode === 'lock') {
         assert.equal(await goals.isVisible(), false);
         assert.equal(await status.textContent(), '');
-      } else if (mode === 'error') {
-        await status.getByText(/^Goal settings are unavailable/).waitFor();
+      } else if (uncertain) {
+        await status.getByText(/^Could not confirm whether the schedule was paused\. It may still be active\./).waitFor();
+        assert.equal(received.status(), 503);
+        assert.equal(await pause.getAttribute('aria-disabled'), 'true');
+        assert.equal(await review.isDisabled(), true);
+        assert.equal(await reconcile.isEnabled(), true);
+        await reconcile.scrollIntoViewIfNeeded();
+        assert.equal(await reconcile.evaluate(button => {
+          const bounds = button.getBoundingClientRect();
+          return bounds.width > 0 && bounds.left >= 0 && bounds.right <= innerWidth &&
+            button.contains(document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2));
+        }), true);
+        assert.equal(await isFocused(reconcile), true);
+        assert.equal(goalReads.length, beforeReads, 'Unconfirmed Pause must not automatically check or retry.');
+        assert.deepEqual(await Promise.all([time.inputValue(), zone.inputValue(), plannerTitle.inputValue()]),
+          ['06:37', 'Etc/UTC', separateDraft]);
+      } else if (definitive) {
+        const denial = mode === 'unauthorized' ? /^Goal settings are unavailable/ : /^Save an approved Canvas feed first/;
+        await status.getByText(denial).waitFor();
+        assert.equal(received.status(), withheldStatus);
+        assert.equal(await reconcile.isVisible(), false);
         assert.equal(await pause.getAttribute('aria-disabled'), null);
+        assert.equal(goalReads.length, beforeReads);
       } else {
         await status.getByText(/^Schedule paused/).waitFor();
         assert.equal(await pause.isVisible(), false);
       }
       if (mode === 'stay') assert.equal(await isFocused(review), true);
-      else assert.equal(await priorFocus.evaluate(node => node === document.activeElement), true);
+      else if (!uncertain) assert.equal(await priorFocus.evaluate(node => node === document.activeElement), true);
       await priorFocus.dispose();
       assert.equal(pauseRequests.length, before + 1);
       if (mode === 'route') {
         await page.getByRole('link', { name: 'Back to Canvas schedule', exact: true }).press('Enter');
         await page.waitForURL(url => url.hash === '#school-goal');
       }
-      if (mode === 'error') {
-        // The failed response leaves the actual saved goal armed; reload the
-        // projection via its existing source-change path before the next case.
+      if (uncertain) {
+        await pause.focus();
+        await page.keyboard.press('Enter');
+        assert.equal(pauseRequests.length, before + 1, 'The obsolete Pause control must not replay the action.');
+        const checked = page.waitForResponse(result => result.url() === origin.origin + goalPath &&
+          result.request().method() === 'GET');
+        await reconcile.press('Enter');
+        const answer = await checked;
+        assert.equal(answer.status(), 200);
+        const observed = (await answer.json()).goal;
+        const paused = mode === 'lost';
+        assert.deepEqual(observed, paused ? expectedPaused : saved);
+        await status.getByText('Currently saved: ' + saved.localTime + ' (' + saved.timeZone + '), ' +
+          (paused ? 'paused.' : 'not paused.'), { exact: false }).waitFor();
+        assert.equal(await reconcile.isVisible(), false);
+        assert.equal(await pause.isVisible(), !paused);
+        if (!paused) assert.equal(await pause.getAttribute('aria-disabled'), null);
+        assert.equal(await isFocused(status), true);
+        assert.deepEqual(await Promise.all([time.inputValue(), zone.inputValue(), plannerTitle.inputValue()]),
+          ['06:37', 'Etc/UTC', separateDraft]);
+        assert.equal(goalReads.length, beforeReads + 1);
+        assert.equal(pauseRequests.length, before + 1);
+      } else if (definitive) {
+        // Reset this negative fixture through the existing settings notification,
+        // not through a recovery control: the failed Pause was never sent.
         const refreshed = page.waitForResponse(origin.origin + goalPath);
         await page.evaluate(() => document.dispatchEvent(new Event('symind-canvas-settings')));
-        await refreshed;
+        assert.equal((await refreshed).status(), 200);
         await status.getByText(/^Weekday schedule saved/).waitFor();
       }
     } finally {
@@ -139,11 +202,11 @@ try {
       pendingPause = undefined;
     }
   }
-  for (const mode of ['stay', 'tab', 'route', 'error', 'lock']) await checkPause(mode);
+  for (const mode of ['stay', 'tab', 'route', 'lost', 'error', 'unauthorized', 'conflict', 'lock']) await checkPause(mode);
   assert.deepEqual(forbidden, []);
   assert.deepEqual(errors, []);
   await context.close();
-  console.log('Actual local Goals Pause: 320px/200% keyboard, one request per action, pending focus and conditional handoff.');
+  console.log('Actual local Goals Pause: 320px/200% keyboard; unconfirmed reply checked with one explicit GET, committed and not-delivered outcomes distinguished, no replay, both drafts retained, definitive denial and Lock guarded.');
 } finally {
   await browser.close();
 }
