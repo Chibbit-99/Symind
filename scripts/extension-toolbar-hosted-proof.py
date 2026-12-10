@@ -33,8 +33,10 @@ def native_click(binary, profile, title, click):
                 c.POINTER(UL), c.POINTER(I), c.POINTER(UL), c.POINTER(UL), c.POINTER(P))
     atom = bind(x, "XInternAtom", UL, P, c.c_char_p, I)
     attrs = bind(x, "XGetWindowAttributes", I, P, UL, c.POINTER(Attr))
-    fn = bind(x, "XFetchName", I, P, UL, c.POINTER(P))
     pid_atom = atom(d, b"_NET_WM_PID", 1)
+    title_atom = atom(d, b"_NET_WM_NAME", 1)
+    utf8_atom = atom(d, b"UTF8_STRING", 1)
+    demand(pid_atom and title_atom and utf8_atom, "Chrome X11 PID or UTF-8 title atoms not ready")
     err_handler_type = c.CFUNCTYPE(I, P, P)
     race = err_handler_type(lambda _display, _error: 0)
     bind(x, "XSetErrorHandler", P, err_handler_type)(race)
@@ -54,19 +56,26 @@ def native_click(binary, profile, title, click):
         result = prop(d, window, pid_atom, 0, 1, 0, 6, c.byref(actual), c.byref(fmt),
                       c.byref(count), c.byref(after), c.byref(data))
         try:
-            return c.cast(data, c.POINTER(UL))[0] if result == 0 and data and fmt.value == 32 and count.value == 1 else None
+            if result == 0 and data and actual.value == 6 and fmt.value == 32 and count.value == 1 and not after.value:
+                return c.cast(data, c.POINTER(UL))[0]
+            return None
         finally:
             if data:
                 free(data)
 
     def name(window):
-        data = P()
-        if not fn(d, window, c.byref(data)) or not data:
-            return ""
+        # Chrome writes UTF8_STRING, even for ASCII titles. XFetchName only
+        # accepts legacy WM_NAME of type STRING and drops this title entirely.
+        actual, count, after, fmt, data = UL(), UL(), UL(), I(), P()
+        result = prop(d, window, title_atom, 0, 64, 0, utf8_atom, c.byref(actual), c.byref(fmt),
+                      c.byref(count), c.byref(after), c.byref(data))
         try:
-            return c.string_at(data).decode("utf-8", errors="replace")
+            if result == 0 and data and actual.value == utf8_atom and fmt.value == 8 and 0 < count.value <= 256 and not after.value:
+                return c.string_at(data, count.value)
+            return b""
         finally:
-            free(data)
+            if data:
+                free(data)
 
     def owned_process(pid):
         if not pid or pid <= 1:
@@ -80,20 +89,40 @@ def native_click(binary, profile, title, click):
         except OSError:
             return False
 
-    names = {title, title + " - Google Chrome for Testing", title + " - Google Chrome"}
+    names = {value.encode("utf-8") for value in (title, title + " - Google Chrome for Testing", title + " - Google Chrome")}
     windows = []
-    for window in children():
+    # Authenticated Xvfb is deliberately unmanaged: only a direct root
+    # client can also satisfy the exact XQueryPointer child check below.
+    roots = children()
+    mapped = owned = titled = exact_title = 0
+    for window in roots:
         state = Attr()
+        if not attrs(d, window, c.byref(state)) or state.map_state != 2:
+            continue
+        mapped += 1
         pid = owner(window)
-        if name(window) in names and owned_process(pid) and attrs(d, window, c.byref(state)) and state.map_state == 2:
-            windows.append((window, pid))
-    demand(len(windows) == 1, "one owned visible Chrome A window not found")
+        if not owned_process(pid):
+            continue
+        owned += 1
+        label_bytes = name(window)
+        titled += bool(label_bytes)
+        if label_bytes not in names:
+            continue
+        exact_title += 1
+        windows.append((window, pid))
+    demand(len(windows) == 1, "one owned visible Chrome A window not found "
+           f"(root={len(roots)}, mapped={mapped}, owned={owned}, titled={titled}, exact-title={exact_title})")
     window, pid = windows[0]
     bind(x, "XSetInputFocus", I, P, UL, I, UL)(d, window, 2, 0)
     sync(d, 0)
-    focus, revert = UL(), I()
-    bind(x, "XGetInputFocus", I, P, c.POINTER(UL), c.POINTER(I))(d, c.byref(focus), c.byref(revert))
-    demand(focus.value == window, "owned window did not receive X input focus")
+    get_focus = bind(x, "XGetInputFocus", I, P, c.POINTER(UL), c.POINTER(I))
+
+    def focused():
+        focus, revert = UL(), I()
+        get_focus(d, c.byref(focus), c.byref(revert))
+        return focus.value == window
+
+    demand(focused(), "owned window did not receive X input focus")
 
     at = c.CDLL("libatspi.so.0")
     glib = c.CDLL("libglib-2.0.so.0")
@@ -192,8 +221,12 @@ def native_click(binary, profile, title, click):
     demand(len(matches) == 1, "one accessible pinned extension button in native toolbar not found")
     bx, by, bw, bh = matches[0]
     state = Attr()
-    demand(owner(window) == pid and owned_process(pid) and name(window) in names and attrs(d, window, c.byref(state)),
-           "native Chrome window changed before pointer delivery")
+
+    def current_window():
+        return (owner(window) == pid and owned_process(pid) and name(window) in names
+                and attrs(d, window, c.byref(state)) and state.map_state == 2 and focused())
+
+    demand(current_window(), "native Chrome window changed before pointer delivery")
     wx, wy, relative = I(), I(), UL()
     translate = bind(x, "XTranslateCoordinates", I, P, UL, UL, I, I, c.POINTER(I), c.POINTER(I), c.POINTER(UL))
     demand(translate(d, window, root, 0, 0, c.byref(wx), c.byref(wy), c.byref(relative)), "could not locate Chrome window on private screen")
@@ -215,6 +248,7 @@ def native_click(binary, profile, title, click):
                    c.byref(xw), c.byref(yw), c.byref(mask)) and qc.value == window
            and rx.value == bx + bw // 2 and ry.value == by + bh // 2,
            "native pointer is not over the exact owned window and button")
+    demand(current_window(), "native Chrome window changed at pointer hit")
     demand(button(d, 1, 1, 0) and button(d, 1, 0, 0), "XTEST native left click did not complete")
     sync(d, 0)
     bind(x, "XCloseDisplay", I, P)(d)
