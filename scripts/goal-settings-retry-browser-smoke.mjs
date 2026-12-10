@@ -197,12 +197,16 @@ async function witness(colorScheme, mode) {
   }
 }
 
-async function witnessFailedWrite() {
+async function witnessUnconfirmedSaves() {
   const context = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 320, height: 780 } });
   const goalCalls = [];
+  const measured = [];
   const blocked = [];
+  let stage = null;
+  let delivered = 0;
+  let measure = false;
   try {
-    await context.route('**/*', route => {
+    await context.route('**/*', async route => {
       const request = route.request();
       const url = new URL(request.url());
       const method = request.method();
@@ -211,38 +215,131 @@ async function witnessFailedWrite() {
         blocked.push(method);
         return route.abort();
       }
-      if (url.pathname === goalPath) {
-        goalCalls.push(method);
-        if (method === 'POST') {
-          assert.deepEqual(request.postDataJSON(), { action: 'save', localTime: '07:45', timeZone: 'America/New_York' });
-          return route.fulfill({ status: 503, json: {} });
-        }
-      }
-      return route.continue();
+      if (measure) measured.push([method, url.pathname]);
+      if (url.pathname !== goalPath) return route.continue();
+      goalCalls.push(method);
+      if (method !== 'POST') return route.continue();
+      assert.ok(stage);
+      assert.equal(new URL(request.url()).search, '');
+      assert.match(request.headers()['x-symind-goal-review'] ?? '', /^v1\./);
+      assert.deepEqual(request.postDataJSON(), { action: 'save', ...stage.change });
+      if (!stage.deliver) return route.fulfill({ status: 503, json: {} });
+      // Submit the ordinary approved write exactly once on the loopback
+      // Worker, then withhold its real receipt from the browser.
+      delivered++;
+      const response = await route.fetch({ maxRedirects: 0 });
+      assert.equal(response.status(), 200);
+      const { goal } = await response.json();
+      assert.deepEqual({ localTime: goal.localTime, timeZone: goal.timeZone, status: goal.status },
+        { ...stage.change, status: 'active' });
+      assert.equal(goal.revision, 1);
+      return route.abort('failed');
     });
     const page = await context.newPage();
     page.setDefaultTimeout(8_000);
+    const startup = ['/api/owner/connections/canvas', goalPath, '/api/owner/inbox', '/api/owner/activity',
+      '/api/owner/today/canvas'];
     await page.goto(origin.href);
     await page.getByLabel('Owner access token').evaluate((input, synthetic) => { input.value = synthetic; }, token);
-    await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+    await Promise.all([...startup.map(async path => {
+      const reply = await page.waitForResponse(origin.origin + path);
+      assert.equal(reply.status(), 200);
+      assert.equal(await reply.finished(), null);
+    }), page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter')]);
     const status = page.locator('#goal-status');
     await status.getByText(/^Save an approved Canvas feed first\./).waitFor();
     await page.getByLabel('Private Canvas calendar feed URL')
       .fill('https://symind-fixture.instructure.com/feeds/calendars/synthetic-goal-retry_123456.ics');
-    await page.getByRole('button', { name: 'Save private feed', exact: true }).press('Enter');
+    await Promise.all([page.waitForResponse(origin.origin + '/api/owner/today/canvas'),
+      page.getByRole('button', { name: 'Save private feed', exact: true }).press('Enter')]);
     await status.getByText(/^No weekday schedule is saved\./).waitFor();
-    await page.locator('#goal-time').fill('07:45');
-    await page.locator('#goal-zone').fill('America/New_York');
-    await page.getByRole('button', { name: 'Review weekday schedule', exact: true }).press('Enter');
     assert.deepEqual(goalCalls, ['GET', 'GET']);
-    await page.getByRole('button', { name: 'Arm weekday schedule', exact: true }).press('Enter');
-    await status.getByText(/^Goal settings are unavailable\./).waitFor();
-    const retry = page.locator('#goal-status ~ button').first();
-    assert.equal(await retry.isVisible(), false);
-    await retry.dispatchEvent('click');
-    assert.equal(await page.locator('#goal-time').inputValue(), '07:45');
-    assert.equal(await page.locator('#goal-zone').inputValue(), 'America/New_York');
-    assert.deepEqual(goalCalls, ['GET', 'GET', 'POST']);
+
+    const panel = page.locator('#school-goal');
+    const draftTitle = page.locator('#draft-form').getByLabel('Title', { exact: true });
+    const plannerDraft = 'Synthetic separate draft kept while checking a save';
+    await draftTitle.fill(plannerDraft);
+    await page.evaluate(() => {
+      window.goalCheckDatabaseCalls = 0;
+      for (const [proto, names] of [[IDBFactory.prototype, ['open', 'deleteDatabase']],
+        [IDBDatabase.prototype, ['transaction']], [Storage.prototype, ['getItem', 'setItem', 'removeItem', 'clear']]]) {
+        for (const name of names) {
+          const original = proto[name];
+          proto[name] = function (...args) {
+            window.goalCheckDatabaseCalls++;
+            return original.apply(this, args);
+          };
+        }
+      }
+      document.documentElement.style.fontSize = '200%';
+    });
+    const time = page.locator('#goal-time');
+    const zone = page.locator('#goal-zone');
+    const review = panel.getByRole('button', { name: 'Review weekday schedule', exact: true });
+    const check = panel.getByRole('button', { name: 'Check saved schedule', exact: true });
+    const visibleReview = panel.getByRole('region', { name: 'Review weekday schedule', exact: true });
+    const saved = { localTime: '07:45', timeZone: 'America/New_York' };
+    const other = { localTime: '09:15', timeZone: 'Pacific/Auckland' };
+    measure = true;
+    for (const [i, change] of [saved, other].entries()) {
+      stage = { change, deliver: i === 0 };
+      const rawZone = ' ' + change.timeZone + ' ';
+      const alreadyMeasured = measured.length;
+      await time.fill(change.localTime);
+      await zone.fill(rawZone);
+      await review.press('Enter');
+      assert.equal(await visibleReview.isVisible(), true);
+      assert.equal(measured.length, alreadyMeasured);
+      await visibleReview.getByRole('button', { name: i === 0 ? 'Arm weekday schedule' : 'Update weekday schedule',
+        exact: true }).press('Enter');
+      await status.getByText(/^Could not confirm whether the schedule was saved\./).waitFor();
+      assert.equal(await visibleReview.isVisible(), false);
+      assert.equal(await review.isDisabled(), true);
+      assert.equal(await time.inputValue(), change.localTime);
+      assert.equal(await zone.inputValue(), rawZone);
+      assert.equal(await panel.getByRole('button', { name: label, exact: true }).count(), 0);
+      await page.locator('#goal-review-confirm').dispatchEvent('click');
+      assert.deepEqual(measured.slice(alreadyMeasured), [['POST', goalPath]]);
+
+      await panel.getByRole('link', { name: 'View Canvas check history', exact: true }).focus();
+      await page.keyboard.press('Tab');
+      assert.equal(await focusOn(check), true);
+      await check.scrollIntoViewIfNeeded();
+      assert.equal(await check.evaluate(button => {
+        const rect = button.getBoundingClientRect();
+        return rect.left >= 0 && rect.right <= innerWidth && button.scrollWidth <= button.clientWidth &&
+          button.matches(':focus-visible') && button.contains(document.elementFromPoint(
+            (rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2));
+      }), true);
+      const checked = page.waitForResponse(reply => reply.url() === origin.origin + goalPath);
+      await page.keyboard.press('Enter');
+      const result = await checked;
+      assert.equal(result.status(), 200);
+      const { goal } = await result.json();
+      assert.equal(goal.revision, 1);
+      assert.equal(goal.localTime, saved.localTime);
+      assert.equal(goal.timeZone, saved.timeZone);
+      await status.getByText('Currently saved: 07:45 (America/New_York), not paused.', { exact: false }).waitFor();
+      assert.equal(await check.isVisible(), false);
+      assert.equal(await focusOn(status), true);
+      assert.equal(await visibleReview.isVisible(), false);
+      assert.equal(await time.inputValue(), change.localTime);
+      assert.equal(await zone.inputValue(), rawZone);
+      assert.equal(await draftTitle.inputValue(), plannerDraft);
+      assert.deepEqual(measured.slice(alreadyMeasured), [['POST', goalPath], ['GET', goalPath]]);
+    }
+    await review.press('Enter');
+    assert.match(await visibleReview.textContent(), /09:15 in Pacific\/Auckland/);
+    await visibleReview.getByRole('button', { name: 'Cancel review', exact: true }).press('Enter');
+    await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    assert.equal(await panel.isVisible(), false);
+    assert.equal(await page.locator('#goal-status').textContent(), '');
+    assert.equal(await zone.inputValue(), '');
+    assert.equal(await draftTitle.inputValue(), '');
+    assert.equal(await page.evaluate(() => window.goalCheckDatabaseCalls), 0);
+    assert.equal(delivered, 1);
+    assert.deepEqual(goalCalls, ['GET', 'GET', 'POST', 'GET', 'POST', 'GET']);
+    assert.deepEqual(measured, [['POST', goalPath], ['GET', goalPath], ['POST', goalPath], ['GET', goalPath]]);
     assert.deepEqual(blocked, []);
   } finally { await context.close(); }
 }
@@ -251,6 +348,7 @@ try {
   for (const colorScheme of ['light', 'dark']) await witness(colorScheme, 'recover');
   await witness('light', 'lock');
   await witness('light', 'deny');
-  await witnessFailedWrite();
-  console.log('Goals manual retry: 429/503/transport then real owner GET, no reconnect, duplicate or hidden requests; 320px/200% focus, dirty draft kept, 401, failed Confirm and late Lock remain closed.');
+  await witnessUnconfirmedSaves();
+  console.log('Goals manual retry: 429/503/transport then real owner GET, no reconnect, duplicate or hidden requests; 320px/200% focus, dirty draft kept, 401 and late Lock remain closed.');
+  console.log('Goals unconfirmed Save: one real dropped receipt and one withheld 503; explicit GET reports the actual current schedule, both drafts kept, no replay or storage.');
 } finally { await browser.close(); }

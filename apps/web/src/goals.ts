@@ -50,7 +50,7 @@ export function wireGoals() {
   let initialRetryEligible = true;
   let retryOffered = false;
   let reviewVersion: string | null = null;
-  let conflictedDraft = false;
+  let recovery: 'conflict' | 'uncertain' | null = null;
   let review: Review | null = null;
   const elapsedNotice = document.createElement('p');
   elapsedNotice.id = 'goal-planned-elapsed';
@@ -97,10 +97,11 @@ export function wireGoals() {
   window.addEventListener('pagehide', clearElapsed);
   const reflect = () => {
     retry.hidden = panel.hidden || !retryOffered;
-    retry.textContent = conflictedDraft ? 'Reload saved goal settings' : 'Retry loading goal settings';
+    retry.textContent = recovery === 'uncertain' ? 'Check saved schedule' :
+      recovery === 'conflict' ? 'Reload saved goal settings' : 'Retry loading goal settings';
     if (pending && !retry.hidden) retry.setAttribute('aria-disabled', 'true');
     else retry.removeAttribute('aria-disabled');
-    fields.disabled = pending || !readyForReview || !last?.sourceReady || !reviewVersion || conflictedDraft;
+    fields.disabled = pending || !readyForReview || !last?.sourceReady || !reviewVersion || recovery !== null;
     // Keep the initiating control focusable while its real Pause request is pending.
     pause.disabled = pending && !pausePending;
     if (pausePending) pause.setAttribute('aria-disabled', 'true');
@@ -124,17 +125,18 @@ export function wireGoals() {
     confirm.textContent = 'Confirm schedule';
     if (moveFocus && hadFocus && !panel.hidden) panel.focus();
   };
-  const draw = (state: State, reportedVersion: string | null, reloadConflict: boolean) => {
-    const recovered = conflictedDraft && reloadConflict && state.sourceReady && reportedVersion !== null;
-    if (!conflictedDraft) {
+  const draw = (state: State, reportedVersion: string | null, checkSaved: boolean) => {
+    const checkedUncertain = recovery === 'uncertain' && checkSaved;
+    const recovered = recovery !== null && checkSaved && state.sourceReady && reportedVersion !== null;
+    if (recovery === null) {
       localTime.value = state.goal?.localTime ?? '08:00';
       timeZone.value = state.goal?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
     }
-    if (recovered) conflictedDraft = false;
+    if (recovered) recovery = null;
     last = state;
     reviewVersion = reportedVersion;
     initialRetryEligible = false;
-    retryOffered = conflictedDraft;
+    retryOffered = recovery !== null;
     const goal = state.goal;
     const disabled = 'Automatic Canvas checks are disabled for this deployment.';
     if (!state.sourceReady) status.textContent = 'Save an approved Canvas feed first.';
@@ -145,24 +147,30 @@ export function wireGoals() {
     else status.textContent = `Schedule armed. Next planned check: ${new Intl.DateTimeFormat(undefined,
       { dateStyle: 'medium', timeStyle: 'short', timeZone: goal.timeZone }).format(new Date(goal.nextRunAt))} (${goal.timeZone}).`;
     if (!state.dispatchEnabled) status.textContent += ' ' + disabled;
+    if (checkedUncertain) {
+      status.textContent += goal ? ` Currently saved: ${goal.localTime} (${goal.timeZone}), ${goal.status === 'paused' ? 'paused' : 'not paused'}.` :
+        ' No weekday schedule is currently saved.';
+    }
     if (recovered) status.textContent += ' Your draft was kept. Review it again before saving.';
-    else if (conflictedDraft) status.textContent += ' Reload saved goal settings before reviewing your draft again.';
+    else if (recovery === 'uncertain') status.textContent += ' Check saved schedule before reviewing your draft again.';
+    else if (recovery === 'conflict') status.textContent += ' Reload saved goal settings before reviewing your draft again.';
     else if (state.sourceReady && !reviewVersion) status.textContent += ' Schedule review is unavailable. Reload before changing it.';
     readyForReview = true;
     drawElapsed();
   };
-  const request = async (change?: { action: 'pause' } | Readonly<Save>, approved?: string, reloadConflict = false) => {
+  const request = async (change?: { action: 'pause' } | Readonly<Save>, approved?: string, checkSaved = false) => {
     if (panel.hidden || (change && pending) ||
-      (change?.action === 'save' && (!readyForReview || conflictedDraft || !approved || approved !== reviewVersion))) return;
+      (change?.action === 'save' && (!readyForReview || recovery !== null || !approved || approved !== reviewVersion))) return;
     clearReview(true);
     const ticket = ++version;
     pending = true;
     pausePending = change?.action === 'pause';
     pauseFocusHash = pausePending && document.activeElement === pause ? location.hash : null;
     let handoffPauseFocus = false;
-    // Only a failed fetch (no response) or an explicit transient HTTP status
-    // can offer a retry. Parsing errors, credentials and failed writes cannot.
     let transient = true;
+    // Before an HTTP response, a failed Save may already have reached the
+    // Worker; a 503 can also arrive after the update. Offer a read, not a repeat.
+    let unconfirmedSave = change?.action === 'save';
     if (retryOffered) status.textContent = 'Checking goal settings…';
     readyForReview = false;
     clearElapsed();
@@ -174,9 +182,11 @@ export function wireGoals() {
         }, body: JSON.stringify(change),
       } : { cache: 'no-store' });
       transient = response.status === 429 || response.status === 503;
+      unconfirmedSave = change?.action === 'save' && response.status === 503;
       if (change?.action === 'save' && response.status === 412) {
         if (ticket === version) {
-          conflictedDraft = retryOffered = true;
+          recovery = 'conflict';
+          retryOffered = true;
           reviewVersion = null;
           status.textContent = 'The saved schedule or Canvas connection changed. Your draft was kept. Reload saved goal settings before reviewing again.';
         }
@@ -190,17 +200,24 @@ export function wireGoals() {
           document.activeElement === pause && document.hasFocus() && !document.hidden;
         const returned = response.headers.get(goalReviewHeader);
         const usable = returned && /^v1\.[1-9][0-9]{0,15}\.(none|[1-9][0-9]{0,15})$/.test(returned) ? returned : null;
-        draw(state, usable, reloadConflict);
+        draw(state, usable, checkSaved);
         handoffPauseFocus = shouldHandoffPause;
         if (change) document.dispatchEvent(new Event('symind-goal-settings'));
       }
     } catch (error) {
       if (ticket === version) {
-        retryOffered = !change && transient && (conflictedDraft || (initialRetryEligible && last === null));
-        if (!retryOffered) initialRetryEligible = false;
-        const message = error instanceof Error ? error.message : 'Goal settings are unavailable.';
-        status.textContent = retryOffered ? 'Goal settings are temporarily unavailable.' :
-          message + ' Reload this page before reviewing another schedule change.';
+        if (unconfirmedSave) {
+          recovery = 'uncertain';
+          retryOffered = true;
+          reviewVersion = null;
+          status.textContent = 'Could not confirm whether the schedule was saved. Your draft was kept. Check saved schedule before reviewing again.';
+        } else {
+          retryOffered = !change && transient && (recovery !== null || (initialRetryEligible && last === null));
+          if (!retryOffered) initialRetryEligible = false;
+          const message = error instanceof Error ? error.message : 'Goal settings are unavailable.';
+          status.textContent = retryOffered ? 'Goal settings are temporarily unavailable.' :
+            message + ' Reload this page before reviewing another schedule change.';
+        }
       }
     } finally {
       if (ticket === version) {
@@ -295,7 +312,7 @@ export function wireGoals() {
   });
   retry.addEventListener('click', () => {
     if (!retryOffered || retry.hidden || !retry.isConnected || panel.hidden || pending || document.hidden) return;
-    void request(undefined, undefined, conflictedDraft);
+    void request(undefined, undefined, recovery !== null);
   });
   document.addEventListener('symind-canvas-settings', () => { void request(); });
   return (show: boolean) => {
@@ -308,7 +325,7 @@ export function wireGoals() {
     last = null;
     initialRetryEligible = show;
     retryOffered = false;
-    conflictedDraft = false;
+    recovery = null;
     reviewVersion = null;
     clearElapsed();
     clearReview(false);
