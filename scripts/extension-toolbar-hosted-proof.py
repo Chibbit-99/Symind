@@ -21,7 +21,7 @@ class Rect(c.Structure):
     _fields_ = [(key, I) for key in ("x", "y", "width", "height")]
 
 
-def native_click(binary, profile, title, click):
+def native_click(binary, profile, title, browser_pid, browser_start, click):
     x = c.CDLL("libX11.so.6")
     test = c.CDLL("libXtst.so.6")
     d = bind(x, "XOpenDisplay", P, c.c_char_p)(None)
@@ -86,6 +86,8 @@ def native_click(binary, profile, title, click):
                 free(data)
 
     def process_receipt(pid):
+        if pid != browser_pid:
+            return "pipe-pid-mismatch"
         proc = Path("/proc") / str(pid)
         try:
             if proc.stat().st_uid != os.getuid():
@@ -97,14 +99,19 @@ def native_click(binary, profile, title, click):
                 return "exe-mismatch"
         except OSError:
             return "exe-unreadable"
+        # Browser pipe verified the true argv and sandbox flags. Never parse
+        # Chrome's flattened process display title or authorize by PID alone.
         try:
-            cmds = (proc / "cmdline").read_bytes().split(b"\0")
-        except OSError:
-            return "cmdline-unreadable"
-        if os.fsencode("--user-data-dir=" + str(profile)) not in cmds:
-            return "profile-mismatch"
-        if any(a in cmds for a in (b"--no-sandbox", b"--disable-seccomp-filter-sandbox")):
-            return "forbidden-flag"
+            record = (proc / "stat").read_text()
+            start_fields = record.rsplit(") ", 1)[-1].split()
+            if (not record.startswith(str(pid) + " (") or len(start_fields) <= 19
+                    or start_fields[1] != str(os.getppid()) or start_fields[19] != browser_start):
+                return "pipe-process-mismatch"
+            default = profile / "Default"
+            if default.resolve(strict=True) != default or not default.is_dir() or default.stat().st_uid != os.getuid():
+                return "profile-path-changed"
+        except (OSError, UnicodeError):
+            return "process-or-profile-unreadable"
         return "owned"
 
     names = {value.encode("utf-8") for value in (title, title + " - Google Chrome for Testing", title + " - Google Chrome")}
@@ -282,10 +289,17 @@ def main():
             c.CDLL(library)
         print("Native driver ABI libraries found. No window, popup or permission was tested.")
         return
-    demand(len(sys.argv) == 5 and sys.argv[4] in {"locate", "click"} and os.getuid() != 0 and os.environ.get("SYMIND_TOOLBAR_SYNTHETIC") == "1",
+    demand(len(sys.argv) == 7 and sys.argv[6] in {"locate", "click"} and os.getuid() != 0 and os.environ.get("SYMIND_TOOLBAR_SYNTHETIC") == "1",
            "private toolbar harness was not used")
-    binary, profile = (Path(v).resolve(strict=True) for v in sys.argv[1:3])
-    native_click(binary, profile, sys.argv[3], sys.argv[4] == "click")
+    binary = Path(sys.argv[1]).resolve(strict=True)
+    profile = Path(sys.argv[2])
+    demand(profile.is_absolute() and str(profile) == sys.argv[2] and profile.resolve(strict=True) == profile,
+           "private profile path was not canonical")
+    browser_pid, start = sys.argv[4:6]
+    demand(all(x.isascii() and x.isdecimal() and x[0] != "0" for x in (browser_pid, start))
+           and len(browser_pid) <= 10 and len(start) <= 20 and 1 < int(browser_pid) <= 0x7fffffff,
+           "invalid private browser process receipt")
+    native_click(binary, profile, sys.argv[3], int(browser_pid), start, sys.argv[6] == "click")
 
 
 if __name__ == "__main__":

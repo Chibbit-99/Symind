@@ -112,6 +112,45 @@ async function until(test, description, ms = 6000) {
   throw new Error(description);
 }
 
+async function ownedChromeProcess(context, executable, profile) {
+  // On Linux Chrome can rewrite /proc/PID/cmdline into one display string.
+  // Use true argv and PID from the already-owned browser pipe, not that text.
+  let pipe;
+  try {
+    pipe = await context.browser()?.newBrowserCDPSession();
+    assert.ok(pipe, 'Private Chrome browser pipe unavailable.');
+    const { arguments: args } = await pipe.send('Browser.getBrowserCommandLine');
+    assert.ok(Array.isArray(args) && args.length <= 256 &&
+      args.every(arg => typeof arg === 'string' && arg.length <= 4096), 'Invalid Chrome argv receipt.');
+    const switches = args.filter(arg => /^-{1,2}(?:user-data-dir|profile-directory)(?:=|$)/.test(arg));
+    assert.ok(switches.length === 1 && switches[0] === '--user-data-dir=' + profile,
+      'Chrome argv does not have exactly the private canonical profile.');
+    assert.ok(args.filter(arg => arg === '--remote-debugging-pipe').length === 1 &&
+      !args.some(arg => /^-{1,2}(?:remote-debugging-port|remote-debugging-address|no-sandbox|disable-seccomp-filter-sandbox|disable-setuid-sandbox)(?:=|$)/.test(arg)),
+    'Chrome must use the private pipe and the normal sandbox.');
+    const { processInfo } = await pipe.send('SystemInfo.getProcessInfo');
+    assert.ok(Array.isArray(processInfo) && processInfo.length <= 128, 'Invalid Chrome process receipt.');
+    const browser = processInfo.filter(proc => proc.type === 'browser');
+    const pid = browser[0]?.id;
+    assert.ok(browser.length === 1 && Number.isSafeInteger(pid) && pid > 1 && pid <= 0x7fffffff,
+      'Expected one Chrome browser process on the private pipe.');
+    const proc = '/proc/' + pid;
+    assert.ok((await lstat(proc)).uid === process.getuid() && (await realpath(proc + '/exe')) === executable,
+      'Chrome browser process ownership differs from the verified executable.');
+    const stat = await readFile(proc + '/stat', 'utf8');
+    const end = stat.lastIndexOf(') ');
+    const fields = stat.slice(end + 2).trim().split(' ');
+    const start = fields[19];
+    assert.ok(end > 0 && stat.startsWith(pid + ' (') && fields[1] === String(process.pid) &&
+      /^[1-9][0-9]{0,19}$/.test(start), 'Chrome process is not the owned child with a live start receipt.');
+    return { pid, start };
+  } catch {
+    throw new Error('Private Chrome pipe did not verify canonical argv, sandbox flags and owned process.');
+  } finally {
+    await pipe?.detach().catch(() => {});
+  }
+}
+
 const [mode, archive] = process.argv.slice(2);
 const root = await realpath(await mkdtemp(join(tmpdir(), 'symind-native-toolbar-ci-')));
 let context;
@@ -154,7 +193,9 @@ try {
     const extensionOrigin = 'chrome-extension://' + extensionId;
     const popupUrl = extensionOrigin + '/popup.html';
     const profile = join(root, 'profile');
-    await mkdir(join(profile, 'Default'), { recursive: true, mode: 0o700 });
+    const defaultProfile = join(profile, 'Default');
+    await mkdir(defaultProfile, { recursive: true, mode: 0o700 });
+    assert.ok((await realpath(defaultProfile)) === defaultProfile, 'Private profile path is not canonical.');
     // Presentation only: pre-pin the unpacked path-derived ID; no permission
     // prefs and no registration/policy imported from any other profile.
     await writeFile(join(profile, 'Default', 'Preferences'),
@@ -164,7 +205,8 @@ try {
       executablePath: executable, headless: false, chromiumSandbox: true, env, timeout: 18_000,
       serviceWorkers: 'block', viewport: null,
       ignoreDefaultArgs: ['--disable-extensions', '--unsafely-disable-devtools-self-xss-warnings', '--enable-unsafe-swiftshader'],
-      args: ['--lang=en-US', '--window-position=20,20', '--window-size=1160,760', '--ozone-platform=x11',
+      // Only enables the argv getter on this already private test pipe.
+      args: ['--enable-automation', '--lang=en-US', '--window-position=20,20', '--window-size=1160,760', '--ozone-platform=x11',
         '--force-renderer-accessibility', '--disable-sync', '--disable-quic', '--dns-prefetch-disable',
         `--proxy-server=http://${web.host}`, `--proxy-bypass-list=<-loopback>;${web.host}`,
         '--disable-extensions-except=' + unpacked, '--load-extension=' + unpacked],
@@ -178,8 +220,8 @@ try {
       const isExtension = url.protocol === 'chrome-extension:' && url.hostname === extensionId &&
         files.slice(1).includes(url.pathname.slice(1));
       if (request.method() === 'GET' && (isFixture || isExtension)) return route.continue();
-      // chrome://sandbox is browser-owned, not an HTTP request or permission.
-      if (url.href === 'chrome://sandbox/') return route.continue();
+      // Browser-owned receipts, not HTTP requests or permissions.
+      if (url.href === 'chrome://sandbox/' || url.href === 'chrome://version/') return route.continue();
       unexpected += 1;
       return route.abort();
     });
@@ -187,6 +229,13 @@ try {
     const a = context.pages()[0];
     await a.goto('chrome://sandbox/');
     await a.getByText('You are adequately sandboxed.', { exact: true }).waitFor();
+    phase = 'private profile and browser process';
+    const browserProcess = await ownedChromeProcess(context, executable, profile);
+    await a.goto('chrome://version/');
+    await a.waitForFunction(expected => document.querySelector('#profile_path')?.textContent === expected,
+      defaultProfile);
+    assert.ok((await realpath(defaultProfile)) === defaultProfile, 'Chrome profile path did not stay canonical.');
+    step('Verified exactly one private profile switch, its browser-reported Default profile and the owned browser process.');
     const b = await context.newPage();
     await a.goto(aUrl);
     await b.goto(bUrl);
@@ -229,7 +278,8 @@ try {
 
     phase = 'native toolbar hit and access';
     const clickEnv = { ...env, SYMIND_TOOLBAR_SYNTHETIC: '1' };
-    const native = verb => run('/usr/bin/python3', [driver, executable, profile, web.titleA, verb], clickEnv);
+    const native = verb => run('/usr/bin/python3',
+      [driver, executable, profile, web.titleA, String(browserProcess.pid), browserProcess.start, verb], clickEnv);
     let attempt;
     try {
       await until(() => { attempt = native('locate'); return attempt.status === 0; }, 'Native toolbar button was not located.');
