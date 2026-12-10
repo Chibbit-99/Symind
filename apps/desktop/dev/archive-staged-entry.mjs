@@ -228,14 +228,14 @@ async function exerciseGtkBackup(root, archivePath, version) {
   }
 }
 
-async function exerciseGtkRecovery(root, archivePath, version) {
+async function exerciseGtkRecovery(root, archivePath, version, restoreJson = false) {
   assert(process.platform === 'linux' && process.getuid() > 0 && version === '0.0.1');
   app.commandLine.appendSwitch('xdg-portal-required-version', '999');
   app.commandLine.appendSwitch('gtk-version', '3');
   const fixtures = join(root, 'recovery-fixtures');
   const backupFolder = join(fixtures, 'backup');
   const outputFolder = join(fixtures, 'recovered');
-  const sourcePath = join(backupFolder, 'symind-study.sqlite');
+  const sourcePath = restoreJson ? join(fixtures, 'synthetic-notes.json') : join(backupFolder, 'symind-study.sqlite');
   const destination = join(outputFolder, 'native-recovered.sqlite');
   mkdirSync(fixtures, { mode: 0o700 });
   mkdirSync(outputFolder, { mode: 0o700 });
@@ -251,13 +251,15 @@ async function exerciseGtkRecovery(root, archivePath, version) {
     const note = producer.create({ title: 'Synthetic physics recovery note', body: 'Initial fixture.' });
     expected = producer.update(note.id, note.revision, { title: note.title, body: 'The recovered pendulum study note.' });
     assert(expected);
-    producer.backupToNewFolder(backupFolder);
+    if (restoreJson) await writeFile(sourcePath, producer.exportNotes(), { flag: 'wx', mode: 0o600 });
+    else producer.backupToNewFolder(backupFolder);
   } finally { producer.close(); }
 
   assert.deepEqual(await readdir(outputFolder), []);
   const original = await readFile(archivePath);
   const backup = await readFile(sourcePath);
-  phase = 'loading the real GTK SQLite recovery test window';
+  const kind = restoreJson ? 'JSON' : 'SQLite';
+  phase = `loading the real GTK ${kind} recovery test window`;
   const preview = await openArchiveWindow({ archivePath, disposableRecovery: { source: sourcePath, destination } });
   try {
     const native = preview.window.getNativeWindowHandle();
@@ -265,20 +267,32 @@ async function exerciseGtkRecovery(root, archivePath, version) {
     const parentXid = native.readUInt32LE(0);
     assert(parentXid > 0 && (native.length === 4 || native.readUInt32LE(4) === 0));
     const { webContents } = preview.window;
-    phase = 'awaiting the real GTK backup source and new recovery destination';
-    await writeFile(join(root, 'gtk-open-ready'), String(parentXid), { flag: 'wx', mode: 0o600 });
-    await webContents.executeJavaScript("document.querySelector('[data-command=restore-sqlite]').click()");
-    let finished = false;
-    for (let i = 0; i < 200; i++) {
-      const status = await webContents.executeJavaScript("document.querySelector('#archive-status').textContent");
-      if (status === 'Recovered 1 note to a separate archive. Your current archive is unchanged.') {
-        finished = true;
-        break;
+    const open = () => webContents.executeJavaScript(restoreJson ?
+      "document.querySelector('[data-command=restore-json]').click()" :
+      "document.querySelector('[data-command=restore-sqlite]').click()");
+    const waitForRecovery = async expectedStatus => {
+      for (let i = 0; i < 200; i++) {
+        const status = await webContents.executeJavaScript("document.querySelector('#archive-status').textContent");
+        if (status === expectedStatus) return;
+        if (!status.startsWith('Recovering')) throw new Error(`Unexpected GTK ${kind} recovery completion state.`);
+        await wait(100);
       }
-      if (!status.startsWith('Recovering')) throw new Error('Unexpected GTK SQLite recovery completion state.');
-      await wait(100);
+      throw new Error(`Expected GTK ${kind} recovery status did not appear.`);
+    };
+    if (restoreJson) {
+      phase = 'awaiting cancellation in the real GTK JSON source chooser';
+      await writeFile(join(root, 'gtk-cancel-ready'), String(parentXid), { flag: 'wx', mode: 0o600 });
+      await open();
+      await waitForRecovery('Cancelled. No changes were made.');
+      assert.deepEqual(await readdir(outputFolder), []);
+      assert.deepEqual(await readFile(archivePath), original);
+      assert.deepEqual(await readFile(sourcePath), backup);
+      console.log('Real GTK JSON source chooser cancelled without changing either input or writing recovery output.');
     }
-    assert(finished, 'Expected GTK SQLite recovery status did not appear.');
+    phase = `awaiting the real GTK ${kind} source and new recovery destination`;
+    await writeFile(join(root, 'gtk-open-ready'), String(parentXid), { flag: 'wx', mode: 0o600 });
+    await open();
+    await waitForRecovery('Recovered 1 note to a separate archive. Your current archive is unchanged.');
     assert.deepEqual(await readdir(outputFolder), ['native-recovered.sqlite']);
     assert(lstatSync(destination).isFile());
     const restored = openStudyStore(destination, { readOnly: true });
@@ -290,7 +304,7 @@ async function exerciseGtkRecovery(root, archivePath, version) {
     } finally { restored.close(); }
     assert.deepEqual(await readFile(archivePath), original);
     assert.deepEqual(await readFile(sourcePath), backup);
-    console.log('Real GTK source and destination dialogs recovered the exact searchable note to a new SQLite file; current archive and backup were unchanged.');
+    console.log(`Real GTK ${kind} source and destination dialogs recovered the exact searchable note to a new SQLite file; both inputs were unchanged.`);
   } finally {
     await preview.close();
   }
@@ -318,8 +332,8 @@ async function exercise() {
     await exerciseGtkBackup(root, archivePath, version);
     return;
   }
-  if (process.env.SYMIND_NATIVE_DIALOG_MODE === 'gtk-restore') {
-    await exerciseGtkRecovery(root, archivePath, version);
+  if (process.env.SYMIND_NATIVE_DIALOG_MODE === 'gtk-restore' || process.env.SYMIND_NATIVE_DIALOG_MODE === 'gtk-restore-json') {
+    await exerciseGtkRecovery(root, archivePath, version, process.env.SYMIND_NATIVE_DIALOG_MODE === 'gtk-restore-json');
     return;
   }
   const backupParent = join(root, 'backup');

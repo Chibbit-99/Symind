@@ -1,4 +1,4 @@
-"""Drive a known transient GTK save dialog on the test's private Xvfb only."""
+"""Drive a known transient GTK chooser on the test's private Xvfb only."""
 
 import ctypes as C
 import os
@@ -10,6 +10,7 @@ TITLES = {
     "export": b"Save an unencrypted Symind notes export",
     "backup": b"Choose a private local folder for an unencrypted Symind backup",
     "restore": b"Open a Symind archive backup",
+    "restore-json": b"Open a Symind notes export",
 }
 RECOVERY_SAVE_TITLE = b"Save the recovered notes to a new Symind archive"
 UL = C.c_ulong
@@ -105,6 +106,7 @@ def drive(root, pid, scenario):
                         C.byref(windows), C.byref(count)):
             return None
         try:
+            match = None
             for window in windows[:count.value]:
                 if window == exclude or title(window) != (wanted_title or TITLES[scenario]):
                     continue
@@ -117,8 +119,12 @@ def drive(root, pid, scenario):
                     continue
                 observed.add("parent")
                 if attrs(display, window, C.byref(attribute)) and attribute.map_state == 2:  # IsViewable
-                    return window
-            return None
+                    if scenario != "restore-json":
+                        return window
+                    if match is not None:
+                        raise RuntimeError("More than one owned GTK JSON recovery chooser matched.")
+                    match = window
+            return match
         finally:
             if windows:
                 free(windows)
@@ -181,16 +187,23 @@ def drive(root, pid, scenario):
                 raise RuntimeError("The synthetic path is unsupported by this private X11 test keyboard.")
         return path
 
-    def drive_recovery():
+    def drive_recovery(exclude=None, expected_parent=None):
         parent = wait_for(lambda: parent_from("gtk-open-ready"), lambda: "waiting for the trusted GTK recovery marker")
-        source_window = wait_for(lambda: chooser(parent), lambda: dialog_phase("recovery source"))
-        target = root / "recovery-fixtures" / "backup" / "symind-study.sqlite"
+        if expected_parent is not None and parent != expected_parent:
+            raise RuntimeError("The GTK JSON recovery parent changed after cancellation.")
+
+        def source_chooser():
+            return chooser(parent, exclude=exclude)
+
+        source_window = wait_for(source_chooser, lambda: dialog_phase("recovery source"))
+        target = root / "recovery-fixtures"
+        target = target / "synthetic-notes.json" if scenario == "restore-json" else target / "backup" / "symind-study.sqlite"
         if not target.is_file() or target.resolve() != target:
             raise RuntimeError("The controlled synthetic recovery source is missing or redirected.")
         time.sleep(0.35)
 
         def source_input(keys, modifier=None):
-            if chooser(parent) != source_window:
+            if source_chooser() != source_window:
                 raise RuntimeError("The verified GTK recovery source chooser changed before input.")
             input_to(source_window, keys, modifier)
 
@@ -221,6 +234,15 @@ def drive(root, pid, scenario):
         wait_for(lambda: save_dialog() != destination, lambda: "waiting for the GTK recovery destination chooser to close")
 
     try:
+        if scenario == "restore-json":
+            parent = wait_for(lambda: parent_from("gtk-cancel-ready"), lambda: "waiting for the trusted JSON cancellation marker")
+            first = wait_for(lambda: chooser(parent), lambda: dialog_phase("JSON recovery cancellation"))
+            if chooser(parent) != first:
+                raise RuntimeError("The verified GTK JSON recovery source chooser changed before cancellation.")
+            input_to(first, [b"Escape"])
+            wait_for(lambda: chooser(parent) != first, lambda: "waiting for the verified JSON source cancellation")
+            drive_recovery(exclude=first, expected_parent=parent)
+            return
         if scenario == "restore":
             drive_recovery()
             return

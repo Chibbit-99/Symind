@@ -1,0 +1,61 @@
+# Temporary validation on one Dot draft branch; do not put this on main.
+name: Temporary GTK archive recovery acceptance
+
+on:
+  push:
+    branches:
+      - 'dot/gtk-json-recovery-validation'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: symind-gtk-recovery-acceptance
+  cancel-in-progress: true
+
+jobs:
+  recovery:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Stage the pinned synthetic Electron payload
+        id: stage
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(id -u)" -ne 0
+          for tool in xvfb-run Xvfb /usr/bin/python3; do command -v "$tool"; done
+          runtime="$RUNNER_TEMP/symind-electron"
+          archive="$RUNNER_TEMP/symind-electron.zip"
+          mkdir "$runtime"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 -o "$archive" \
+            'https://github.com/electron/electron/releases/download/v44.12.0/electron-v44.12.0-linux-x64.zip'
+          printf '%s  %s\n' '7ce1ba9002735ab63b0de94c176a269c3a95b97e5169e6a4d1867f2105ac21a3' "$archive" | sha256sum --check
+          unzip -q "$archive" -d "$runtime"
+          sudo chown root:root "$runtime/chrome-sandbox"
+          sudo chmod 4755 "$runtime/chrome-sandbox"
+          node scripts/stage-desktop-acceptance.mjs "$runtime" 0.0.1
+      - name: Recheck stock GTK SQLite recovery
+        shell: bash
+        run: |
+          root=$(mktemp -d "$RUNNER_TEMP/symind-gtk-restore.XXXXXX")
+          trap 'rm -rf -- "$root"' EXIT
+          export TMPDIR="$root"
+          xvfb-run -a -s '-screen 0 1280x1024x24 -nolisten tcp' \
+            node scripts/desktop-native-dialog-acceptance.mjs "$RUNNER_TEMP/symind-electron" restore
+      - name: Verify GTK JSON source cancellation and exact recovery
+        if: ${{ !cancelled() && steps.stage.outcome == 'success' }}
+        shell: bash
+        run: |
+          root=$(mktemp -d "$RUNNER_TEMP/symind-gtk-restore-json.XXXXXX")
+          trap 'rm -rf -- "$root"' EXIT
+          export TMPDIR="$root"
+          xvfb-run -a -s '-screen 0 1280x1024x24 -nolisten tcp' \
+            node scripts/desktop-native-dialog-acceptance.mjs "$RUNNER_TEMP/symind-electron" restore-json
