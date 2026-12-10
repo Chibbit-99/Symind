@@ -10,6 +10,7 @@ export type ConnectorDayBaseline = Readonly<{
 type DayChange = Readonly<{
   key: string;
   read: ConnectorReadKind;
+  sourceRevision: number;
   source: ConnectorSourceReference;
   fromDay: string;
   toDay: string;
@@ -22,7 +23,8 @@ type Result = { kind: 'advanced'; baseline: ConnectorDayBaseline; changes: reado
 export function advanceConnectorDayBaseline(scopeInput: unknown, previous: ConnectorDayBaseline | null,
   receiptInput: unknown): Result {
   const scope = parseConnectorReadScope(scopeInput);
-  if (!scope || (previous && (scope.sourceId !== previous.scope.sourceId || scope.read !== previous.scope.read ||
+  if (!scope || (previous && (scope.sourceId !== previous.scope.sourceId ||
+    scope.sourceRevision !== previous.scope.sourceRevision || scope.read !== previous.scope.read ||
     scope.startDay !== previous.scope.startDay || scope.endDay !== previous.scope.endDay ||
     scope.referenceOrigin !== previous.scope.referenceOrigin))) {
     return { kind: 'rejected', baseline: previous, changes: [] };
@@ -44,8 +46,8 @@ export function advanceConnectorDayBaseline(scopeInput: unknown, previous: Conne
     // All identity parts except the separators have a validated delimiter-free shape.
     // This key is stable for a replay of the same observation, not an exactly-once guarantee.
     changes.push(Object.freeze({
-      key: `${scope.sourceId}/${scope.read}/${itemId}/${observedAt}`,
-      read: scope.read, source: Object.freeze(record.source), fromDay, toDay: record.day,
+      key: `${scope.sourceId}/${scope.sourceRevision}/${scope.read}/${itemId}/${observedAt}`,
+      read: scope.read, sourceRevision: scope.sourceRevision, source: Object.freeze(record.source), fromDay, toDay: record.day,
     }));
   }
   return {

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { parseCalendarSnapshot } from '../packages/shared/src/calendar.ts';
 import { advanceConnectorDayBaseline } from '../packages/shared/src/connector-read-baseline.mts';
 import type { ConnectorReadScope } from '../packages/shared/src/connector-read.ts';
 
-const first: ConnectorReadScope = { version: 1, sourceId: 'synthetic-first', read: 'assignment-deadlines',
+const first: ConnectorReadScope = { version: 2, sourceId: 'synthetic-first', sourceRevision: 1, read: 'assignment-deadlines',
   startDay: '2028-02-01', endDay: '2028-02-29', referenceOrigin: 'https://first.example' };
 const second: ConnectorReadScope = { ...first, sourceId: 'synthetic-second', referenceOrigin: 'https://second.example' };
 const title = 'Same synthetic study deadline';
@@ -26,7 +28,7 @@ function parsedFixture(scope: ConnectorReadScope, date: string, time: number) {
   assert.equal(item.uid, uid);
   assert.equal(item.title, title);
   assert.equal(item.sourceUrl, link);
-  return { version: 1, sourceId: scope.sourceId, read: scope.read, outcome: 'available', error: null,
+  return { version: 2, sourceId: scope.sourceId, sourceRevision: scope.sourceRevision, read: scope.read, outcome: 'available', error: null,
     attemptedAt: time, lastSuccess: time, records: [{
       title: item.title, day: item.when.value, source: { sourceId: scope.sourceId, itemId: item.uid, link: item.sourceUrl },
     }] };
@@ -49,7 +51,7 @@ test('equal title and provider UID in two genuine synthetic iCalendar feeds do n
   const b1 = advanceConnectorDayBaseline(second, b0.baseline, b1Receipt);
   assert.equal(b1.kind, 'advanced');
   assert.deepEqual(b1.changes, [{
-    key: 'synthetic-second/assignment-deadlines/same-provider-uid/2000', read: 'assignment-deadlines',
+    key: 'synthetic-second/1/assignment-deadlines/same-provider-uid/2000', read: 'assignment-deadlines', sourceRevision: 1,
     source: { sourceId: 'synthetic-second', itemId: uid, link: 'https://second.example/items/1' },
     fromDay: '2028-02-20', toDay: '2028-02-21',
   }]);
@@ -132,4 +134,59 @@ test('metadata-only changes and nonmatching items do not create date-change reco
   const reappeared = advanceConnectorDayBaseline(first, empty.baseline, parsedFixture(first, '20280221', 4000));
   assert.equal(reappeared.kind, 'advanced');
   assert.deepEqual(reappeared.changes, [], 'a missing baseline day is not evidence of a move');
+});
+
+test('a separately approved second lane cannot reuse its old baseline or receipt after a SQLite configuration revision change', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    for (const migration of ['0001_foundation.sql', '0003_canvas_config_revision.sql']) {
+      db.exec(readFileSync(new URL(`../migrations/${migration}`, import.meta.url), 'utf8'));
+    }
+    const insert = db.prepare("INSERT INTO connections (id, kind, label) VALUES (?, 'ical', 'Synthetic only')");
+    insert.run(first.sourceId);
+    insert.run(second.sourceId);
+    const enabledRevision = db.prepare("SELECT config_revision FROM connections WHERE id = ? AND kind = 'ical' AND enabled = 1");
+    // The fixture supplies approval independently. This SQL only checks the
+    // same revision metadata used by production; it is not an approval issuer.
+    const current = (approved: ConnectorReadScope) =>
+      enabledRevision.get(approved.sourceId)?.config_revision === approved.sourceRevision ? approved : null;
+    assert.equal(current(first), first);
+    assert.equal(current(second), second);
+    const a0 = advanceConnectorDayBaseline(first, null, parsedFixture(first, '20280220', 1000));
+    const b0 = advanceConnectorDayBaseline(second, null, parsedFixture(second, '20280220', 1000));
+    assert.equal(a0.kind, 'advanced');
+    assert.equal(b0.kind, 'advanced');
+    const waitingFromOldRevision = parsedFixture(second, '20280221', 2000);
+    const oldMove = advanceConnectorDayBaseline(second, b0.baseline, waitingFromOldRevision);
+    assert.equal(oldMove.kind, 'advanced');
+    assert.equal(oldMove.changes.length, 1);
+
+    db.prepare('UPDATE connections SET config_revision = config_revision + 1 WHERE id = ?').run(second.sourceId);
+    assert.equal(current(first), first);
+    assert.equal(current(second), null);
+    const replacement = { ...second, sourceRevision: 2 };
+    assert.equal(current(replacement), replacement);
+    const newRead = parsedFixture(replacement, '20280222', 1000);
+    assert.equal(advanceConnectorDayBaseline(replacement, b0.baseline, newRead).kind, 'rejected');
+    assert.deepEqual(advanceConnectorDayBaseline(replacement, null, waitingFromOldRevision),
+      { kind: 'rejected', baseline: null, changes: [] });
+    const baseline = advanceConnectorDayBaseline(replacement, null, newRead);
+    assert.equal(baseline.kind, 'advanced');
+    assert.deepEqual(baseline.changes, []);
+    const wrongRevision = advanceConnectorDayBaseline(replacement, baseline.baseline, waitingFromOldRevision);
+    assert.equal(wrongRevision.kind, 'rejected');
+    assert.equal(wrongRevision.baseline, baseline.baseline);
+    const newMove = advanceConnectorDayBaseline(replacement, baseline.baseline, parsedFixture(replacement, '20280224', 2000));
+    assert.equal(newMove.changes.length, 1);
+    assert.equal(newMove.changes[0]?.sourceRevision, 2);
+    assert.equal(newMove.changes[0]?.source.sourceId, second.sourceId);
+    assert.equal(newMove.changes[0]?.source.link, 'https://second.example/items/1');
+    assert.notEqual(newMove.changes[0]?.key, oldMove.changes[0]?.key);
+    assert.deepEqual(a0.baseline.days, [{ itemId: uid, day: '2028-02-20' }]);
+    assert.equal(a0.baseline.scope.sourceRevision, 1);
+    db.prepare('UPDATE connections SET enabled = 0, config_revision = config_revision + 1 WHERE id = ?').run(second.sourceId);
+    assert.equal(current(replacement), null);
+    assert.equal(current({ ...second, sourceRevision: 3 }), null, 'matching revision is not enough for a disabled source');
+    assert.equal(current(first), first);
+  } finally { db.close(); }
 });
