@@ -30,10 +30,11 @@ jobs:
           (
             cd "$tools"
             sha256sum --strict --check <<'INPUTS'
-          d1f7972d2313b434360e31a5faf1ee92d9e6374a14dd1f05bb8fa7cb24d0030f  hosted-run.sh
-          e0251c4c831897cf1db7f7556ccf80f12fd60625dc7e233bfa75d7c33e3669a9  signed-apt.sh
+          7b128c0dcfaa2aced0e0df5800fc9e6f3d8c2507b634c66385dcddc2457e0e56  hosted-run.sh
+          87cdc1f5cc4616a312b314658e54f9e90a8efd43543688ed3d9700a21bb1b179  signed-apt.sh
           cd6e67246b83c3a848e5b1ab94e169d66da76759bd02c999e126bd7b2a9ed0b6  guest.sh
           5c917fa241a1f217c30f35071102e4bd353f968e02d40ddfc28681d80fbd337a  host-stage.mjs
+          be253a963df4cc4a46d267177e5a4362f61fb451092f4b5e3c54eecfabc77c73  vga-observe.py
           INPUTS
           )
           timeout -k 15s 20m bash "$tools/hosted-run.sh" "$GITHUB_WORKSPACE/exact-source"

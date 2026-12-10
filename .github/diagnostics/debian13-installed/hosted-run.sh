@@ -5,8 +5,9 @@ umask 077
 export LC_ALL=C
 stage=host-identity
 root=
+observer=
 trap 'exit 124' TERM INT
-trap 'rc=$?; if [[ $rc != 0 ]]; then printf "SYMIND_DEBIAN wrapper FAIL %s rc=%s\n" "$stage" "$rc"; fi; if [[ -n "$root" ]]; then rm -rf -- "$root"; fi' EXIT
+trap 'rc=$?; if [[ $rc != 0 ]]; then printf "SYMIND_DEBIAN wrapper FAIL %s rc=%s\n" "$stage" "$rc"; fi; if [[ -n "$observer" ]]; then kill "$observer" 2>/dev/null || true; wait "$observer" 2>/dev/null || true; fi; if [[ -n "$root" ]]; then rm -rf -- "$root"; fi' EXIT
 [[ $# == 1 && $(id -u) != 0 && $(uname -m) == x86_64 &&
    "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
 [[ $(. /etc/os-release; printf '%s:%s' "$ID" "$VERSION_CODENAME") == ubuntu:noble ]]
@@ -14,16 +15,21 @@ trap 'rc=$?; if [[ $rc != 0 ]]; then printf "SYMIND_DEBIAN wrapper FAIL %s rc=%s
 repo=$(realpath "$1")
 tools=$(dirname "$(realpath "$0")")
 [[ "$(git -C "$repo" rev-parse HEAD)" == 70637ae4dbbf845c7d0f009009509cb2346bc099 ]]
-for utility in git unzip node gpg sha256sum sha512sum dpkg-deb timeout ldd awk blkid; do command -v "$utility" >/dev/null; done
+for utility in git unzip node gpg sha256sum sha512sum dpkg-deb timeout ldd awk blkid cmp realpath; do command -v "$utility" >/dev/null; done
 root=$(mktemp -d "$(realpath "$RUNNER_TEMP")/symind-debian-tcg.XXXXXXXX")
 [[ "$root" =~ ^/[A-Za-z0-9_./-]+$ ]]
 mkdir "$root"/{payload,qemu}
 # Inputs: exact independently reviewed private scripts, not repo/CI outputs.
 printf '%s  %s\n' \
   cd6e67246b83c3a848e5b1ab94e169d66da76759bd02c999e126bd7b2a9ed0b6 "$tools/guest.sh" \
-  5c917fa241a1f217c30f35071102e4bd353f968e02d40ddfc28681d80fbd337a "$tools/host-stage.mjs" |
+  5c917fa241a1f217c30f35071102e4bd353f968e02d40ddfc28681d80fbd337a "$tools/host-stage.mjs" \
+  87cdc1f5cc4616a312b314658e54f9e90a8efd43543688ed3d9700a21bb1b179 "$tools/signed-apt.sh" \
+  be253a963df4cc4a46d267177e5a4362f61fb451092f4b5e3c54eecfabc77c73 "$tools/vga-observe.py" |
   sha256sum --check --strict --status
 bash -n "$tools/signed-apt.sh"
+[[ -x /usr/bin/python3 ]]
+export SYMIND_VGA_OCR="${SYMIND_VGA_OCR:-1}"
+[[ "$SYMIND_VGA_OCR" =~ ^[01]$ ]]
 stage=stock-debian-input
 image=debian-13-generic-amd64.qcow2
 debianSHA=57c43b80ddfa1d097bbc97d4cade1b13e6804bbd292e529354a5abe492e43a4f9b215f38ec6229cd517621caa2970fba7905a3df5b7869de26faa42e5ad77795
@@ -59,9 +65,53 @@ for exec in "$qemu" "$img" "$iso"; do
 done
 t "$qemu" -accel help | grep -qx tcg
 qemuVersion=$(t "$qemu" --version | awk 'NR==1 && /^QEMU emulator version [0-9.]+ /{ print $4 }')
-[[ "$qemuVersion" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+[[ "$qemuVersion" == 8.2.2 ]]
 printf 'SYMIND_DEBIAN qemu-tooling PASS version=%s TCG=present\n' "$qemuVersion"
 printf 'SYMIND_DEBIAN host-ledger sha256=%s\n' "$(sha256sum "$root/host-debs/package-ledger.tsv" | cut -d ' ' -f1)"
+
+stage=stock-vga-no-storage-preflight
+# Use explicit signed ROM from the extracted Noble SeaBIOS closure. Never
+# resolve a distro absolute firmware symlink through the runner filesystem.
+vgarom="$root/qemu/usr/share/seabios/vgabios-stdvga.bin"
+[[ -f "$vgarom" && -s "$vgarom" && "$(realpath -- "$vgarom")" == "$vgarom" ]]
+ocr=
+lang=
+if [[ "$SYMIND_VGA_OCR" == 1 ]]; then
+  ocr="$root/qemu/usr/bin/tesseract"
+  lang="$root/qemu/usr/share/tesseract-ocr/5/tessdata"
+  model="$lang/eng.traineddata"
+  [[ -x "$ocr" && "$(realpath -- "$ocr")" == "$ocr" &&
+     -s "$model" && "$(realpath -- "$model")" == "$model" ]]
+  dependencies=$(t /usr/bin/ldd "$ocr")
+  [[ "$dependencies" != *'not found'* ]]
+fi
+printf 'SYMIND_DEBIAN vga-rom sha256=%s\n' "$(sha256sum "$vgarom" | cut -d ' ' -f1)"
+mkdir -m 0700 -- "$root/f" "$root/g"
+# Ensure the private Unix socket can fit sockaddr_un on this exact host.
+[[ "${#root}" -le 94 ]]
+vga=(-vga none -device "VGA,id=diag-vga,romfile=$vgarom" -display none -monitor none)
+timeout -k 2s 20s env LD_LIBRARY_PATH="$lib" QEMU_MODULE_DIR="$modules" \
+  "$qemu" -L "$fw" -bios "$bios" -machine q35 -accel tcg,thread=multi -cpu max -smp 2 -m 512 \
+  -nic none "${vga[@]}" -qmp "unix:$root/f/qmp,server=on,wait=off" -no-reboot -serial none \
+  -chardev "file,id=seabios,path=$root/f/firmware.log" -device isa-debugcon,iobase=0x402,chardev=seabios \
+  >"$root/f/qemu.log" 2>&1 &
+observer=$!
+# Only a nonuniform exact PPM and, when enabled, known firmware graphics can
+# pass preflight; the no-boot SeaBIOS receipt is independent of the display.
+preflightRc=0
+timeout -k 1s 17s env LD_LIBRARY_PATH="$lib" /usr/bin/python3 -I "$tools/vga-observe.py" \
+  preflight "$root/f" "$ocr" "$lang" || preflightRc=$?
+bootless=0
+[[ -f "$root/f/firmware.log" && "$(stat -c %s "$root/f/firmware.log")" -le 1048576 ]] &&
+  grep -aqF 'SeaBIOS (version ' "$root/f/firmware.log" &&
+  grep -aqF 'No bootable device' "$root/f/firmware.log" && bootless=1
+kill "$observer" 2>/dev/null || true
+wait "$observer" 2>/dev/null || true
+observer=
+[[ "$preflightRc" == 0 && "$bootless" == 1 ]]
+printf 'SYMIND_DEBIAN stock-vga-preflight PASS storage=none nic=none\n'
+# Without a signed OCR classifier there is no categorical guest observation.
+[[ "$SYMIND_VGA_OCR" == 1 ]] || { stage=vga-preflight-only-unclassified; exit 78; }
 
 stage=guest-signed-APT
 timeout -k 10s 350s bash "$tools/signed-apt.sh" guest "$root/guest-apt" "$root/payload/deps"
@@ -124,13 +174,21 @@ t "$img" info --output=json "$root/overlay.qcow2" | node -e '
 printf 'SYMIND_DEBIAN fixed-seed PASS sha256=%s\n' "$(sha256sum "$root/seed.iso" | cut -d ' ' -f1)"
 
 stage=guest-boot-and-installed-app
+# The observer can finish or fail independently; never promote its result to
+# the application acceptance path. Timeout and exact guest witnesses stay fixed.
+timeout -k 2s 108s env LD_LIBRARY_PATH="$lib" /usr/bin/python3 -I "$tools/vga-observe.py" \
+  guest "$root/g" "$ocr" "$lang" &
+observer=$!
 rc=0
 timeout -k 15s 720s env LD_LIBRARY_PATH="$lib" QEMU_MODULE_DIR="$modules" \
   "$qemu" -L "$fw" -bios "$bios" -machine q35 -accel tcg,thread=multi -cpu max -smp 2 -m 4096 \
-  -nic none -vga none -display none -monitor none -no-reboot -serial "file:$root/serial.log" \
+  -nic none "${vga[@]}" -qmp "unix:$root/g/qmp,server=on,wait=off" -no-reboot -serial "file:$root/serial.log" \
   -chardev "file,id=seabios,path=$root/firmware.log" -device isa-debugcon,iobase=0x402,chardev=seabios \
   -drive "file=$root/overlay.qcow2,format=qcow2,if=virtio" \
   -drive "file=$root/seed.iso,format=raw,media=cdrom,readonly=on" >"$root/qemu.log" 2>&1 || rc=$?
+kill "$observer" 2>/dev/null || true
+wait "$observer" 2>/dev/null || true
+observer=
 # Observe only fixed buckets. Never forward serial, firmware or other VM logs.
 node --input-type=module - "$root" "$rc" <<'BOOT_PROBE'
 import { lstatSync, readFileSync } from 'node:fs';

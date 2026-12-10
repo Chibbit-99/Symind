@@ -75,6 +75,11 @@ if [[ "$mode" == host ]]; then
   printf 'deb [arch=amd64 signed-by=%s] https://archive.ubuntu.com/ubuntu noble main universe\ndeb [arch=amd64 signed-by=%s] https://archive.ubuntu.com/ubuntu noble-updates main universe\ndeb [arch=amd64 signed-by=%s] https://security.ubuntu.com/ubuntu noble-security main universe\n' \
     "$ring" "$ring" "$ring" >"$state/sources.list"
   roots=(qemu-system-x86 qemu-system-common qemu-system-data qemu-utils seabios xorriso)
+  case "${SYMIND_VGA_OCR:-1}" in
+    0) ;;
+    1) roots+=(tesseract-ocr tesseract-ocr-eng) ;;
+    *) exit 1 ;;
+  esac
   flags=(--reinstall)
 else
   # Independent official primary fingerprints, not trust-on-first-use.
