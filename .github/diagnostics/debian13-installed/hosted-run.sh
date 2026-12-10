@@ -21,7 +21,7 @@ root=$(mktemp -d "$(realpath "$RUNNER_TEMP")/symind-debian-tcg.XXXXXXXX")
 mkdir "$root"/{payload,qemu}
 # Inputs: exact independently reviewed private scripts, not repo/CI outputs.
 printf '%s  %s\n' \
-  2abb9ee8b505af33257f2a3e1c2cfb25c81b3d9c9cd491134506a28809422441 "$tools/guest.sh" \
+  e53cc1995336cfbc445f3939a5f834128ca3d5c198f0c72953507855d62639a4 "$tools/guest.sh" \
   5c917fa241a1f217c30f35071102e4bd353f968e02d40ddfc28681d80fbd337a "$tools/host-stage.mjs" \
   87cdc1f5cc4616a312b314658e54f9e90a8efd43543688ed3d9700a21bb1b179 "$tools/signed-apt.sh" \
   be253a963df4cc4a46d267177e5a4362f61fb451092f4b5e3c54eecfabc77c73 "$tools/vga-observe.py" |
@@ -183,6 +183,7 @@ rc=0
 timeout -k 15s 720s env LD_LIBRARY_PATH="$lib" QEMU_MODULE_DIR="$modules" \
   "$qemu" -L "$fw" -bios "$bios" -machine q35 -accel tcg,thread=multi -cpu max -smp 2 -m 4096 \
   -nic none "${vga[@]}" -qmp "unix:$root/g/qmp,server=on,wait=off" -no-reboot -serial "file:$root/serial.log" \
+  -serial "file:$root/receipts.log" \
   -chardev "file,id=seabios,path=$root/firmware.log" -device isa-debugcon,iobase=0x402,chardev=seabios \
   -drive "file=$root/overlay.qcow2,format=qcow2,if=virtio" \
   -drive "file=$root/seed.iso,format=raw,media=cdrom,readonly=on" >"$root/qemu.log" 2>&1 || rc=$?
@@ -233,13 +234,22 @@ console.log('SYMIND_DEBIAN boot-observation', JSON.stringify({
 }));
 BOOT_PROBE
 [[ -f "$root/serial.log" && "$(stat -c %s "$root/serial.log")" -le 8388608 ]]
-tr -d '\r' <"$root/serial.log" | grep -aE '^SYMIND_DEBIAN [A-Za-z0-9+._=,: -]{1,240}$' >"$root/safe-receipts" || true
+# The boot UART is still observed above. Only the fixture UART can provide
+# acceptance receipts, without relaxing the anchored whitelist.
+[[ -f "$root/receipts.log" && ! -L "$root/receipts.log" &&
+   "$(stat -c %s "$root/receipts.log")" -le 16384 ]]
+tr -d '\r' <"$root/receipts.log" >"$root/receipt-lines"
+grep -aE '^SYMIND_DEBIAN [A-Za-z0-9+._=,: -]{1,240}$' "$root/receipt-lines" >"$root/safe-receipts" || true
 [[ $(wc -l <"$root/safe-receipts") -le 10 ]]
 cat "$root/safe-receipts"
+cmp -s "$root/receipt-lines" "$root/safe-receipts"
 [[ "$rc" == 0 ]]
 grep -q '^SYMIND_DEBIAN FAIL ' "$root/safe-receipts" && exit 1
 diff -u <(printf '%s\n' guest-identity read-only-input guest-dependencies install-0.0.1 archive-0.0.1 install-0.0.2 archive-0.0.2 purge-and-hash FINAL) \
   <(awk '$3=="PASS"{print $2}' "$root/safe-receipts")
+for version in 1 2; do
+  [[ "$(grep -aExc "SYMIND_DEBIAN archive-0\\.0\\.$version PASS uid=1000 exact-installed-renderer=NoNewPrivs\\+seccomp protected-archive role=(argv|title)" "$root/safe-receipts")" == 1 ]]
+done
 grep -qx 'SYMIND_DEBIAN FINAL PASS versions=0.0.1,0.0.2 installed-launch=verified archive-recovery=verified chooser=injected' "$root/safe-receipts"
 stage=backing-image-unchanged
 printf '%s  %s\n' "$debianSHA" "$root/$image" | sha512sum --check --strict --status

@@ -3,8 +3,13 @@ set -euo pipefail
 umask 077
 export LC_ALL=C
 stage=guest-identity
-trap 'rc=$?; printf "SYMIND_DEBIAN FAIL %s rc=%s\n" "$stage" "$rc" > /dev/ttyS0; exit "$rc"' ERR
-say() { printf 'SYMIND_DEBIAN %s\n' "$1" > /dev/ttyS0; }
+# Keep signed acceptance receipts off the Linux/NoCloud boot console.
+# Configure only the dedicated second UART in the disposable guest.
+receipt_tty=/dev/ttyS1
+[[ -c "$receipt_tty" ]]
+stty -F "$receipt_tty" 115200 raw -echo clocal
+trap 'rc=$?; printf "SYMIND_DEBIAN FAIL %s rc=%s\n" "$stage" "$rc" > "$receipt_tty"; exit "$rc"' ERR
+say() { printf 'SYMIND_DEBIAN %s\n' "$1" > "$receipt_tty"; }
 user=symindcheck
 home=/home/symindcheck
 media=/run/symind-acceptance-media
@@ -411,5 +416,5 @@ dpkg --purge "$pkg" >/var/tmp/symind-dpkg.log 2>&1
 [[ ! -e "$runtime" ]]
 [[ "$(sha256sum -- "$original" | cut -d ' ' -f1)" == "$original_hash" ]]
 [[ "$(sha256sum -- "$recovered" | cut -d ' ' -f1)" == "$recovered_hash" ]]
-printf 'SYMIND_DEBIAN purge-and-hash PASS original=%s recovered=%s\n' "$original_hash" "$recovered_hash" > /dev/ttyS0
+printf 'SYMIND_DEBIAN purge-and-hash PASS original=%s recovered=%s\n' "$original_hash" "$recovered_hash" > "$receipt_tty"
 say 'FINAL PASS versions=0.0.1,0.0.2 installed-launch=verified archive-recovery=verified chooser=injected'
