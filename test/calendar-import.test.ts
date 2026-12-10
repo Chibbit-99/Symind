@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { IDBFactory } from 'fake-indexeddb';
-import { savedCalendarDeadlines, savedCalendarEvents, savedFileDeadlineCounts } from '../apps/web/src/calendar.ts';
+import { compareCalendarReplacement, savedCalendarDeadlines, savedCalendarEvents, savedFileDeadlineCounts } from '../apps/web/src/calendar.ts';
 import { calendarStorage } from '../apps/web/src/calendar-import-store.ts';
 import { previewCalendar } from '../packages/shared/src/calendar.ts';
 import type { SavedCalendar } from '../apps/web/src/calendar-import-store.ts';
@@ -10,6 +10,32 @@ import type { CalendarItem, CalendarPreview } from '../packages/shared/src/calen
 const feed = (uid: string, summary: string) => previewCalendar(new TextEncoder().encode(
   `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:${uid}\r\nSUMMARY:${summary}\r\nDTSTART;VALUE=DATE:20270311\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n`,
 ));
+
+test('replacement review compares persisted rows as exact bounded multisets, without exposing links', () => {
+  const item = { kind: 'event', title: 'Café [Lab]+', when: { kind: 'instant', value: '2027-03-11T12:00:00.000Z',
+    timeZone: 'UTC' }, sourceUrl: 'https://calendar.example/original' } as const;
+  const distinctZone = { ...item, when: { ...item.when, timeZone: 'Europe/London' } };
+  const distinctLink = { ...item, sourceUrl: 'https://calendar.example/new' };
+  const previewOnlyEnd = { ...item, explicitUtcEnd: { ...item.when, value: '2027-03-11T13:00:00.000Z' } };
+  const difference = compareCalendarReplacement([item, item, distinctZone], [distinctLink, previewOnlyEnd]);
+  assert.deepEqual(difference, {
+    added: { total: 1, shown: [{ kind: item.kind, title: item.title, when: item.when }] },
+    removed: { total: 2, shown: [
+      { kind: item.kind, title: item.title, when: item.when },
+      { kind: item.kind, title: item.title, when: distinctZone.when },
+    ] },
+    unchanged: 1,
+  });
+  const duplicates = Array.from({ length: 250 }, () => item);
+  const capped = compareCalendarReplacement([], duplicates);
+  assert.equal(capped?.added.total, 250);
+  assert.equal(capped.added.shown.length, 10);
+  assert.equal(compareCalendarReplacement([...duplicates, item], []), null);
+  assert.equal(compareCalendarReplacement([], [...duplicates, item]), null);
+  assert.deepEqual(compareCalendarReplacement([item, distinctLink], [distinctLink, item]), {
+    added: { total: 0, shown: [] }, removed: { total: 0, shown: [] }, unchanged: 2,
+  });
+});
 
 const mayWrite = () => true;
 async function saveReviewed(db: ReturnType<typeof calendarStorage>, preview: CalendarPreview,

@@ -962,6 +962,8 @@
             <input id="calendar-file" type="file" accept=".ics,text/calendar" aria-describedby="calendar-help">
             <p id="calendar-status" role="status"></p>
             <ul id="calendar-items"></ul>
+            <button id="calendar-compare" type="button" aria-controls="calendar-comparison" aria-expanded="false" hidden>Review replacement changes</button>
+            <section id="calendar-comparison" aria-label="Replacement changes" hidden></section>
             <div class="desk-calendar-actions">
               <button id="calendar-save" type="button" disabled>Save calendar on this browser</button>
               <button id="calendar-clear-preview" type="button" aria-controls="calendar-items" hidden>Clear preview</button>
