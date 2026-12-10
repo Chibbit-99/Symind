@@ -1,6 +1,6 @@
 import {
   DeadlineReviewConflict, inspectManualPlannerCopy, isLocalDay, localDay, MAX_DEADLINES_FROM_COPY, MAX_DRAFTS, MAX_MANUAL_PLANNER_COPY_BYTES, MAX_STUDY_BLOCKS,
-  openDraftStore, orderedStudyBlocks, overlappingStudyBlocks, tasksForView, validateSubjectRename, weeklyStudyBlockCopyDates,
+  openDraftStore, openManualPlannerRestoreReview, orderedStudyBlocks, overlappingStudyBlocks, tasksForView, validateSubjectRename, weeklyStudyBlockCopyDates,
 } from './planner-store.ts';
 import type { ManualRestoreDestination } from './planner-store.ts';
 import type { DraftChange, DraftDetails, DraftTask, ReviewedSubjectRename, StudyBlock, StudyBlockChange, StudyHours } from './planner-store.ts';
@@ -1015,7 +1015,7 @@ function wirePlannerCopyDetails(
       deadlines.replaceChildren();
       blocks.replaceChildren();
     },
-    draw(copy: ManualPlannerInspection) {
+    draw(copy: ManualPlannerInspection, offset?: number) {
       const deadlineRows = copy.deadlines.map(({ title, subject, dueDate, completed, snoozedUntil }) =>
         `${title} · Due ${dueDate} · ${subject || 'No subject'} · ` +
         (completed ? 'Completed' : snoozedUntil ? `Snoozed until ${snoozedUntil}` : 'Open'));
@@ -1025,8 +1025,16 @@ function wirePlannerCopyDetails(
       blocks.replaceChildren(...displayedBlocks);
       const moreDeadlineCount = copy.deadlineCount - deadlineRows.length;
       const moreBlockCount = copy.blockCount - blockRows.length;
-      moreDeadlines.textContent = moreDeadlineCount ? `${moreDeadlineCount} more deadline(s) not shown.` : '';
-      moreBlocks.textContent = moreBlockCount ? `${moreBlockCount} more study block(s) not shown.` : '';
+      const range = (count: number, shown: number, noun: string) => {
+        if (offset === undefined || !count) return '';
+        if (!shown) return `No ${noun}s on this page.`;
+        return shown === 1 ? `Showing ${noun} ${offset + 1} of ${count}.` :
+          `Showing ${noun}s ${offset + 1}–${offset + shown} of ${count}.`;
+      };
+      moreDeadlines.textContent = offset !== undefined ? range(copy.deadlineCount, deadlineRows.length, 'deadline') :
+        moreDeadlineCount ? `${moreDeadlineCount} more deadline(s) not shown.` : '';
+      moreBlocks.textContent = offset !== undefined ? range(copy.blockCount, blockRows.length, 'study block') :
+        moreBlockCount ? `${moreBlockCount} more study block(s) not shown.` : '';
       hours.textContent = copy.preferredStudyHours
         ? `Preferred study hours in the file: ${copy.preferredStudyHours.start}–${copy.preferredStudyHours.end}.`
         : 'No preferred study hours in the file.';
@@ -1247,9 +1255,57 @@ function wireManualPlannerRestore(
   if (!chooser || !review || !cancel || !confirm || !status || !details || !check || !checkStatus ||
       !links || !deadlinesLink || !blocksLink || !hoursLink) return () => {};
 
+  type RestoreReview = {
+    bytes: Uint8Array; copy: ManualPlannerInspection;
+    pages: ReturnType<typeof openManualPlannerRestoreReview>; index: number;
+  };
+  const pageTools = document.createElement('div');
+  pageTools.setAttribute('role', 'group');
+  pageTools.setAttribute('aria-label', 'Restore review pages');
+  pageTools.hidden = true;
+  check.before(pageTools);
   let generation = 0;
-  let reviewed: { bytes: Uint8Array; copy: ManualPlannerInspection } | undefined;
+  let reviewed: RestoreReview | undefined;
   let sending = false;
+  const drawPage = (snapshot: RestoreReview) => {
+    const page = snapshot.pages.page(snapshot.index);
+    if (page) details.draw(page.copy, snapshot.pages.totalPages > 1 ? page.offset : undefined);
+  };
+  const buildPager = (snapshot: RestoreReview) => {
+    if (snapshot.pages.totalPages <= 1) return;
+    const previous = document.createElement('button');
+    previous.type = 'button';
+    previous.textContent = 'Previous page';
+    const next = document.createElement('button');
+    next.type = 'button';
+    next.textContent = 'Next page';
+    for (const button of [previous, next]) button.setAttribute('aria-controls',
+      'manual-planner-restore-deadlines manual-planner-restore-blocks');
+    const position = document.createElement('span');
+    position.tabIndex = -1;
+    position.setAttribute('role', 'status');
+    const update = () => {
+      previous.disabled = snapshot.index === 0;
+      next.disabled = snapshot.index === snapshot.pages.totalPages - 1;
+      position.textContent = `Page ${snapshot.index + 1} of ${snapshot.pages.totalPages}.`;
+    };
+    const change = (event: MouseEvent, button: HTMLButtonElement, step: number) => {
+      if (!event.isTrusted || reviewed !== snapshot || sending || panel.hidden || review.hidden ||
+          !button.isConnected || !pageTools.contains(button) || button.closest('[hidden], [inert]') ||
+          document.visibilityState !== 'visible' || button.disabled) return;
+      const handoff = document.activeElement === button;
+      snapshot.index += step;
+      drawPage(snapshot);
+      update();
+      if (handoff && button.disabled) position.focus();
+    };
+    previous.addEventListener('click', event => change(event, previous, -1));
+    next.addEventListener('click', event => change(event, next, 1));
+    pageTools.replaceChildren(previous, next, position);
+    pageTools.className = 'draft-controls';
+    pageTools.hidden = false;
+    update();
+  };
   let destinationCheck: symbol | null = null;
   const clearCheck = () => {
     destinationCheck = null;
@@ -1269,6 +1325,9 @@ function wireManualPlannerRestore(
     chooser.disabled = false;
     chooser.value = '';
     review.hidden = true;
+    pageTools.hidden = true;
+    pageTools.className = '';
+    pageTools.replaceChildren();
     details.clear();
     status.textContent = '';
   };
@@ -1284,13 +1343,17 @@ function wireManualPlannerRestore(
       if (file.size > MAX_MANUAL_PLANNER_COPY_BYTES) throw new Error('Invalid restore file');
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (attempt !== generation || panel.hidden) return;
-      const copy = inspectManualPlannerCopy(bytes);
+      const pages = openManualPlannerRestoreReview(bytes);
+      const first = pages.page(0);
+      if (!first) throw new Error('Invalid restore review');
+      const { copy } = first;
       if (!copy.deadlineCount && !copy.blockCount && !copy.preferredStudyHours) {
         status.textContent = 'This copy contains no saved manual planner records to restore.';
         return;
       }
-      reviewed = { bytes, copy };
-      details.draw(copy);
+      reviewed = { bytes, copy, pages, index: 0 };
+      drawPage(reviewed);
+      buildPager(reviewed);
       review.hidden = false;
       status.textContent = `Review: ${copy.deadlineCount} deadline(s), ${copy.blockCount} study block(s), and ` +
         (copy.preferredStudyHours ? 'saved preferred hours. ' : 'no saved preferred hours. ') +
@@ -1349,7 +1412,7 @@ function wireManualPlannerRestore(
     if (outcome === 'blocked') {
       sending = false;
       chooser.disabled = false;
-      details.draw(snapshot.copy);
+      drawPage(snapshot);
       review.hidden = false;
       status.textContent = 'Finish or cancel open planner edits, or wait for pending work, then confirm again. Nothing was restored.';
       if (document.activeElement === status) cancel.focus();
