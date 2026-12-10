@@ -214,7 +214,8 @@ async function witnessElapsed(colorScheme) {
       const actual = await route.fetch();
       assert.equal(actual.status(), 200);
       reads.push(request.method());
-      return response === null ? route.fulfill({ status: 503, json: {} }) : route.fulfill({ json: response });
+      return response === null ? route.fulfill({ status: 503, json: {} }) :
+        route.fulfill({ headers: response.sourceReady ? { 'X-Symind-Goal-Review': 'v1.1.1' } : {}, json: response });
     });
     const page = await context.newPage();
     const errors = [];

@@ -1,10 +1,11 @@
 import { nextWeekdayOccurrence, weekdaySchedule } from '../../../packages/shared/src/weekday-schedule.ts';
 
 const path = '/api/owner/goals/school-day';
+const goalReviewHeader = 'X-Symind-Goal-Review';
 type Goal = { localTime: string; timeZone: string; status: 'active' | 'paused'; nextRunAt: number | null };
 type State = { sourceReady: boolean; dispatchEnabled: boolean; goal: Goal | null };
 type Save = { action: 'save'; localTime: string; timeZone: string };
-type Review = { change: Readonly<Save>; state: State; rawZone: string };
+type Review = { change: Readonly<Save>; state: State; rawZone: string; version: string };
 const saveLabel = (goal: Goal | null | undefined) =>
   goal?.status === 'paused' ? 'Resume weekday schedule' :
     goal?.status === 'active' ? 'Update weekday schedule' : 'Arm weekday schedule';
@@ -48,6 +49,8 @@ export function wireGoals() {
   let readyForReview = false;
   let initialRetryEligible = true;
   let retryOffered = false;
+  let reviewVersion: string | null = null;
+  let conflictedDraft = false;
   let review: Review | null = null;
   const elapsedNotice = document.createElement('p');
   elapsedNotice.id = 'goal-planned-elapsed';
@@ -94,9 +97,10 @@ export function wireGoals() {
   window.addEventListener('pagehide', clearElapsed);
   const reflect = () => {
     retry.hidden = panel.hidden || !retryOffered;
+    retry.textContent = conflictedDraft ? 'Reload saved goal settings' : 'Retry loading goal settings';
     if (pending && !retry.hidden) retry.setAttribute('aria-disabled', 'true');
     else retry.removeAttribute('aria-disabled');
-    fields.disabled = pending || !readyForReview || !last?.sourceReady;
+    fields.disabled = pending || !readyForReview || !last?.sourceReady || !reviewVersion || conflictedDraft;
     // Keep the initiating control focusable while its real Pause request is pending.
     pause.disabled = pending && !pausePending;
     if (pausePending) pause.setAttribute('aria-disabled', 'true');
@@ -120,12 +124,17 @@ export function wireGoals() {
     confirm.textContent = 'Confirm schedule';
     if (moveFocus && hadFocus && !panel.hidden) panel.focus();
   };
-  const draw = (state: State) => {
+  const draw = (state: State, reportedVersion: string | null, reloadConflict: boolean) => {
+    const recovered = conflictedDraft && reloadConflict && state.sourceReady && reportedVersion !== null;
+    if (!conflictedDraft) {
+      localTime.value = state.goal?.localTime ?? '08:00';
+      timeZone.value = state.goal?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    }
+    if (recovered) conflictedDraft = false;
     last = state;
+    reviewVersion = reportedVersion;
     initialRetryEligible = false;
-    retryOffered = false;
-    localTime.value = state.goal?.localTime ?? '08:00';
-    timeZone.value = state.goal?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    retryOffered = conflictedDraft;
     const goal = state.goal;
     const disabled = 'Automatic Canvas checks are disabled for this deployment.';
     if (!state.sourceReady) status.textContent = 'Save an approved Canvas feed first.';
@@ -136,11 +145,15 @@ export function wireGoals() {
     else status.textContent = `Schedule armed. Next planned check: ${new Intl.DateTimeFormat(undefined,
       { dateStyle: 'medium', timeStyle: 'short', timeZone: goal.timeZone }).format(new Date(goal.nextRunAt))} (${goal.timeZone}).`;
     if (!state.dispatchEnabled) status.textContent += ' ' + disabled;
+    if (recovered) status.textContent += ' Your draft was kept. Review it again before saving.';
+    else if (conflictedDraft) status.textContent += ' Reload saved goal settings before reviewing your draft again.';
+    else if (state.sourceReady && !reviewVersion) status.textContent += ' Schedule review is unavailable. Reload before changing it.';
     readyForReview = true;
     drawElapsed();
   };
-  const request = async (change?: { action: 'pause' } | Readonly<Save>) => {
-    if (panel.hidden || (change && pending) || (change?.action === 'save' && !readyForReview)) return;
+  const request = async (change?: { action: 'pause' } | Readonly<Save>, approved?: string, reloadConflict = false) => {
+    if (panel.hidden || (change && pending) ||
+      (change?.action === 'save' && (!readyForReview || conflictedDraft || !approved || approved !== reviewVersion))) return;
     clearReview(true);
     const ticket = ++version;
     pending = true;
@@ -156,22 +169,34 @@ export function wireGoals() {
     reflect();
     try {
       const response = await fetch(path, change ? {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change),
+        method: 'POST', headers: { 'Content-Type': 'application/json',
+          ...(change.action === 'save' && approved ? { [goalReviewHeader]: approved } : {}),
+        }, body: JSON.stringify(change),
       } : { cache: 'no-store' });
       transient = response.status === 429 || response.status === 503;
+      if (change?.action === 'save' && response.status === 412) {
+        if (ticket === version) {
+          conflictedDraft = retryOffered = true;
+          reviewVersion = null;
+          status.textContent = 'The saved schedule or Canvas connection changed. Your draft was kept. Reload saved goal settings before reviewing again.';
+        }
+        return;
+      }
       if (!response.ok) throw new Error(response.status === 400 ? 'Use a valid time and time zone, such as Australia/Sydney.' :
         response.status === 409 ? 'Save an approved Canvas feed first.' : 'Goal settings are unavailable.');
       const state: State = await response.json();
       if (ticket === version) {
         const shouldHandoffPause = pausePending && state.goal?.status === 'paused' && pauseFocusHash === location.hash &&
           document.activeElement === pause && document.hasFocus() && !document.hidden;
-        draw(state);
+        const returned = response.headers.get(goalReviewHeader);
+        const usable = returned && /^v1\.[1-9][0-9]{0,15}\.(none|[1-9][0-9]{0,15})$/.test(returned) ? returned : null;
+        draw(state, usable, reloadConflict);
         handoffPauseFocus = shouldHandoffPause;
         if (change) document.dispatchEvent(new Event('symind-goal-settings'));
       }
     } catch (error) {
       if (ticket === version) {
-        retryOffered = !change && initialRetryEligible && last === null && transient;
+        retryOffered = !change && transient && (conflictedDraft || (initialRetryEligible && last === null));
         if (!retryOffered) initialRetryEligible = false;
         const message = error instanceof Error ? error.message : 'Goal settings are unavailable.';
         status.textContent = retryOffered ? 'Goal settings are temporarily unavailable.' :
@@ -194,7 +219,7 @@ export function wireGoals() {
   };
   form.addEventListener('submit', event => {
     event.preventDefault();
-    if (panel.hidden || pending || fields.disabled || !readyForReview || !last?.sourceReady || review) return;
+    if (panel.hidden || pending || fields.disabled || !readyForReview || !last?.sourceReady || !reviewVersion || review) return;
     const rawZone = timeZone.value;
     const change = { action: 'save', localTime: localTime.value, timeZone: rawZone.trim() } as const;
     const interpreted = weekdaySchedule(change.localTime, change.timeZone);
@@ -203,7 +228,7 @@ export function wireGoals() {
       timeZone.focus();
       return;
     }
-    review = { change, state: last, rawZone };
+    review = { change, state: last, rawZone, version: reviewVersion };
     const zone = interpreted.timeZone === change.timeZone ? interpreted.timeZone :
       `${interpreted.timeZone} (entered as ${change.timeZone})`;
     reviewedSchedule.textContent = `Monday to Friday at ${interpreted.localTime} in ${zone}. School holidays are not skipped.`;
@@ -257,20 +282,20 @@ export function wireGoals() {
     const shown = review;
     if (!shown || reviewPanel.hidden || panel.hidden) return;
     if (pending || fields.disabled || !readyForReview || !last?.sourceReady || shown.state !== last ||
-      !draftMatches(shown)) {
+      shown.version !== reviewVersion || !draftMatches(shown)) {
       dismissForEdit();
       if (!submit.disabled && !fields.disabled) submit.focus();
       else panel.focus();
       return;
     }
-    void request(shown.change);
+    void request(shown.change, shown.version);
   });
   pause.addEventListener('click', () => {
     if (!pause.hidden && !pending) void request({ action: 'pause' });
   });
   retry.addEventListener('click', () => {
     if (!retryOffered || retry.hidden || !retry.isConnected || panel.hidden || pending || document.hidden) return;
-    void request();
+    void request(undefined, undefined, conflictedDraft);
   });
   document.addEventListener('symind-canvas-settings', () => { void request(); });
   return (show: boolean) => {
@@ -283,6 +308,8 @@ export function wireGoals() {
     last = null;
     initialRetryEligible = show;
     retryOffered = false;
+    conflictedDraft = false;
+    reviewVersion = null;
     clearElapsed();
     clearReview(false);
     status.textContent = show ? 'Checking goal settings…' : '';

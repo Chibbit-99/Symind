@@ -9,7 +9,7 @@ import { dispatchDueDeadline } from '../apps/worker/src/scheduled-dispatch.ts';
 
 import { setCanvasConfig } from '../apps/worker/src/canvas-config.ts';
 import { runCanvasOccurrence } from '../apps/worker/src/canvas-run.ts';
-import { updateSchoolDayGoal } from '../apps/worker/src/school-day-goal.ts';
+import { schoolDayGoalStatus, updateSchoolDayGoal } from '../apps/worker/src/school-day-goal.ts';
 
 function setup() {
   const sql = new DatabaseSync(':memory:');
@@ -57,11 +57,16 @@ const body = (name: string) => new Response(
   readFileSync(new URL(`./fixtures/canvas-${name}.ics`, import.meta.url), 'utf8')
     .replaceAll('https://school.example.test', origin), { headers: { 'Content-Type': 'text/calendar' } },
 );
+async function reviewedVersion(db: ReturnType<typeof setup>['db']) {
+  const { reviewVersion } = await schoolDayGoalStatus(db, env);
+  assert.ok(reviewVersion);
+  return reviewVersion;
+}
 async function arm(db: ReturnType<typeof setup>['db']) {
   await setCanvasConfig(db, env, { action: 'save', url: link });
   assert.equal(await updateSchoolDayGoal(db, env, {
     action: 'save', localTime: '07:45', timeZone: 'America/New_York',
-  }, friday - 60_000), 'updated');
+  }, friday - 60_000, await reviewedVersion(db)), 'updated');
 }
 
 test('Canvas occurrence commits baseline, one source-linked move, and a quiet repeat', async () => {
@@ -121,7 +126,7 @@ test('Today distinguishes a held and paused schedule without changing the last s
       { ...completed, schedule: 'held' });
     assert.deepEqual(receipts(), before);
 
-    assert.equal(await updateSchoolDayGoal(db, env, { action: 'pause' }, now), 'updated');
+    assert.equal(await updateSchoolDayGoal(db, env, { action: 'pause' }, now, null), 'updated');
     const paused = { ...completed, nextCheckAt: null, state: 'paused', schedule: 'paused' };
     assert.deepEqual(await canvasToday(db, armedEnv, now), paused);
     assert.deepEqual(await canvasToday(db, env, now), paused);
@@ -203,7 +208,7 @@ test('pause during a read prevents cache, inbox, and next-run writes', async () 
     await dispatchDueDeadline(db, workflow, friday, friday);
     const result = await runCanvasOccurrence(db, env, idFor(friday), {
       clock: () => friday + 50,
-      transport: async () => { await updateSchoolDayGoal(db, env, { action: 'pause' }, friday + 30); return body('baseline'); },
+      transport: async () => { await updateSchoolDayGoal(db, env, { action: 'pause' }, friday + 30, null); return body('baseline'); },
     });
     assert.equal(result, 'not_current');
     assert.equal(sql.prepare('SELECT status FROM goals').get()?.status, 'paused');
@@ -307,7 +312,7 @@ test('replacing the approved feed fences an unexpired read even after the next s
 
     assert.equal(await updateSchoolDayGoal(db, env, {
       action: 'save', localTime: '07:46', timeZone: 'America/New_York',
-    }, now), 'updated');
+    }, now, await reviewedVersion(db)), 'updated');
     assert.equal(goal()?.next_run_at, replacementAt);
     assert.notEqual(goal()?.revision, claimed?.goal_revision);
     now = replacementAt + 5;
@@ -489,7 +494,7 @@ test('only a real outside-window deadline move alerts when two known deadlines e
     await setCanvasConfig(db, env, { action: 'save', url: link });
     assert.equal(await updateSchoolDayGoal(db, env, {
       action: 'save', localTime: '07:45', timeZone: 'America/New_York',
-    }, first - 60_000), 'updated');
+    }, first - 60_000, await reviewedVersion(db)), 'updated');
     await run(first, () => feed('20270601'));
     assert.deepEqual((await canvasToday(db, env, first + 100)).deadlines, []);
     assert.deepEqual(inbox(), []);
