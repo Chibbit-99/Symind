@@ -1,0 +1,39 @@
+name: One-time Debian installed archive acceptance (diagnostic only)
+on:
+  push:
+    branches: [dot/diagnostic-debian13-installed]
+    paths: [".github/workflows/diagnostic-debian13-installed.yml"]
+permissions:
+  contents: read
+jobs:
+  disposable-debian-tcg:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 23
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          path: diagnostic
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: 70637ae4dbbf845c7d0f009009509cb2346bc099
+          path: exact-source
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify inputs and run one bounded, no-NIC guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$GITHUB_WORKSPACE/diagnostic/.github/diagnostics/debian13-installed"
+          (
+            cd "$tools"
+            sha256sum --strict --check <<'INPUTS'
+          221ce22b7f81ea2ff27d3bd993028635b668115ba7efa4b28d481ff7642657af  hosted-run.sh
+          e0251c4c831897cf1db7f7556ccf80f12fd60625dc7e233bfa75d7c33e3669a9  signed-apt.sh
+          cd6e67246b83c3a848e5b1ab94e169d66da76759bd02c999e126bd7b2a9ed0b6  guest.sh
+          5c917fa241a1f217c30f35071102e4bd353f968e02d40ddfc28681d80fbd337a  host-stage.mjs
+          INPUTS
+          )
+          timeout -k 15s 20m bash "$tools/hosted-run.sh" "$GITHUB_WORKSPACE/exact-source"
