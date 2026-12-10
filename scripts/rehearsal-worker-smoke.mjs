@@ -1156,6 +1156,146 @@ async function witnessRefusedInboxJump(browser, expected, movedDeadline) {
   } finally { await context.close(); }
 }
 
+async function witnessScheduledReceiptReadState(db, receipt, movedDeadline, movedAt) {
+  const executablePath = process.env.SYMIND_SMOKE_CHROMIUM;
+  const browser = await chromium.launch({ ...(executablePath ? { executablePath, chromiumSandbox: true } : { channel: 'chrome' }),
+    headless: true, timeout: 20_000 });
+  const loginPath = '/api/owner/login';
+  const logoutPath = '/api/owner/logout';
+  const ownerReads = new Set(['/api/health', '/api/owner/session', '/api/owner/connections/canvas',
+    goalPath, todayPath, inboxPath, activityPath]);
+  const posts = [];
+  const blocked = [];
+  const errors = [];
+  const inboxRows = db.prepare('SELECT id, run_id, title, source_url, created_at, read_at FROM inbox_items');
+  const runs = db.prepare('SELECT id, scheduled_at, status, summary FROM run_history ORDER BY scheduled_at');
+  const sessions = db.prepare('SELECT count(*) AS n FROM owner_sessions');
+  const before = runs.all();
+  const otherSessions = sessions.get().n;
+  let expectedRead = true;
+  let phase = 'opening disposable owner view';
+  try {
+    const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC',
+      viewport: { width: 320, height: 780 } });
+    await context.route('**/*', route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const method = request.method();
+      const path = url.pathname;
+      const allowed = method === 'GET' && (!path.startsWith('/api/') || ownerReads.has(path)) &&
+        !path.startsWith('/cdn-cgi/') || method === 'POST' && [loginPath, logoutPath, inboxPath].includes(path);
+      if (browserTriedLocalData(request) || url.origin !== origin || url.search || !allowed) {
+        blocked.push(method);
+        return route.abort();
+      }
+      if (method === 'POST') {
+        if (path === inboxPath) {
+          assert.deepEqual(request.postDataJSON(), { id: receipt.id, read: expectedRead });
+        }
+        posts.push(path);
+      }
+      return route.continue();
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8_000);
+    page.on('pageerror', error => errors.push(error.name));
+    const rows = page.locator('#inbox-items > li');
+    const nav = page.getByRole('navigation', { name: 'Study desk', exact: true });
+    const expectReply = (path, method) => page.waitForResponse(response =>
+      response.url() === origin + path && response.request().method() === method);
+    const assertRehearsal = response => {
+      assert.equal(response.status(), 200);
+      assert.equal(response.headers()['x-symind-mode'], 'synthetic-rehearsal');
+    };
+    const jsonReply = async response => {
+      assertRehearsal(response);
+      return response.json();
+    };
+    const signIn = async (readAt) => {
+      const signedIn = expectReply(loginPath, 'POST');
+      const inbox = expectReply(inboxPath, 'GET');
+      const today = expectReply(todayPath, 'GET');
+      await page.getByLabel('Owner access token').evaluate((input, value) => { input.value = value; }, token);
+      await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+      phase = 'reading synthetic sign-in response';
+      assertRehearsal(await signedIn);
+      await page.getByText('Signed in as the owner.', { exact: true }).waitFor();
+      assert.equal(sessions.get().n, otherSessions + 1);
+      phase = 'reading authorized Inbox and Today projections';
+      const entries = (await jsonReply(await inbox)).entries;
+      assert.deepEqual(entries, [{
+        id: receipt.id, title: receipt.title, createdAt: receipt.created_at, sourceUrl: receipt.source_url, readAt,
+      }]);
+      const projection = await jsonReply(await today);
+      assert.equal(projection.schedule, 'armed');
+      assert.deepEqual(projection.deadlines.find(item => item.sourceUrl === receipt.source_url), movedDeadline);
+      phase = 'opening the exact source-linked Inbox row';
+      await nav.getByRole('link', { name: 'Inbox', exact: true }).press('Enter');
+      await rows.getByText(readAt === null ? 'Unread' : 'Read', { exact: true }).waitFor();
+      assert.equal(await rows.count(), 1);
+      assert.equal(await rows.getByRole('heading').textContent(), receipt.title);
+      assert.equal(await rows.getByRole('link', { name: 'Open in Canvas', exact: true }).getAttribute('href'), receipt.source_url);
+    };
+    const signOut = async () => {
+      phase = 'signing out of the receipt witness';
+      const closed = expectReply(logoutPath, 'POST');
+      await page.getByRole('button', { name: 'Sign out', exact: true }).press('Enter');
+      assertRehearsal(await closed);
+      await page.getByText('Signed out.', { exact: true }).waitFor();
+      assert.equal(await rows.count(), 0);
+      assert.equal(sessions.get().n, otherSessions);
+    };
+    const mark = async read => {
+      phase = read ? 'marking the exact receipt read' : 'restoring the earlier unread fixture';
+      expectedRead = read;
+      const reply = expectReply(inboxPath, 'POST');
+      await rows.getByRole('button', { name: read ? 'Mark read' : 'Mark unread', exact: true }).press('Enter');
+      assertRehearsal(await reply);
+      await page.getByText(read ? 'Update marked read.' : 'Update marked unread.', { exact: true }).waitFor();
+      const entry = inboxRows.get();
+      assert.equal(entry.id, receipt.id);
+      return entry.read_at;
+    };
+
+    await page.goto(origin);
+    await page.getByText('Worker connected', { exact: true }).waitFor();
+    await signIn(null);
+    const readAt = await mark(true);
+    assert(Number.isSafeInteger(readAt) && readAt >= receipt.created_at);
+    const acknowledged = { ...receipt, read_at: readAt };
+    assert.deepEqual(inboxRows.all().map(row => ({ ...row })), [acknowledged]);
+    await signOut();
+
+    // Only the existing disposable time helper changes the fixture's due slot.
+    // Never write acknowledgement state or run receipts through direct SQLite.
+    const quietAt = switchAt + 4 * quarter;
+    assert(quietAt <= Date.now());
+    phase = 'running the quiet scheduled update and replay';
+    await trigger(movedAt);
+    await runAt(quietAt, 'no_change');
+    await trigger(quietAt);
+    assert.equal(sessions.get().n, otherSessions);
+    assert.deepEqual(inboxRows.all().map(row => ({ ...row })), [acknowledged]);
+
+    await signIn(readAt);
+    const after = runs.all();
+    assert.deepEqual(after.slice(0, -1), before);
+    assert.deepEqual({ ...after.at(-1) }, {
+      id: 'canvas-school-day-' + quietAt, scheduled_at: quietAt, status: 'completed', summary: 'no_change',
+    });
+    assert.equal(await mark(false), null);
+    assert.deepEqual(inboxRows.all(), [receipt]);
+    await signOut();
+    assert.deepEqual(posts, [loginPath, inboxPath, logoutPath, loginPath, inboxPath, logoutPath]);
+    assert.deepEqual(blocked, []);
+    assert.deepEqual(errors, []);
+    console.log('Local scheduled Inbox: explicit read acknowledgement survived sign-out, a quiet check and replays; the same receipt, source and moved due date returned on sign-in.');
+  } catch (error) {
+    console.error('Scheduled Inbox acknowledgement stopped during ' + phase);
+    throw error;
+  } finally { await browser.close(); }
+}
+
 async function witnessDisconnectWithReceivedSnapshot(db, previous) {
   const executablePath = process.env.SYMIND_SMOKE_CHROMIUM;
   const browser = await chromium.launch({ ...(executablePath ? { executablePath, chromiumSandbox: true } : { channel: 'chrome' }),
@@ -1373,6 +1513,7 @@ try {
   assert.deepEqual(inboxState.all(), [receipt]);
   console.log('Offline Inbox lookup: exact scheduled source link, existing filters/unread/draft preserved, no I/O; same title, ambiguity, stale refresh and Lock refused.');
   console.log('Real browser Today and Inbox showed the moved date and one linked unread receipt. Date-only and confirmed timed-to-date drafts worked offline; stale and dirty copy attempts were refused, and locking cleared the draft without saving or changing the receipt.');
+  await witnessScheduledReceiptReadState(db, receipt, after, movedAt);
   await witnessDisconnectWithReceivedSnapshot(db, after);
   assert.deepEqual(inboxState.all(), [receipt]);
   assert.equal(rejectedForLocalData, 0, 'The browser tried to send a private-local canary.');
