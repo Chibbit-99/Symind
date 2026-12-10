@@ -42,7 +42,40 @@ stage=guest-dependencies
 deps=("$media"/deps/*.deb)
 [[ -f "${deps[0]}" ]]
 export DEBIAN_FRONTEND=noninteractive
-apt-get -o Acquire::Retries=0 --no-download -y install "${deps[@]}" >/var/tmp/symind-dependencies.log 2>&1
+apt_log=/var/tmp/symind-dependencies.log
+apt_rc=0
+apt-get -o Acquire::Retries=0 --no-download -y install "${deps[@]}" >"$apt_log" 2>&1 || apt_rc=$?
+if [[ "$apt_rc" != 0 ]]; then
+  # Inspect only the existing private guest log. Send fixed flags, not lines,
+  # package names, hostnames, paths, versions, or solver explanations.
+  diagnostic='log=unavailable'
+  if [[ -f "$apt_log" && ! -L "$apt_log" ]]; then
+    log_bytes=$(stat -c %s -- "$apt_log" 2>/dev/null || true)
+    if [[ "$log_bytes" =~ ^[0-9]{1,7}$ && "$log_bytes" -le 4194304 ]]; then
+      diagnostic=$(awk '
+        /[Uu]nmet dependencies|[Bb]roken packages|[Cc]onflicting dependencies|[Cc]ould not resolve dependencies|[Uu]nsatisfied dependencies|[Uu]nable to satisfy dependencies|[Cc]onflicting decisions|pkgProblemResolver/ { solver=1 }
+        /(^|[[:blank:]])(PreDepends|Pre-Depends|Depends):.*(not installable|no installation candidate|unable to locate package|no available version)/ { missing=1 }
+        /(^|[[:blank:]])(Breaks|Conflicts):/ { conflict=1 }
+        /(^|[[:blank:]])(PreDepends|Pre-Depends|Depends):.*not going to be installed/ { notchosen=1 }
+        /(^|[[:blank:]])(PreDepends|Pre-Depends|Depends):.*but .* is (installed|to be installed)/ { version=1 }
+        /[Pp]ackages were downgraded|--allow-downgrades/ { downgrade=1 }
+        /[Hh]eld packages were changed|--allow-change-held-packages/ { held=1 }
+        /[Uu]nable to fetch some archives|[Cc]an.t find a source to download|[Ff]ailed to fetch|[Cc]ould not open file|[Hh]ash [Ss]um mismatch|[Uu]nsupported file .* given on commandline/ { archive=1 }
+        /dpkg: error|[Ss]ub-process .*dpkg returned an error|[Ss]cript subprocess returned/ { dpkg=1 }
+        /[Cc]ould not (open lock file|get lock)|[Uu]nable to lock/ { lock=1 }
+        /[Nn]o space left on device|[Nn]ot enough free space/ { space=1 }
+        /[Uu]nauthenticated packages|[Cc]ould not verify/ { auth=1 }
+        END {
+          printf "log=read solver=%d miss=%d notchosen=%d conflict=%d version=%d downgrade=%d held=%d archive=%d dpkg=%d lock=%d space=%d auth=%d", solver, missing, notchosen, conflict, version, downgrade, held, archive, dpkg, lock, space, auth
+        }' "$apt_log" 2>/dev/null) || diagnostic='log=unreadable'
+    elif [[ "$log_bytes" =~ ^[0-9]+$ ]]; then
+      diagnostic='log=over-limit'
+    fi
+  fi
+  say "guest-dependency-diagnostic $diagnostic"
+  say "FAIL $stage rc=$apt_rc"
+  exit "$apt_rc"
+fi
 command -v Xvfb xvfb-run xauth >/dev/null
 say 'guest-dependencies PASS offline'
 
