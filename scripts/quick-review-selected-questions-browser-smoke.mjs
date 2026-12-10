@@ -75,6 +75,7 @@ try {
   const editor = tools.getByRole('region', { name: 'Edit a local review copy', exact: true });
   const editorFields = page.locator('#quick-review-copy-fields textarea');
   const swap = panel.getByLabel('Swap prompts and answers');
+  const shuffle = panel.getByRole('checkbox', { name: 'Shuffle cards for this round', exact: true });
   const prompt = panel.locator('#quick-review-prompt');
   const answer = panel.locator('#quick-review-answer');
   const hint = panel.locator('#quick-review-hint');
@@ -277,6 +278,70 @@ try {
   await panel.getByRole('button', { name: 'Start over', exact: true }).press('Enter');
   await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
 
+  // Supply a fixed draw only for this test so both themes must visibly reverse the same selected pair.
+  await page.evaluate(() => {
+    const original = Math.random;
+    const probe = { draws: 0, restore: () => { Math.random = original; } };
+    globalThis.quickReviewShuffleProbe = probe;
+    Math.random = () => { probe.draws++; return 0; };
+    document.documentElement.style.fontSize = '200%';
+  });
+  const shuffleDraws = () => page.evaluate(() => globalThis.quickReviewShuffleProbe.draws);
+  for (const [round, colorScheme] of ['light', 'dark'].entries()) {
+    await page.emulateMedia({ colorScheme });
+    assert.equal(await shuffle.isChecked(), false);
+    await shuffle.press('Space');
+    assert.equal(await shuffle.isChecked(), true);
+    assert.equal(await shuffle.evaluate(control => control === document.activeElement &&
+      control.matches(':focus-visible')), true);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await panel.getByRole('checkbox', { name: 'Try all prompts before feedback', exact: true }).press('Space');
+    await panel.getByRole('checkbox', { name: 'Keep missed cards in this tab for one optional retry round', exact: true }).press('Space');
+    await openTools.press('Enter');
+    await chooseOriginal();
+    await range.getByText('4 of 4 cards selected.', { exact: true }).waitFor();
+    await first.selectOption('2');
+    await show(2);
+    await rows.nth(1).getByRole('checkbox').press('Space');
+    await range.getByText('2 of 4 cards selected.', { exact: true }).waitFor();
+    assert.deepEqual(await rows.allTextContents(), authored.slice(1).map(card => card.prompt));
+    assert.equal(await prompt.textContent(), '');
+    assert.equal(await shuffleDraws(), round, 'Choosing options and previewing never shuffles.');
+    await start.press('Enter');
+    assert.equal(await shuffleDraws(), round + 1);
+    assert.equal(await prompt.textContent(), authored[3].prompt);
+    assert.equal(await prompt.evaluate(node => node === document.activeElement), true);
+    assert.equal(await answer.textContent(), '');
+    assert.equal(await hint.textContent(), '');
+    await panel.getByRole('button', { name: 'Next recall prompt', exact: true }).press('Enter');
+    assert.equal(await prompt.textContent(), authored[1].prompt);
+    await panel.getByRole('button', { name: 'Previous recall prompt', exact: true }).press('Enter');
+    assert.equal(await prompt.textContent(), authored[3].prompt);
+    await panel.getByRole('button', { name: 'Next recall prompt', exact: true }).press('Enter');
+    await panel.getByRole('button', { name: 'Finish recall pass', exact: true }).press('Enter');
+    await panel.getByRole('button', { name: 'Start feedback', exact: true }).press('Enter');
+    for (const card of [authored[3], authored[1]]) {
+      assert.equal(await prompt.textContent(), card.prompt);
+      assert.equal(await answer.textContent(), '');
+      await panel.getByRole('button', { name: 'Reveal answer', exact: true }).press('Enter');
+      assert.equal(await answer.textContent(), card.answer);
+      await panel.getByRole('button', { name: 'Needs practice', exact: true }).press('Enter');
+    }
+    await panel.getByText('Review complete. Got it: 0. Needs practice: 2.', { exact: true }).waitFor();
+    await panel.getByRole('button', { name: 'Retry missed cards', exact: true }).press('Enter');
+    assert.equal(await prompt.textContent(), authored[1].prompt, 'Retry keeps authored order.');
+    assert.equal(await answer.textContent(), '');
+    assert.equal(await shuffleDraws(), round + 1, 'Recall, feedback and retry never draw a new order.');
+    await panel.getByRole('button', { name: 'Clear review', exact: true }).press('Enter');
+    assert.equal(await shuffle.isChecked(), false);
+  }
+  await page.evaluate(() => {
+    globalThis.quickReviewShuffleProbe.restore();
+    document.documentElement.style.fontSize = '';
+  });
+
+  await shuffle.press('Space');
+  assert.equal(await shuffle.isChecked(), true);
   await openTools.press('Enter');
   await chooseOriginal();
   await range.getByText('4 of 4 cards selected.', { exact: true }).waitFor();
@@ -285,6 +350,8 @@ try {
   await range.getByText('3 of 4 cards selected.', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
   await page.getByText(/This tab is locked locally/).waitFor();
+  assert.equal(await shuffle.count(), 0);
+  assert.equal(await page.locator('#quick-review-shuffle').isChecked(), false);
   const lockedDisclosure = await preview.evaluate(async details => {
     const summary = details.querySelector('summary');
     const list = details.querySelector('ol');
@@ -315,13 +382,13 @@ try {
   assert.equal(await subsetControl.isDisabled(), true);
   assert.deepEqual(await reads(), [
     'original.json', 'replacement.tsv', 'replacement.tsv', 'original.json',
-    'original.json', 'replacement.tsv', 'original.json', 'original.json',
+    'original.json', 'replacement.tsv', 'original.json', 'original.json', 'original.json', 'original.json',
   ]);
   assert.deepEqual(await page.evaluate(() => globalThis.questionPreviewStorageCalls), []);
   assert.deepEqual(requests, []);
   assert.deepEqual(blocked, []);
   assert.deepEqual(errors, []);
-  console.log('Offline Chromium selected Quick Review questions: literal numbered prompts, optional non-adjacent card choice, no answers/hints, keyboard/pointer disclosure, invalid/swap/replace/close/start/lock guards with same-task closed-state proof and no extra file/network/storage calls.');
+  console.log('Offline Chromium selected Quick Review questions: literal numbered prompts, optional non-adjacent card choice, no answers/hints, keyboard/pointer disclosure, explicit one-round shuffle, authored-order retry, invalid/swap/replace/close/start/lock guards with same-task closed-state proof and no extra file/network/storage calls.');
 } finally {
   await browser.close();
 }
