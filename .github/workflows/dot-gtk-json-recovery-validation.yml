@@ -2,9 +2,9 @@
 name: Temporary GTK archive recovery acceptance
 
 on:
-  push:
-    branches:
-      - 'dot/gtk-json-recovery-validation'
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/dot-gtk-json-recovery-validation.yml']
 
 permissions:
   contents: read
@@ -15,12 +15,15 @@ concurrency:
 
 jobs:
   recovery:
-    if: ${{ !github.event.deleted }}
+    if: github.repository == 'Chibbit-99/Symind' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'dot/gtk-json-recovery-validation'
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 7
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -29,7 +32,7 @@ jobs:
         id: stage
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(id -u)" -ne 0
           for tool in xvfb-run Xvfb /usr/bin/python3; do command -v "$tool"; done
           runtime="$RUNNER_TEMP/symind-electron"
