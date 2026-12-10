@@ -1,6 +1,8 @@
 import type { InboxEntry, InboxPage } from '../../../packages/shared/src/contracts.ts';
 
 const endpoint = '/api/owner/inbox';
+const maxSearchLength = 120;
+const comparableTitle = (text: string) => text.normalize('NFC').toLowerCase().normalize('NFC');
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 export function wireInbox() {
@@ -26,7 +28,23 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
   filterStatus.id = 'inbox-unread-status';
   filterStatus.setAttribute('role', 'status');
   unreadFilter.setAttribute('aria-describedby', filterStatus.id);
-  status.before(unreadFilter, filterStatus);
+  const searchTools = document.createElement('div');
+  const searchLabel = document.createElement('label');
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.id = 'inbox-search';
+  searchLabel.htmlFor = search.id;
+  searchLabel.textContent = 'Find in loaded Inbox updates';
+  search.maxLength = maxSearchLength;
+  search.autocomplete = 'off';
+  search.spellcheck = false;
+  search.setAttribute('aria-controls', list.id);
+  search.setAttribute('aria-describedby', filterStatus.id);
+  const clearSearch = document.createElement('button');
+  clearSearch.type = 'button';
+  clearSearch.textContent = 'Clear Inbox search';
+  searchTools.append(searchLabel, search, ' ', clearSearch);
+  status.before(unreadFilter, searchTools, filterStatus);
 
   let session: AbortController | null = null;
   let next: string | null = null;
@@ -34,6 +52,7 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
   let loaded = false;
   let rows: HTMLLIElement[] = [];
   let unreadOnly = false;
+  let query = '';
   let badgeCurrent = false;
   const badgeLink = nav?.querySelector('#desk-nav-inbox');
   const badge = nav?.querySelector<HTMLElement>('#desk-nav-inbox-unread');
@@ -53,13 +72,22 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
     else badgeLink.removeAttribute('aria-describedby');
   }
 
-  function matches(row: HTMLLIElement) { return !unreadOnly || row.dataset.unread === 'true'; }
+  function matches(row: HTMLLIElement) {
+    return (!unreadOnly || row.dataset.unread === 'true') &&
+      (!query || comparableTitle(row.querySelector('h3')?.textContent ?? '').includes(query));
+  }
 
   function reflectFilter() {
     unreadFilter.setAttribute('aria-pressed', String(unreadOnly));
-    filterStatus.hidden = !unreadOnly;
-    filterStatus.textContent = !unreadOnly ? '' :
-      `Showing ${list.childElementCount} unread of ${rows.length} loaded updates.` +
+    searchTools.hidden = !loaded;
+    clearSearch.disabled = locked || !loaded || search.value === '';
+    filterStatus.hidden = !unreadOnly && !query;
+    const total = list.childElementCount;
+    const searchResult = total ?
+      `Showing ${total} matching ${unreadOnly ? 'unread ' : ''}of ${rows.length} loaded updates.` :
+      `No matching ${unreadOnly ? 'unread ' : ''}loaded updates.`;
+    filterStatus.textContent = filterStatus.hidden ? '' :
+      (query ? searchResult : `Showing ${total} unread of ${rows.length} loaded updates.`) +
       (next ? ' Older updates are not included until loaded.' : '');
   }
 
@@ -68,6 +96,7 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
     loaded = false;
     badgeCurrent = false;
     unreadOnly = false;
+    search.value = query = '';
     next = null;
     more.hidden = true;
     list.replaceChildren();
@@ -75,11 +104,26 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
     reflectBadge();
   }
 
-  unreadFilter.addEventListener('click', () => {
-    if (!session || panel.hidden || unreadFilter.disabled || locked || !loaded) return;
-    unreadOnly = !unreadOnly;
+  const canFilter = () => Boolean(session && !panel.hidden && !locked && loaded);
+  const applyFilters = () => {
     list.replaceChildren(...rows.filter(matches));
     reflectFilter();
+  };
+  unreadFilter.addEventListener('click', () => {
+    if (!canFilter()) return;
+    unreadOnly = !unreadOnly;
+    applyFilters();
+  });
+  search.addEventListener('input', () => {
+    if (!canFilter()) return;
+    query = comparableTitle(search.value.slice(0, maxSearchLength).trim());
+    applyFilters();
+  });
+  clearSearch.addEventListener('click', () => {
+    if (!canFilter() || clearSearch.disabled) return;
+    search.value = query = '';
+    applyFilters();
+    search.focus();
   });
 
   function controls(busy: boolean, retainMoreFocus = false) {
@@ -89,6 +133,8 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
     if (busy && retainMoreFocus) more.setAttribute('aria-disabled', 'true');
     else more.removeAttribute('aria-disabled');
     unreadFilter.disabled = busy || !loaded;
+    search.disabled = busy || !loaded;
+    clearSearch.disabled = search.disabled || search.value === '';
     for (const row of rows) {
       const button = row.querySelector('button');
       if (button) button.disabled = busy;
@@ -223,7 +269,7 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
         if (heading) {
           heading.tabIndex = -1;
           nextFocus = heading;
-        } else if (!next) nextFocus = unreadOnly ? unreadFilter : refresh;
+        } else if (!next) nextFocus = query ? search : unreadOnly ? unreadFilter : refresh;
       }
     } catch {
       if (isCurrent(task)) status.textContent = 'Could not load updates. Try Refresh inbox.';
