@@ -209,7 +209,7 @@ try {
 
   const previewSearch = previewCard.getByRole('searchbox', { name: 'Find in file preview', exact: true });
   const previewNext = previewCard.getByRole('button', { name: 'Go to match', exact: true });
-  const previewClear = previewCard.getByRole('button', { name: 'Clear preview search', exact: true });
+  const previewClear = previewCard.getByRole('button', { name: 'Clear title search', exact: true });
   const previewRows = a.locator('#calendar-items > li');
   const focusedPreview = a.locator('#calendar-items > li:focus');
   const currentRows = await previewRows.elementHandles();
