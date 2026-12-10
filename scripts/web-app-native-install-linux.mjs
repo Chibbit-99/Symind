@@ -158,6 +158,73 @@ async function until(check, message, ms = 8000) {
   throw new Error(message);
 }
 
+// Outer polling does not time-limit a stalled CDP command. Stop that
+// particular observer after a deadline instead of accumulating queued calls.
+async function measured(read, ms) {
+  let timer;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(read).then(value => ({ state: 'ok', value }), () => ({ state: 'unavailable' })),
+      new Promise(resolve => { timer = setTimeout(() => resolve({ state: 'deadline' }), ms); }),
+    ]);
+  } finally { clearTimeout(timer); }
+}
+
+async function observeUntil(read, good, windowMs, sampleMs) {
+  const end = performance.now() + windowMs;
+  let value;
+  while (performance.now() < end) {
+    const sample = await measured(read, Math.max(1, Math.min(sampleMs, end - performance.now())));
+    if (sample.state !== 'ok') return { state: sample.state, value };
+    value = sample.value;
+    if (good(value)) return { state: 'matched', value };
+    await delay(Math.max(0, Math.min(150, end - performance.now())));
+  }
+  return { state: 'no-match', value };
+}
+
+async function processStart(pid, expectedParent) {
+  const record = await readFile('/proc/' + pid + '/stat', 'utf8');
+  const split = record.lastIndexOf(') ');
+  const fields = record.slice(split + 2).trim().split(' ');
+  if (split <= 0 || !record.startsWith(pid + ' (') || fields[1] !== String(expectedParent) ||
+      !/^[1-9][0-9]{0,19}$/.test(fields[19])) return null;
+  return fields[19];
+}
+
+async function sameOwnedBrowser(browser, executable) {
+  if (!browser || !executable) return false;
+  const proc = '/proc/' + browser.pid;
+  try {
+    return (await lstat(proc)).uid === process.getuid() &&
+      await realpath(proc + '/exe') === executable && await processStart(browser.pid, process.pid) === browser.start;
+  } catch { return false; }
+}
+
+async function shortcutHelpers(browser, executable) {
+  if (!await sameOwnedBrowser(browser, executable)) return null;
+  const threads = await readdir('/proc/' + browser.pid + '/task');
+  assert.ok(threads.length <= 128 && threads.every(id => /^[1-9][0-9]{0,9}$/.test(id)));
+  const children = new Set((await Promise.all(threads.map(async tid => {
+    const path = '/proc/' + browser.pid + '/task/' + tid + '/children';
+    try { return (await readFile(path, 'utf8')).trim().split(/\s+/).filter(Boolean); }
+    catch { return []; } // A Chrome thread may exit during a bounded snapshot.
+  }))).flat());
+  assert.ok(children.size <= 64 && [...children].every(id => /^[1-9][0-9]{0,9}$/.test(id)));
+  const known = new Map([['xdg-desktop-men', 'xdg-menu'], ['xdg-icon-resour', 'xdg-icon'],
+    ['xdg-user-dir', 'xdg-desktop-dir'], ['update-desktop-', 'desktop-cache']]);
+  const counts = {};
+  for (const id of children) {
+    try {
+      const proc = '/proc/' + id;
+      if ((await lstat(proc)).uid !== process.getuid() || !await processStart(id, browser.pid)) continue;
+      const kind = known.get((await readFile(proc + '/comm', 'utf8')).trim());
+      if (kind) counts[kind] = (counts[kind] ?? 0) + 1;
+    } catch { /* A private Chrome child may exit between reads. */ }
+  }
+  return counts;
+}
+
 // Chromium hashes the manifest ID twice when deriving its installed app ID.
 function expectedAppId(location) {
   return sha(createHash('sha256').update(location).digest()).slice(0, 32)
@@ -253,6 +320,8 @@ let context;
 let fixture;
 let profilePipe;
 let histogramPipe;
+let ownedBrowser;
+let executable;
 let phase = 'exact ZIP';
 try {
   assert.ok((mode === '--preflight' && process.argv.length === 3) ||
@@ -273,6 +342,7 @@ try {
     const extracted = join(root, 'chrome-build');
     assert.equal(run('/usr/bin/unzip', ['-qq', archive, '-d', extracted]).status, 0);
     const chrome = await realpath(join(extracted, 'chrome-linux64', 'chrome'));
+    executable = chrome;
     assert.equal(dirname(chrome), join(extracted, 'chrome-linux64'));
     assert.equal(run(chrome, ['--version'], env).stdout.trim(), 'Google Chrome for Testing ' + version);
     assert.equal(run('/usr/bin/gdbus', ['call', '--session', '--dest', 'org.a11y.Bus', '--object-path', '/org/a11y/bus',
@@ -296,6 +366,7 @@ try {
           request.method() !== 'GET')) unexpected += 1;
     });
     const browser = await ownedChromeProcess(context, chrome, profile);
+    ownedBrowser = browser;
     const tab = context.pages()[0];
     await tab.goto('chrome://sandbox/');
     await tab.getByText('You are adequately sandboxed.', { exact: true }).waitFor();
@@ -319,9 +390,11 @@ try {
     assert.deepEqual(await readdir(desktop), []);
     profilePipe = await context.newCDPSession(control);
     histogramPipe = await context.browser().newBrowserCDPSession();
-    const registeredBefore = await installedInProfile(profilePipe, fixture.location);
-    const shortcutsBefore = await shortcutCounts(histogramPipe);
-    assert.notEqual(registeredBefore, 'registered');
+    const [registeredBefore, shortcutsBefore] = await Promise.all([
+      measured(() => installedInProfile(profilePipe, fixture.location), 1200),
+      measured(() => shortcutCounts(histogramPipe), 1200),
+    ]);
+    assert.notEqual(registeredBefore.value, 'registered');
     step('Fresh browser tab, public owner gate, active service worker, and no launcher before installation.');
     const clickEnv = { ...env, SYMIND_NATIVE_WEBAPP: '1' };
     const invoke = (kind, verb) => run('/usr/bin/python3',
@@ -352,37 +425,51 @@ try {
       }
       return null;
     };
-    let independent;
-    let menu;
-    let desktopItems;
-    let registeredAfter;
-    try {
-      await until(async () => {
-        independent = await visibleApp();
-        registeredAfter = await installedInProfile(profilePipe, fixture.location);
-        menu = await desktopInventory(applications, chrome, profile, id);
-        desktopItems = await desktopInventory(desktop, chrome, profile, id);
-        return independent && menu.exact.length === 1;
-      }, 'Independent app and private launcher receipts not both present.');
-    } catch {
-      // Report bounded samples even if a separately authorized check is absent.
-    }
-    const shortcutsAfter = await shortcutCounts(histogramPipe);
-    const shortcutDelta = shortcutsAfter && Object.fromEntries(Object.entries(shortcutsAfter)
-      .map(([key, value]) => [key, value - (shortcutsBefore?.[key] ?? 0)]).filter(([, count]) => count > 0));
+    // PWA.getOsAppState waits on Chromium's app lock, which the install
+    // command keeps through OS synchronization. Probe it only once and let
+    // XDG, known private helpers and the window paint progress independently.
+    const helpers = {};
+    const [windowReceipt, entryReceipt, registeredAfter, shortcutsAfter, helperReceipt] = await Promise.all([
+      observeUntil(visibleApp, Boolean, 6500, 900),
+      observeUntil(async () => ({
+        menu: await desktopInventory(applications, chrome, profile, id),
+        desktopItems: await desktopInventory(desktop, chrome, profile, id),
+      }), value => value.menu.exact.length === 1, 6500, 600),
+      delay(4200).then(() => registeredBefore.state === 'ok'
+        ? measured(() => installedInProfile(profilePipe, fixture.location), 1000) : { state: 'not-retried' }),
+      delay(5100).then(() => shortcutsBefore.state === 'ok'
+        ? measured(() => shortcutCounts(histogramPipe), 1000) : { state: 'not-retried' }),
+      observeUntil(async () => {
+        const sample = await shortcutHelpers(browser, chrome);
+        for (const [kind, count] of Object.entries(sample ?? {})) helpers[kind] = Math.max(helpers[kind] ?? 0, count);
+        return Boolean(sample);
+      }, () => false, 6100, 600),
+    ]);
+    const independent = windowReceipt.value;
+    const { menu, desktopItems } = entryReceipt.value ?? {};
+    const shortcutDelta = shortcutsAfter.value && Object.fromEntries(Object.entries(shortcutsAfter.value)
+      .map(([key, value]) => [key, value - (shortcutsBefore.value?.[key] ?? 0)]).filter(([, count]) => count > 0));
+    const receiptLabel = result => result.state === 'ok' ? result.value ?? 'no-histogram' : result.state;
     step('Independent install receipts: ' + JSON.stringify({
-      registeredBefore, registeredAfter, visibleStandalone: Boolean(independent),
+      registeredBefore: receiptLabel(registeredBefore), registeredAfter: receiptLabel(registeredAfter),
+      windowObserver: windowReceipt.state, visibleStandalone: Boolean(independent), entryObserver: entryReceipt.state,
       applications: menu ? { count: menu.count, kinds: menu.kinds } : null,
       desktop: desktopItems ? { count: desktopItems.count, kinds: desktopItems.kinds } : null,
-      chromeShortcutResultBuckets: shortcutDelta,
+      histogramObserver: shortcutsAfter.state, chromeShortcutResultBuckets: shortcutDelta,
+      helperObserver: helperReceipt.state, privateShortcutHelpersPeak: helpers,
     }));
     if (independent) {
       assert.ok(fixture.receipts().allowedReads > 0 && fixture.receipts().rejected === 0 && unexpected === 0);
-      assert.notEqual(await appWindowId(context, independent), browserWindow);
-      assert.equal(await control.evaluate(() => matchMedia('(display-mode: standalone)').matches), false);
+      const [windowId, normal] = await Promise.all([
+        measured(() => appWindowId(context, independent), 1200),
+        measured(() => control.evaluate(() => matchMedia('(display-mode: standalone)').matches), 1200),
+      ]);
+      assert.ok(windowId.state === 'ok' && windowId.value !== browserWindow && normal.state === 'ok' && !normal.value);
       step('Visible standalone Symind in a different browser-owned window before any GIO action.');
     }
     phase = 'fresh private XDG registration';
+    assert.ok(registeredAfter.state === 'ok' && registeredAfter.value === 'registered' &&
+      windowReceipt.state !== 'deadline', 'Chrome install confirmation is incomplete; no entry will be launched.');
     assert.ok(menu?.exact.length === 1 && menu.count === 1, 'No unique exact private applications launcher; not launched.');
     const entry = menu.exact[0];
     const auditedEntry = async () => {
@@ -395,13 +482,19 @@ try {
     };
     const registration = await auditedEntry();
     step('Chrome wrote an audited .desktop entry for the exact private app ID/profile, not a test-created shortcut.');
-    const standalone = () => until(visibleApp, 'No real standalone window from the installed entry.');
+    const standalone = async () => {
+      const receipt = await observeUntil(visibleApp, Boolean, 6500, 900);
+      assert.equal(receipt.state, 'matched', 'No real standalone window from the installed entry.');
+      return receipt.value;
+    };
     const launch = async () => {
       const socketLink = join(profile, 'SingletonSocket');
       const singleton = await lstat(socketLink);
       const socketPath = await realpath(socketLink);
       const socket = await lstat(socketPath);
-      const owned = await ownedChromeProcess(context, chrome, profile);
+      const receipt = await measured(() => ownedChromeProcess(context, chrome, profile), 1200);
+      assert.equal(receipt.state, 'ok', 'Owned browser unavailable for the launcher.');
+      const owned = receipt.value;
       assert.ok(singleton.isSymbolicLink() && singleton.uid === process.getuid() &&
         socketPath.startsWith(root + '/') && socket.isSocket() && socket.uid === process.getuid() &&
         owned.pid === browser.pid && owned.start === browser.start, 'No active private Chrome singleton for the launcher.');
@@ -439,9 +532,23 @@ try {
   process.exitCode = 1;
 } finally {
   try {
-    await profilePipe?.detach().catch(() => {});
-    await histogramPipe?.detach().catch(() => {});
-    await context?.close();
+    // A diagnostic deadline must not remain stuck on a pending app-lock
+    // command during shutdown. Only signal the exact owned disposable child.
+    if (context) {
+      await measured(() => Promise.allSettled([profilePipe?.detach(), histogramPipe?.detach()]), 800);
+      const closed = await measured(() => context.close(), 2500);
+      if (closed.state !== 'ok') {
+        if (await sameOwnedBrowser(ownedBrowser, executable)) {
+          try { process.kill(ownedBrowser.pid, 'SIGTERM'); } catch { /* It already exited. */ }
+          const stopped = await observeUntil(() => sameOwnedBrowser(ownedBrowser, executable), live => !live, 1500, 300);
+          if (stopped.state !== 'matched' && await sameOwnedBrowser(ownedBrowser, executable)) {
+            try { process.kill(ownedBrowser.pid, 'SIGKILL'); } catch { /* It already exited. */ }
+            await observeUntil(() => sameOwnedBrowser(ownedBrowser, executable), live => !live, 800, 200);
+          }
+        }
+        assert.ok(!await sameOwnedBrowser(ownedBrowser, executable), 'Private browser cleanup did not finish.');
+      }
+    }
   } finally {
     if (fixture?.server.listening) {
       const closed = once(fixture.server, 'close');
