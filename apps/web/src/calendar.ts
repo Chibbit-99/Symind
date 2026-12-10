@@ -43,12 +43,13 @@ function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd
         li.append(' · ', link);
       }
     }
-    const canCopyDate = showPreviewEnd ? item.when.kind === 'date' : item.when.kind !== 'floating';
+    const canCopyDate = item.when.kind === 'date' ||
+      item.when.kind === 'instant' && (!showPreviewEnd || item.when.timeZone === 'UTC');
     if (use && item.kind === 'deadline' && canCopyDate && item.title.trim() && item.title.length <= 160) {
       const timed = item.when.kind === 'instant';
       const action = document.createElement('button');
       action.type = 'button';
-      action.textContent = showPreviewEnd ? 'Copy to draft' : timed ? 'Review date-only calendar draft' : 'Use in manual planner';
+      action.textContent = timed ? 'Review date-only calendar draft' : showPreviewEnd ? 'Copy to draft' : 'Use in manual planner';
       action.setAttribute('aria-label', action.textContent + ': ' + item.title);
       if (timed) action.setAttribute('aria-expanded', 'false');
       action.addEventListener('click', event => {
@@ -336,6 +337,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   let preview: CalendarPreview | undefined;
   let previewFind: HTMLElement | undefined;
   const resetPreview = () => {
+    if (timedReview?.scope === 'preview') closeTimedReview();
     previewFind?.remove();
     previewFind = undefined;
     preview = undefined;
@@ -346,19 +348,20 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   let staleSource = false;
   let savedRows: Element[] = [];
   let revealedRow: HTMLLIElement | null = null;
-  let timedReview: { trigger: HTMLButtonElement; region: HTMLElement; confirm: HTMLButtonElement } | null = null;
+  type TimedReviewScope = 'saved' | 'preview';
+  let timedReview: { scope: TimedReviewScope; trigger: HTMLButtonElement; region: HTMLElement; confirm: HTMLButtonElement } | null = null;
   const closeTimedReview = (restoreFocus = false) => {
     if (!timedReview) return;
-    const { trigger, region, confirm } = timedReview;
+    const { scope, trigger, region, confirm } = timedReview;
     timedReview = null;
     trigger.setAttribute('aria-expanded', 'false');
     trigger.removeAttribute('aria-controls');
     region.remove();
-    if (confirm.getAttribute('aria-disabled') === 'true' &&
+    if (scope === 'saved' && confirm.getAttribute('aria-disabled') === 'true' &&
         storageStatus.textContent === 'Checking the saved calendar on this browser…') {
       storageStatus.textContent = 'Timed deadline review closed. Nothing was copied.';
     }
-    if (restoreFocus && savedItems.contains(trigger)) trigger.focus();
+    if (restoreFocus && (scope === 'saved' ? savedItems : list).contains(trigger)) trigger.focus();
   };
   window.addEventListener('pagehide', () => closeTimedReview());
   document.addEventListener('visibilitychange', () => { if (document.hidden) closeTimedReview(); });
@@ -486,10 +489,13 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
       }
     }
   };
-  const reviewSavedInstant = (trigger: HTMLButtonElement, source: SavedCalendar, item: ImportedItem) => {
-    if (section.hidden || busy || staleSource || reviewedRemoval || saved !== source ||
-        document.visibilityState !== 'visible' || !visibleSavedAction(trigger) ||
-        item.kind !== 'deadline' || item.when.kind !== 'instant') return;
+  const reviewInstant = (trigger: HTMLButtonElement, item: ImportedItem, scope: TimedReviewScope,
+    sourceCurrent: (control: HTMLButtonElement) => boolean,
+    copy: (confirm: HTMLButtonElement, day: string, reviewCurrent: () => boolean) =>
+      ReturnType<PrepareCalendarDeadline> | Promise<ReturnType<PrepareCalendarDeadline> | undefined>) => {
+    if (section.hidden || busy || reviewedRemoval || document.visibilityState !== 'visible' ||
+        !sourceCurrent(trigger) || item.kind !== 'deadline' || item.when.kind !== 'instant' ||
+        (scope === 'preview' && item.when.timeZone !== 'UTC')) return;
     if (timedReview?.trigger === trigger) { closeTimedReview(true); return; }
     const instant = item.when.value;
     const day = deadlineLocalTime(item)?.day;
@@ -497,11 +503,13 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     if (!day || !isLocalDay(day) || !zone) return;
     closeTimedReview();
 
+    const prefix = scope === 'saved' ? 'saved-calendar-timed' : 'preview-calendar-timed';
+    const reviewStatus = scope === 'saved' ? storageStatus : status;
     const region = document.createElement('section');
-    region.id = 'saved-calendar-timed-review';
+    region.id = prefix + '-review';
     region.className = 'desk-feed-card';
     const heading = document.createElement('h4');
-    heading.id = 'saved-calendar-timed-title';
+    heading.id = prefix + '-title';
     heading.textContent = 'Review date-only calendar draft';
     region.setAttribute('aria-labelledby', heading.id);
     const due = document.createElement('p');
@@ -510,7 +518,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     exact.textContent = instant;
     due.append('Exact due time (UTC): ', exact);
     const conversion = document.createElement('p');
-    conversion.id = 'saved-calendar-timed-date';
+    conversion.id = prefix + '-date';
     conversion.textContent = `Use ${day} (this browser: ${zone}) as the manual due date. ` +
       'The due time, time zone and source link will not be copied. Nothing is saved until you choose Add draft.';
     const actions = document.createElement('div');
@@ -523,26 +531,32 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     confirm.textContent = 'Copy date-only calendar draft';
     confirm.setAttribute('aria-describedby', conversion.id);
     actions.append(cancel, confirm);
-    region.append(heading, due, conversion, actions);
-    const current = { trigger, region, confirm };
+    region.append(heading);
+    if (scope === 'preview') {
+      const title = document.createElement('p');
+      title.textContent = 'Deadline: ' + item.title;
+      region.append(title);
+    }
+    region.append(due, conversion, actions);
+    const current = { scope, trigger, region, confirm };
     timedReview = current;
     trigger.setAttribute('aria-expanded', 'true');
     trigger.setAttribute('aria-controls', region.id);
     trigger.parentElement?.append(region);
     cancel.focus();
     const sameDay = () => Intl.DateTimeFormat().resolvedOptions().timeZone === zone && deadlineLocalTime(item)?.day === day;
-    const currentReview = () => timedReview === current && saved === source && sameDay();
+    const currentReview = () => timedReview === current && sourceCurrent(trigger) && sourceCurrent(confirm) && sameDay();
     cancel.addEventListener('click', () => { if (timedReview === current) closeTimedReview(true); });
     confirm.addEventListener('click', async event => {
-      if (!event.isTrusted || timedReview !== current || section.hidden || busy || staleSource || reviewedRemoval ||
-          document.visibilityState !== 'visible' || !visibleSavedAction(confirm) || !visibleSavedAction(trigger)) return;
+      if (!event.isTrusted || timedReview !== current || section.hidden || busy || reviewedRemoval ||
+          document.visibilityState !== 'visible' || !sourceCurrent(confirm) || !sourceCurrent(trigger)) return;
       if (!currentReview()) {
         closeTimedReview(true);
-        storageStatus.textContent = 'The browser time zone changed. Review this deadline again. Nothing was copied.';
+        reviewStatus.textContent = 'The browser time zone changed. Review this deadline again. Nothing was copied.';
         return;
       }
-      confirm.setAttribute('aria-disabled', 'true');
-      const outcome = await useSavedDeadline(confirm, source, item.title, day, currentReview);
+      if (scope === 'saved') confirm.setAttribute('aria-disabled', 'true');
+      const outcome = await copy(confirm, day, currentReview);
       if (timedReview !== current) return;
       if (outcome === 'prepared') closeTimedReview();
       else confirm.removeAttribute('aria-disabled');
@@ -556,7 +570,8 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
         if (busy) return;
         closeTimedReview();
         void useSavedDeadline(control, value, item.title, item.when.value);
-      } else reviewSavedInstant(control, value, item);
+      } else reviewInstant(control, item, 'saved', button => !staleSource && saved === value &&
+        visibleSavedAction(button), (confirm, day, current) => useSavedDeadline(confirm, value, item.title, day, current));
     }) : null;
     saved = value;
     staleSource = false;
@@ -634,12 +649,19 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
       const livePreviewRow = (control: HTMLButtonElement) => attempt === change && preview === result &&
         input.files?.[0] === file && !busy && !section.hidden && document.visibilityState === 'visible' &&
         list.contains(control) && !control.closest('[hidden], [inert]');
-      list.replaceChildren(render(result.items, (control, item) => {
-        if (!livePreviewRow(control) || item.kind !== 'deadline' || item.when.kind !== 'date') return;
-        const outcome = prepare(item.title, item.when.value);
+      const copyPreview = (title: string, day: string) => {
+        const outcome = prepare(title, day);
         status.textContent = outcome === 'prepared' ? 'Title and date copied from the preview. No draft has been saved.' :
           outcome === 'dirty' ? 'Your manual planner already has unfinished input. Nothing was changed.' :
             'The manual planner is not ready to accept this deadline. Nothing was changed.';
+        return outcome;
+      };
+      list.replaceChildren(render(result.items, (control, item) => {
+        if (!livePreviewRow(control) || item.kind !== 'deadline') return;
+        if (item.when.kind === 'date') {
+          if (timedReview?.scope === 'preview') closeTimedReview();
+          copyPreview(item.title, item.when.value);
+        } else reviewInstant(control, item, 'preview', livePreviewRow, (_confirm, day) => copyPreview(item.title, day));
       }, true, (control, item, target) => {
         const currentSource = () => livePreviewRow(control);
         if (!currentSource()) return;
