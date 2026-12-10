@@ -60,5 +60,12 @@ jobs:
           root=$(mktemp -d "$RUNNER_TEMP/symind-gtk-restore-json.XXXXXX")
           trap 'rm -rf -- "$root"' EXIT
           export TMPDIR="$root"
+          runtime="$RUNNER_TEMP/symind-electron-json"
+          archive="$RUNNER_TEMP/symind-electron.zip"
+          printf '%s  %s\n' '7ce1ba9002735ab63b0de94c176a269c3a95b97e5169e6a4d1867f2105ac21a3' "$archive" | sha256sum --check
+          mkdir -m 700 "$runtime"
+          unzip -q "$archive" -d "$runtime"
+          sudo chown root:root "$runtime/chrome-sandbox"
+          sudo chmod 4755 "$runtime/chrome-sandbox"
           xvfb-run -a -s '-screen 0 1280x1024x24 -nolisten tcp' \
-            node scripts/desktop-native-dialog-acceptance.mjs "$RUNNER_TEMP/symind-electron" restore-json
+            node scripts/desktop-native-dialog-acceptance.mjs "$runtime" restore-json

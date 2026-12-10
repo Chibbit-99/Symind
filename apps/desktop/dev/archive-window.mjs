@@ -2,7 +2,7 @@
 // companion or the separately installed Playwright mini-browser.
 import { randomUUID } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
-import { dirname, extname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain, protocol, session } from 'electron';
 import { ARCHIVE_PANEL_URL, createArchiveHost } from '../src/archive-host.mjs';
@@ -21,10 +21,6 @@ export const archivePreload = fileURLToPath(new URL('./archive-preload.cjs', imp
 
 function windowDialogs(window, archivePath, disposableExport, disposableBackup, disposableRecovery) {
   const directory = dirname(archivePath);
-  const recoveryExtension = disposableRecovery ? extname(disposableRecovery.source).slice(1) : null;
-  if (recoveryExtension !== null && !['json', 'sqlite'].includes(recoveryExtension)) {
-    throw new Error('The disposable recovery source must be JSON or SQLite.');
-  }
   const filters = extensions => [{ name: 'Symind files', extensions }];
   const pickOne = result => !result.canceled && result.filePaths.length === 1 ? result.filePaths[0] : null;
 
@@ -40,7 +36,7 @@ function windowDialogs(window, archivePath, disposableExport, disposableBackup, 
       return target;
     },
     async openFile({ title, extensions }) {
-      if (disposableExport || disposableBackup || (recoveryExtension !== null && !extensions.includes(recoveryExtension))) return null;
+      if (disposableExport || disposableBackup || (disposableRecovery && !extensions.includes('sqlite'))) return null;
       const picked = pickOne(await dialog.showOpenDialog(window, {
         title, defaultPath: disposableRecovery ? dirname(disposableRecovery.source) : directory,
         filters: filters(extensions), properties: ['openFile', 'dontAddToRecent'],

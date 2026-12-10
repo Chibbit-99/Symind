@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { lstat, mkdir, readFile, realpath, rename, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withAcceptanceProfile } from './desktop-staged-acceptance.mjs';
 import { assertStagedAcceptance } from './desktop-test-package.mjs';
+import { stageDesktopAcceptance } from './stage-desktop-acceptance.mjs';
 
 const [, , staged, scenario = 'export', ...extra] = process.argv;
 if (process.platform !== 'linux' || process.getuid() === 0 || process.env.GITHUB_ACTIONS !== 'true' ||
@@ -22,7 +23,27 @@ const lock = await lstat(`/proc/${lockPid}`);
 const xauthority = await lstat(authority);
 assert(xserver[0].endsWith('Xvfb') && xserver.includes(`:${displayNumber}`) && xserver.includes('-nolisten') && xserver.includes('tcp'));
 assert(lock.uid === process.getuid() && xauthority.isFile() && xauthority.uid === process.getuid() && (xauthority.mode & 0o077) === 0);
-await assertStagedAcceptance(staged, '0.0.1');
+const runtime = await realpath(staged);
+if (scenario === 'restore-json') {
+  // Only prepare a *second* freshly extracted hosted runner runtime. The
+  // default staged payload and its GTK SQLite proof stay byte-for-byte stock.
+  const runnerTemp = process.env.RUNNER_TEMP;
+  assert(runnerTemp && isAbsolute(runnerTemp));
+  const dedicated = join(await realpath(runnerTemp), 'symind-electron-json');
+  assert(staged === dedicated && runtime === dedicated);
+  const owned = await lstat(runtime);
+  assert(owned.isDirectory() && owned.uid === process.getuid() && (owned.mode & 0o022) === 0);
+  await stageDesktopAcceptance(runtime, '0.0.1'); // Refuses any pre-existing app.
+  const target = join(runtime, 'resources', 'app', 'dev', 'archive-staged-entry.mjs');
+  const owner = await lstat(target);
+  assert(owner.isFile() && owner.uid === process.getuid() && await realpath(target) === target);
+  const source = new URL('./desktop-native-json-recovery-entry.mjs', import.meta.url);
+  assert((await lstat(source)).isFile());
+  const prepared = join(dirname(target), '.gtk-json-acceptance-entry.mjs');
+  await writeFile(prepared, await readFile(source), { flag: 'wx', mode: 0o600 });
+  await rename(prepared, target);
+}
+await assertStagedAcceptance(runtime, '0.0.1');
 
 function tracked(executable, args, cwd, env) {
   const child = spawn(executable, args, { cwd, env, shell: false, stdio: ['ignore', 'inherit', 'inherit'] });
@@ -44,7 +65,7 @@ function tracked(executable, args, cwd, env) {
 }
 
 const driver = fileURLToPath(new URL('./desktop-native-dialog-x11.py', import.meta.url));
-const electron = join(await realpath(staged), 'electron');
+const electron = join(runtime, 'electron');
 await withAcceptanceProfile(async (root, profile) => {
   for (const name of ['config', 'local-data', 'cache', 'runtime']) await mkdir(join(root, name), { mode: 0o700 });
   const env = {
