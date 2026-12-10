@@ -12,7 +12,10 @@ type SubjectSummary = {
   snoozed: number;
   completed: number;
   earliest: string | null;
+  earliestCount: number;
+  earliestTask: DraftTask | null;
 };
+type EarliestDeadline = Pick<DraftTask, 'id' | 'title' | 'subject' | 'dueDate'>;
 
 export function summarizeManualSubjects(tasks: DraftTask[], today: string): SubjectSummary[] {
   const map = new Map<string, SubjectSummary>();
@@ -21,13 +24,21 @@ export function summarizeManualSubjects(tasks: DraftTask[], today: string): Subj
     for (const task of groups[bucket]) {
       let row = map.get(task.subject);
       if (!row) {
-        row = { subject: task.subject || null, due: 0, later: 0, snoozed: 0, completed: 0, earliest: null };
+        row = { subject: task.subject || null, due: 0, later: 0, snoozed: 0, completed: 0,
+          earliest: null, earliestCount: 0, earliestTask: null };
         map.set(task.subject, row);
       }
       row[bucket]++;
-      // Existing groups are ordered by due date; snoozed and completed dates
-      // never become the earliest active manual deadline.
-      if ((bucket === 'due' || bucket === 'later') && row.earliest === null) row.earliest = task.dueDate;
+      // Snoozed and completed dates do not count, and ties have no single target.
+      if (bucket !== 'due' && bucket !== 'later') continue;
+      if (row.earliest === null || task.dueDate < row.earliest) {
+        row.earliest = task.dueDate;
+        row.earliestCount = 1;
+        row.earliestTask = task;
+      } else if (task.dueDate === row.earliest) {
+        row.earliestCount++;
+        row.earliestTask = null;
+      }
     }
   }
   return [...map.values()].sort((a, b) => {
@@ -38,7 +49,8 @@ export function summarizeManualSubjects(tasks: DraftTask[], today: string): Subj
 }
 
 export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject: string | null) => string,
-  focusNewDeadline: () => void, prepareNamedDraft: (subject: string) => string) {
+  focusNewDeadline: () => void, prepareNamedDraft: (subject: string) => string,
+  findEarliest: (reviewed: EarliestDeadline, localDate: string) => string) {
   const section = panel.querySelector<HTMLElement>('#subjects');
   const status = section?.querySelector<HTMLElement>('#subjects-status');
   const content = section?.querySelector<HTMLElement>('#subjects-summary');
@@ -95,6 +107,7 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
   content.before(filter);
 
   let rows: SubjectSummary[] = [];
+  let shownDay = '';
   let generation = 0;
   const visible = () => !panel.hidden && !section.hidden;
   newDeadline.addEventListener('click', () => {
@@ -103,6 +116,7 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
 
   const render = () => {
     const current = ++generation;
+    const localDate = shownDay;
     announceNavigation();
     const selected = activeOnly.checked;
     const value = search.value;
@@ -144,6 +158,8 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
         date.dateTime = row.earliest;
         date.textContent = row.earliest;
         earliest.append('Earliest active deadline: ', date);
+        if (row.earliestTask) earliest.append(' · ', row.earliestTask.title);
+        else earliest.append(' · ', String(row.earliestCount), ' active deadlines share this date.');
       } else earliest.textContent = 'No active deadlines.';
       const action = document.createElement('button');
       action.type = 'button';
@@ -156,9 +172,10 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
       });
       item.append(heading, counts, earliest);
       const subject = row.subject;
+      const actions = document.createElement('div');
+      actions.className = 'draft-controls';
+      actions.append(action);
       if (subject !== null) {
-        const actions = document.createElement('div');
-        actions.className = 'draft-controls';
         const draft = document.createElement('button');
         draft.type = 'button';
         draft.textContent = 'New deadline';
@@ -168,9 +185,23 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
               draft.closest('[hidden], [inert]') || document.visibilityState !== 'visible') return;
           announceNavigation(prepareNamedDraft(subject));
         });
-        actions.append(action, draft);
-        item.append(actions);
-      } else item.append(action);
+        actions.append(draft);
+      }
+      if (row.earliestTask) {
+        const { id, title, subject, dueDate } = row.earliestTask;
+        const next = document.createElement('button');
+        next.type = 'button';
+        next.textContent = 'Find earliest deadline';
+        next.setAttribute('aria-label', `Find earliest deadline for ${row.subject === null ? 'unassigned deadlines' : 'subject: ' + subject}`);
+        next.addEventListener('click', event => {
+          if (!event.isTrusted || !visible() || current !== generation || !content.contains(next) ||
+            next.closest('[hidden], [inert]') || document.visibilityState !== 'visible') return;
+          announceNavigation(findEarliest({ id, title, subject, dueDate }, localDate));
+        });
+        actions.append(next);
+      }
+      if (actions.childElementCount > 1) item.append(actions);
+      else item.append(action);
       nodes.append(item);
     }
     content.replaceChildren(nodes);
@@ -203,14 +234,16 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
       generation++;
       announceNavigation();
       rows = [];
+      shownDay = '';
       resetFilters();
       filter.hidden = true;
       status.textContent = message;
       newDeadline.hidden = true;
       content.replaceChildren();
     },
-    draw(summary: SubjectSummary[]) {
+    draw(summary: SubjectSummary[], today: string) {
       rows = summary;
+      shownDay = today;
       if (!rows.length) resetFilters();
       render();
     },
