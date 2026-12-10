@@ -30,6 +30,8 @@ export function wireGoals() {
     !pause || !submit || !reviewPanel || !reviewedSchedule || !reviewedDispatch || !cancel || !confirm) {
     return (_show: boolean) => {};
   }
+  // Keep the displayed plan intact when the reviewed inputs change nothing.
+  const unchanged = document.createTextNode(' No change from the last loaded weekday schedule. Nothing was saved.');
   const firstSlot = document.createElement('p');
   firstSlot.id = 'goal-review-first-slot';
   const deviceSlot = document.createElement('p');
@@ -245,6 +247,12 @@ export function wireGoals() {
       timeZone.focus();
       return;
     }
+    const saved = last.goal?.status === 'active' ? weekdaySchedule(last.goal.localTime, last.goal.timeZone) : null;
+    if (saved && saved.localTime === interpreted.localTime && saved.timeZone === interpreted.timeZone) {
+      if (unchanged.parentNode !== status) status.append(unchanged);
+      return;
+    }
+    unchanged.remove();
     review = { change, state: last, rawZone, version: reviewVersion };
     const zone = interpreted.timeZone === change.timeZone ? interpreted.timeZone :
       `${interpreted.timeZone} (entered as ${change.timeZone})`;
@@ -285,6 +293,7 @@ export function wireGoals() {
     status.textContent = 'Draft changed. Review the schedule again before saving.';
   };
   const onDraftInput = () => {
+    unchanged.remove();
     if (review && !draftMatches(review)) dismissForEdit();
   };
   form.addEventListener('input', onDraftInput);

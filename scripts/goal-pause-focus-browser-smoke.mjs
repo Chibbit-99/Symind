@@ -65,6 +65,7 @@ try {
   const pause = button('Pause schedule');
 
   async function checkPause(mode) {
+    if (mode === 'lock') await goals.getByLabel('Check time', { exact: true }).fill('08:01');
     await review.press('Enter');
     const armed = page.waitForResponse(result => result.url() === origin.origin + goalPath &&
       result.request().method() === 'POST' && result.request().postDataJSON()?.action === 'save');
