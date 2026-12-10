@@ -41,10 +41,28 @@ stage=guest-dependencies
 # package-hash provenance checks. The guest never downloads dependencies.
 deps=("$media"/deps/*.deb)
 [[ -f "${deps[0]}" ]]
+# APT 3.0.3 --no-download can leave an uncached file: item as an
+# unresolved archive basename before the dpkg planner. Use a fresh absolute
+# archive cache containing only the already hash-verified read-only ISO bytes.
+install_cache=$(mktemp -d /var/tmp/symind-apt-cache.XXXXXXXX)
+[[ "$(realpath -- "$install_cache")" == "$install_cache" ]]
+trap 'rm -rf -- "$install_cache"; umount "$media" || true' EXIT
+mkdir -m 0700 "$install_cache/archives" "$install_cache/lists"
+[[ "${#deps[@]}" -ge 1 && "${#deps[@]}" -le 256 ]]
+for deb in "${deps[@]}"; do
+  [[ -f "$deb" && ! -L "$deb" && -s "$deb" ]]
+  filename=$(basename -- "$deb")
+  [[ "$filename" =~ ^[a-z0-9][a-z0-9+.-]+_[0-9][A-Za-z0-9.+~%_-]*_(all|amd64)\.deb$ &&
+     ! -e "$install_cache/archives/$filename" ]]
+  cp -- "$deb" "$install_cache/archives/$filename"
+  cmp -s -- "$deb" "$install_cache/archives/$filename"
+done
 export DEBIAN_FRONTEND=noninteractive
 apt_log=/var/tmp/symind-dependencies.log
 apt_rc=0
-apt-get -o Acquire::Retries=0 --no-download -y install "${deps[@]}" >"$apt_log" 2>&1 || apt_rc=$?
+apt-get -o Acquire::Retries=0 -o "Dir::Cache::archives=$install_cache/archives" \
+  -o "Dir::State::lists=$install_cache/lists" -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=- \
+  -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= --no-download -y install "${deps[@]}" >"$apt_log" 2>&1 || apt_rc=$?
 if [[ "$apt_rc" != 0 ]]; then
   # Inspect only the existing private guest log. Send fixed flags, not lines,
   # package names, hostnames, paths, versions, or solver explanations.
