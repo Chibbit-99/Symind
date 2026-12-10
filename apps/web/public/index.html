@@ -1019,6 +1019,17 @@
             <p id="activity-check-outcomes" hidden></p>
             <p id="activity-check-problem" hidden></p>
           </section>
+          <div id="activity-date-tools" hidden>
+            <div class="desk-feed-controls">
+              <div>
+                <label for="activity-date-filter">Scheduled date</label>
+                <select id="activity-date-filter" aria-controls="activity-items" aria-describedby="activity-date-help" disabled>
+                  <option value="">All dates</option>
+                </select>
+              </div>
+            </div>
+            <p id="activity-date-help">Dates use the scheduled time in this device’s time zone, not when a check finished.</p>
+          </div>
           <p id="activity-filter-status" role="status"></p>
           <ul id="activity-items"></ul>
         </div>

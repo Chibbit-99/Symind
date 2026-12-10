@@ -11,6 +11,8 @@ export function wireCanvasActivity() {
   const status = document.getElementById('activity-status');
   const items = document.getElementById('activity-items');
   const filter = document.querySelector<HTMLSelectElement>('#activity-filter');
+  const dates = document.querySelector<HTMLSelectElement>('#activity-date-filter');
+  const dateTools = document.getElementById('activity-date-tools');
   const results = document.getElementById('activity-filter-status');
   const summary = document.getElementById('activity-check-summary');
   const sample = document.getElementById('activity-check-sample');
@@ -18,8 +20,19 @@ export function wireCanvasActivity() {
   const lastProblem = document.getElementById('activity-check-problem');
   const deskStatus = document.getElementById('desk-recent-checks-status');
   const deskItems = document.getElementById('desk-recent-checks-items');
-  if (!section || !refresh || !status || !items || !filter || !results) return (_signedIn: boolean) => {};
+  if (!section || !refresh || !status || !items || !filter || !dates || !dateTools || !results) {
+    return (_signedIn: boolean) => {};
+  }
   const format = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const dayFormat = new Intl.DateTimeFormat('en', {
+    timeZone: format.resolvedOptions().timeZone, calendar: 'iso8601', numberingSystem: 'latn',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+  });
+  const scheduledDay = (entry: CanvasActivityEntry) => {
+    const parts = dayFormat.formatToParts(entry.scheduledAt);
+    const value = (key: 'year' | 'month' | 'day') => parts.find(part => part.type === key)?.value ?? '';
+    return `${value('year').padStart(4, '0')}-${value('month')}-${value('day')}`;
+  };
   let signedIn = false;
   let pending: AbortController | undefined;
   let loaded: CanvasActivityEntry[] | null = null;
@@ -84,22 +97,37 @@ export function wireCanvasActivity() {
     }
   };
 
+  const drawDateOptions = (selected: string) => {
+    const days = new Set(loaded?.map(scheduledDay));
+    // Keep an explicit selection as the bounded sample rolls forward.
+    if (selected) days.add(selected);
+    dates.replaceChildren(new Option('All dates', ''), ...Array.from(days, day => new Option(day, day)));
+    dates.value = selected;
+    dateTools.hidden = dates.disabled = days.size === 0;
+  };
+
   const draw = () => {
     if (!signedIn || section.hidden || loaded === null) return;
-    const entries = filter.value === 'updated' ? loaded.filter(entry => entry.outcome === 'updated') :
-      filter.value === 'problems' ? loaded.filter(entry => problemOutcomes.has(entry.outcome)) : loaded;
+    const selectedDay = dates.value;
+    const scoped = selectedDay ? loaded.filter(entry => scheduledDay(entry) === selectedDay) : loaded;
+    const entries = filter.value === 'updated' ? scoped.filter(entry => entry.outcome === 'updated') :
+      filter.value === 'problems' ? scoped.filter(entry => problemOutcomes.has(entry.outcome)) : scoped;
     items.replaceChildren(...entries.map(entry => {
       const item = checkRow(entry);
       if (entry.finishedAt !== null) item.append(renderTime(entry.finishedAt, 'Finished: '));
       return item;
     }));
-    results.textContent = !loaded.length ? 'No calendar checks yet.' :
+    results.textContent = selectedDay ? entries.length ?
+      `Showing ${entries.length} of ${loaded.length} last-loaded checks scheduled on ${selectedDay}.` :
+      `No matching last-loaded checks scheduled on ${selectedDay}.` :
+      !loaded.length ? 'No calendar checks yet.' :
       entries.length ? `Showing ${entries.length} of ${loaded.length} last-loaded checks.` :
-        `No matching checks. Last loaded: ${loaded.length}.`;
+      `No matching checks. Last loaded: ${loaded.length}.`;
   };
 
   const clear = () => {
     loaded = null;
+    drawDateOptions('');
     filter.value = 'all';
     filter.disabled = true;
     results.textContent = '';
@@ -136,6 +164,7 @@ export function wireCanvasActivity() {
       loaded = bounded;
       status.textContent = '';
       filter.disabled = false;
+      drawDateOptions(dates.value);
       draw();
       drawSummary('loaded');
       drawDesk(loaded.length ? '' : 'No scheduled Canvas checks yet.', loaded);
@@ -158,6 +187,7 @@ export function wireCanvasActivity() {
   };
 
   filter.addEventListener('change', draw);
+  dates.addEventListener('change', draw);
   refresh.addEventListener('click', () => { void load(); });
   return (enabled: boolean) => {
     signedIn = enabled;
