@@ -151,6 +151,76 @@ async function ownedChromeProcess(context, executable, profile) {
   }
 }
 
+// Never activate, navigate, or click from the direct observer. Chrome's
+// popup-only enumerator gives a read-only receipt for the real shown widget.
+function popupReceipt(observer, url, buttonId = null) {
+  return observer.evaluate(({ url, buttonId }) => {
+    const views = chrome.extension.getViews({ type: 'popup' });
+    if (views.length !== 1) return { count: views.length };
+    const view = views[0];
+    if (view === window || view.location.href !== url || view.chrome?.runtime?.id !== chrome.runtime.id) {
+      return { count: 1, exact: false };
+    }
+    const doc = view.document;
+    const shown = doc.visibilityState === 'visible' && view.innerWidth > 0 && view.innerHeight > 0;
+    const result = doc.querySelector('#result');
+    const text = doc.querySelector('#text');
+    const status = doc.querySelector('#status');
+    const links = doc.querySelector('#links');
+    if (!shown || !result || !text || !status || !links) return { count: 1, exact: true, shown };
+    const button = buttonId && doc.getElementById(buttonId);
+    const rect = button?.getBoundingClientRect();
+    const x = Math.floor((rect?.x ?? -1) + (rect?.width ?? 0) / 2);
+    const y = Math.floor((rect?.y ?? -1) + (rect?.height ?? 0) / 2);
+    const hasHit = button instanceof view.HTMLButtonElement && !button.disabled &&
+      button.textContent.trim() === (buttonId === 'preview' ? 'Preview selection' : 'Clear preview') &&
+      rect.width > 0 && rect.height > 0 && x > 0 && y > 0 && x < view.innerWidth && y < view.innerHeight &&
+      doc.elementFromPoint(x, y) === button;
+    return { count: 1, exact: true, shown, resultHidden: result.hidden && result.getClientRects().length === 0,
+      resultVisible: !result.hidden && result.getClientRects().length > 0 && view.getComputedStyle(result).visibility === 'visible',
+      text: text.textContent, status: status.textContent, links: Array.from(links.children, link => link.textContent),
+      hit: hasHit ? { x, y } : null };
+  }, { url, buttonId });
+}
+
+async function visibleTargets(pipe, url) {
+  const { targetInfos: infos } = await pipe.send('Target.getTargets', { filter: [{}] });
+  assert.ok(Array.isArray(infos) && infos.length <= 24, 'Unexpected number of owned Chrome targets.');
+  return infos.filter(info => ['page', 'other'].includes(info.type) && info.url === url);
+}
+
+async function clickPopupButton(pipe, target, sessionId, observer, popupUrl, buttonId) {
+  const matches = await visibleTargets(pipe, popupUrl);
+  assert.ok(matches.length === 1 && matches[0].targetId === target.targetId &&
+    matches[0].browserContextId === target.browserContextId, 'Exact live popup target changed.');
+  const receipt = await popupReceipt(observer, popupUrl, buttonId);
+  assert.ok(receipt.count === 1 && receipt.exact && receipt.shown && receipt.hit,
+    'Expected one visible and unobstructed real popup button.');
+  // Exact browser input on the existing Popup target, not a DOM click,
+  // another X11 window, or a call to open/navigate an extension document.
+  const dispatch = (id, type, buttons) => new Promise((resolve, reject) => {
+    const finish = error => {
+      clearTimeout(timer);
+      pipe.off('Target.receivedMessageFromTarget', handle);
+      if (error) reject(new Error('Exact popup input response not verified.'));
+      else resolve();
+    };
+    const handle = event => {
+      if (event.sessionId !== sessionId) return;
+      const reply = JSON.parse(event.message);
+      if (reply.id === id) finish(reply.error);
+    };
+    const timer = setTimeout(() => finish(true), 2000);
+    pipe.on('Target.receivedMessageFromTarget', handle);
+    void pipe.send('Target.sendMessageToTarget', { sessionId, message: JSON.stringify({
+      id, method: 'Input.dispatchMouseEvent', params: { type, button: 'left', buttons, clickCount: 1, ...receipt.hit },
+    }) }).catch(() => finish(true));
+  });
+  await dispatch(1, 'mousePressed', 1);
+  await dispatch(2, 'mouseReleased', 0);
+
+}
+
 const [mode, archive] = process.argv.slice(2);
 const root = await realpath(await mkdtemp(join(tmpdir(), 'symind-native-toolbar-ci-')));
 let context;
@@ -274,7 +344,13 @@ try {
       return selection.toString();
     }), web.selected);
     assert.equal(context.pages().some(page => page.url() === popupUrl), false);
-    step('Neither owned same-origin tab has URL access before the browser action.');
+    assert.equal((await popupReceipt(observer, popupUrl)).count, 0);
+    const popupPipe = await context.browser().newBrowserCDPSession();
+    assert.equal((await visibleTargets(popupPipe, popupUrl)).length, 0);
+    const observerTargets = await visibleTargets(popupPipe, popupUrl + '?observer=1');
+    assert.ok(observerTargets.length === 1 && observerTargets[0].browserContextId,
+      'Expected one distinct direct observer in the owned browser context.');
+    step('Neither owned same-origin tab has URL access or a popup view before the browser action.');
 
     phase = 'native toolbar hit and access';
     const clickEnv = { ...env, SYMIND_TOOLBAR_SYNTHETIC: '1' };
@@ -299,25 +375,44 @@ try {
     step('Only selected tab A gained access; same-origin tab B remained ungranted.');
 
     phase = 'actual native popup';
-    let popup;
-    for (let i = 0; i < 20 && !popup; i += 1) {
-      popup = context.pages().find(page => page.url() === popupUrl);
-      if (!popup) await delay(150);
-    }
-    if (popup) {
-      assert.notEqual(popup, observer);
-      assert.equal(await popup.locator('#result').isHidden(), true);
-      assert.equal(await popup.locator('#text').textContent(), '');
-      await popup.getByRole('button', { name: 'Preview selection', exact: true }).click();
-      await popup.getByText('Preview ready. Nothing was saved or sent.', { exact: true }).waitFor();
-      assert.equal(await popup.locator('#text').textContent(), web.selected);
-      assert.deepEqual(await popup.locator('#links > li').allTextContents(), [origin + '/sample']);
-      await popup.getByRole('button', { name: 'Clear preview', exact: true }).click();
-      assert.equal(await popup.locator('#result').isHidden(), true);
-      assert.equal(await popup.locator('#text').textContent(), '');
-      step('Native popup was blank before explicit Preview; showed only selected text and stripped link, then cleared.');
-    } else {
-      step('Popup rendering not observed on the testing pipe; continuing only the pre/post permission receipt.');
+    let popupVerified = false;
+    let popupStage = 'Chrome popup-only visible view';
+    let popupSession;
+    const blank = receipt => receipt.count === 1 && receipt.exact && receipt.shown &&
+      receipt.resultHidden && receipt.text === '' && receipt.status === '' && receipt.links.length === 0;
+    try {
+      await until(async () => blank(await popupReceipt(observer, popupUrl)), 'No actual blank popup view.', 3000);
+      step('Browser popup-only view appeared after native click and was initially blank.');
+      popupStage = 'distinct exact popup input target';
+      const target = await until(async () => {
+        const targets = await visibleTargets(popupPipe, popupUrl);
+        assert.ok(targets.length <= 1, 'More than one exact popup target.');
+        const match = targets[0];
+        return match && match.targetId !== observerTargets[0].targetId &&
+          match.browserContextId === observerTargets[0].browserContextId ? match : null;
+      }, 'No distinct exact popup input target.', 3000);
+      popupStage = 'live popup input session';
+      ({ sessionId: popupSession } = await popupPipe.send('Target.attachToTarget', {
+        targetId: target.targetId, flatten: false,
+      }));
+      popupStage = 'live Preview button and selected-only visible result';
+      await clickPopupButton(popupPipe, target, popupSession, observer, popupUrl, 'preview');
+      await until(async () => {
+        const value = await popupReceipt(observer, popupUrl);
+        return value.count === 1 && value.exact && value.shown && value.resultVisible &&
+          value.status === 'Preview ready. Nothing was saved or sent.' && value.text === web.selected &&
+          value.links.length === 1 && value.links[0] === origin + '/sample';
+      }, 'Actual popup did not show the exact safe selection and link.', 3000);
+      popupStage = 'live Clear button and empty visible popup';
+      await clickPopupButton(popupPipe, target, popupSession, observer, popupUrl, 'clear');
+      await until(async () => blank(await popupReceipt(observer, popupUrl)), 'Actual popup did not clear.', 3000);
+      step('Browser input on the live toolbar popup showed only the selected text and stripped link, then cleared.');
+      popupVerified = true;
+    } catch {
+      step('Popup proof unfinished at: ' + popupStage + '. Continuing with the independent isolation proof.');
+    } finally {
+      if (popupSession) await popupPipe.send('Target.detachFromTarget', { sessionId: popupSession }).catch(() => {});
+      await popupPipe.detach().catch(() => {});
     }
 
     phase = 'no inheritance after closing selected tab';
@@ -334,10 +429,10 @@ try {
     assert.equal(after.find(row => row.id === bid).url, undefined);
     assert.equal(unexpected, 0, 'A non-fixture page request was attempted.');
     step('Closed granted tab is gone; reopened same URL and peer remain ungranted.');
-    if (popup) {
-      step('PASS: native XTEST toolbar action, popup and temporary per-tab isolation on this disposable browser only.');
+    if (popupVerified) {
+      step('PASS: native XTEST toolbar action, live popup Preview and Clear, and temporary per-tab isolation on this disposable browser only.');
     } else {
-      step('PARTIAL ONLY: real owned toolbar gesture and temporary isolated grant verified, popup rendering not observed.');
+      step('PARTIAL ONLY: real owned toolbar gesture and temporary isolated grant verified; full live popup Preview and Clear proof missing.');
       process.exitCode = 1;
     }
   }
