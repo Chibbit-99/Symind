@@ -962,6 +962,18 @@
             <input id="calendar-file" type="file" accept=".ics,text/calendar" aria-describedby="calendar-help">
             <p id="calendar-status" role="status"></p>
             <ul id="calendar-items"></ul>
+            <div id="calendar-retention" hidden>
+              <label><input id="calendar-use-range" type="checkbox" aria-controls="calendar-retention-dates"> Keep only a date range</label>
+              <div id="calendar-retention-dates" hidden>
+                <p id="calendar-retention-help">Both dates are inclusive. Deadlines use their due date, and events use their start date, even if they span more than one day. Timed items use the time zone shown in the file preview; dates and times without a zone use the written date.</p>
+                <div class="desk-calendar-actions">
+                  <div><label for="calendar-range-start">Keep from</label> <input id="calendar-range-start" type="date" aria-describedby="calendar-retention-help"></div>
+                  <div><label for="calendar-range-end">Keep through</label> <input id="calendar-range-end" type="date" aria-describedby="calendar-retention-help"></div>
+                  <button id="calendar-review-range" type="button">Review date range</button>
+                </div>
+              </div>
+              <p id="calendar-retention-status" role="status"></p>
+            </div>
             <button id="calendar-compare" type="button" aria-controls="calendar-comparison" aria-expanded="false" hidden>Review replacement changes</button>
             <section id="calendar-comparison" aria-label="Replacement changes" hidden></section>
             <div class="desk-calendar-actions">

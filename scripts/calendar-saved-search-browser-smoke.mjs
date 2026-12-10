@@ -438,6 +438,84 @@ try {
   await visibleReceipt(b, 'No calendar saved in this browser.');
   assert.equal(await search(b).isVisible(), false);
   assert.deepEqual(await storage(b), [['open', 'symind-calendar-import'], ['transaction', 'symind-calendar-import', 'readwrite']]);
+
+  const rangeFile = fixture('synthetic-range.ics', [
+    { title: 'Named evening', due: '20270313T233000', zone: 'America/Los_Angeles', key: 'range-named', withLink: true },
+    { title: 'UTC same instant', due: '20270314T073000Z', key: 'range-utc', withLink: false },
+    { title: 'Written floating date', due: '20270313T233000', key: 'range-floating', withLink: false },
+    { title: 'Earlier event', day: '2027-03-12', event: true, key: 'range-event', withLink: false },
+  ]);
+  const scoped = b.getByRole('checkbox', { name: 'Keep only a date range', exact: true });
+  const from = b.getByLabel('Keep from', { exact: true });
+  const through = b.getByLabel('Keep through', { exact: true });
+  const reviewRange = b.getByRole('button', { name: 'Review date range', exact: true });
+  const rangeStatus = b.locator('#calendar-retention-status');
+  const rangeSave = b.locator('#calendar-save');
+  const compareRange = b.getByRole('button', { name: 'Review replacement changes', exact: true });
+  const comparisonRange = b.getByRole('region', { name: 'Replacement changes', exact: true });
+  const kept = () => b.locator('#calendar-items li', { has: b.getByText('· Keep', { exact: true }) });
+  await b.evaluate(({ font }) => {
+    document.documentElement.style.fontSize = '200%';
+    if (font) document.documentElement.style.fontFamily = font;
+    window.calendarSearchProbe.length = 0;
+  }, { font });
+  await choose(b, rangeFile);
+  assert.equal(await scoped.isChecked(), false);
+  assert.equal(await rangeSave.isEnabled(), true, 'Whole preview by default');
+  await scoped.press('Space');
+  assert.equal(await rangeSave.isDisabled(), true);
+  await assertFits(from, 320);
+  await assertFits(through, 320);
+  await assertFits(reviewRange, 320);
+  assert.equal(await b.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await from.fill('2027-03-14');
+  await through.fill('2027-03-13');
+  await reviewRange.press('Enter');
+  await rangeStatus.getByText('Choose a valid first and last date in order. Nothing was saved.', { exact: true }).waitFor();
+  assert.equal(await rangeSave.isDisabled(), true);
+  await from.fill('2027-03-13');
+  await reviewRange.press('Enter');
+  await rangeStatus.getByText('Keep 2 · Omit 2 · 2027-03-13 through 2027-03-13. Nothing was saved.', { exact: true }).waitFor();
+  assert.deepEqual(await kept().count(), 2);
+  assert.equal(await kept().getByText(/Named evening/).count(), 1);
+  assert.equal(await kept().getByText(/Written floating date/).count(), 1);
+  assert.equal(await kept().getByText(/UTC same instant/).count(), 0);
+  await through.fill('2027-03-14');
+  assert.equal(await rangeSave.isDisabled(), true);
+  assert.equal(await kept().count(), 0);
+  await through.fill('2027-03-13');
+  await reviewRange.press('Enter');
+  await rangeStatus.getByText(/^Keep 2/).waitFor();
+  assert.deepEqual(await storage(b), []);
+  await rangeSave.press('Enter');
+  await visibleReceipt(b, 'Calendar saved on this browser.');
+  assert.equal(await scoped.isVisible(), false);
+  assert.equal(await rows(b).count(), 2);
+  assert.equal(await rows(b).getByText(/Named evening/).count(), 1);
+  assert.equal(await rows(b).getByText(/Written floating date/).count(), 1);
+  const onlyScopedSave = [['open', 'symind-calendar-import'], ['transaction', 'symind-calendar-import', 'readwrite']];
+  assert.deepEqual(await storage(b), onlyScopedSave);
+  await choose(b, rangeFile);
+  await scoped.press('Space');
+  await from.fill('2027-03-14');
+  await through.fill('2027-03-14');
+  await reviewRange.press('Enter');
+  await compareRange.press('Enter');
+  await comparisonRange.getByText('1 added · 2 removed · 0 unchanged.', { exact: true }).waitFor();
+  assert.equal(await comparisonRange.getByText(/UTC same instant/).count(), 1);
+  await scoped.press('Space');
+  assert.equal(await comparisonRange.isVisible(), false);
+  assert.equal(await kept().count(), 0);
+  assert.equal(await rangeSave.isEnabled(), true);
+  await compareRange.press('Enter');
+  await comparisonRange.getByText('2 added · 0 removed · 2 unchanged.', { exact: true }).waitFor();
+  await b.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+  assert.equal(await b.locator('#calendar-range-start').inputValue(), '');
+  assert.equal(await b.locator('#calendar-range-end').inputValue(), '');
+  assert.equal(await rangeStatus.textContent(), '');
+  assert.equal(await scoped.isVisible(), false);
+  assert.deepEqual(await storage(b), onlyScopedSave, 'Review and Lock do not write');
+  console.log('Calendar retention range: exact named/UTC/floating dates, review revalidation and comparison, one deliberate local save, no transport.');
   assert.deepEqual(requests.toSorted(), before);
   assert.deepEqual(blocked, []);
   await context.close();
