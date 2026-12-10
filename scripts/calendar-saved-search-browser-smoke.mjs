@@ -40,6 +40,8 @@ const newFile = fixture('synthetic-replacement.ics', [
 ]);
 const preview = fixture('synthetic-preview-only.ics', [
   { title: 'Preview only', day: dates[0], key: 'preview', withLink: false },
+  { title: 'Résumé lab', day: dates[1], key: 'preview-match-1', withLink: true },
+  { title: 'Résumé lab', day: dates[2], key: 'preview-match-2', withLink: true },
 ]);
 const rows = page => page.locator('#calendar-saved-items > li');
 const shown = page => page.locator('#calendar-saved-items > li:visible');
@@ -147,7 +149,8 @@ try {
   await choose(a, old);
   await assertFits(picker, 320);
   assert.equal(await picker.evaluate(input => input.files?.[0]?.name.length > 100), true);
-  assert.equal(await search(a).isVisible(), false, 'Only a saved copy is searchable');
+  assert.equal(await search(a).isVisible(), false, 'The saved-card search stays hidden without a saved copy');
+  await previewCard.getByRole('searchbox', { name: 'Find in file preview', exact: true }).waitFor();
   const save = a.getByRole('button', { name: 'Save calendar on this browser', exact: true });
   await save.press('Enter');
   await visibleReceipt(a, 'Calendar saved on this browser.');
@@ -203,6 +206,54 @@ try {
     await a.keyboard.press('Enter');
     assert.equal(await search(a).evaluate(e => document.activeElement === e && !e.value), true);
   }
+
+  const previewSearch = previewCard.getByRole('searchbox', { name: 'Find in file preview', exact: true });
+  const previewNext = previewCard.getByRole('button', { name: 'Go to match', exact: true });
+  const previewClear = previewCard.getByRole('button', { name: 'Clear title search', exact: true });
+  const previewRows = a.locator('#calendar-items > li');
+  const focusedPreview = a.locator('#calendar-items > li:focus');
+  const currentRows = await previewRows.elementHandles();
+  await assertFits(previewSearch, 320);
+  await previewSearch.fill('preview-match-1');
+  await visibleReceipt(a, 'No preview titles match. All items remain in the preview.');
+  assert.equal(await previewNext.isDisabled(), true, 'File preview search does not match source URLs');
+  await previewSearch.fill('RE\u0301SUME\u0301 LAB');
+  await visibleReceipt(a, '2 of 3 preview titles match. All items remain in the preview.');
+  await assertFits(previewNext, 320);
+  await previewSearch.press('Enter');
+  await visibleReceipt(a, 'Preview match 1 of 2.');
+  assert.match(await focusedPreview.textContent(), /2027-03-13/);
+  assert.equal(await focusedPreview.getByRole('link').getAttribute('href'), 'https://calendar.example/preview-match-1');
+  await a.keyboard.press('Escape');
+  assert.equal(await previewSearch.evaluate(e => e === document.activeElement), true);
+  await previewNext.press('Enter');
+  await visibleReceipt(a, 'Preview match 2 of 2.');
+  assert.match(await focusedPreview.textContent(), /2027-03-14/);
+  assert.equal(await focusedPreview.getByRole('link').getAttribute('href'), 'https://calendar.example/preview-match-2');
+  assert.equal(await previewRows.count(), 3);
+  for (const [i, row] of currentRows.entries()) {
+    assert.equal(await row.evaluate((el, index) =>
+      el.isConnected && !el.hidden && el === document.querySelector('#calendar-items').children[index], i), true,
+      'Review keeps each exact original row mounted and visible');
+  }
+  await previewClear.press('Enter');
+  assert.equal(await previewSearch.evaluate(e => e === document.activeElement && !e.value), true);
+  assert.equal(await previewNext.isDisabled(), true);
+  await previewSearch.fill('Résumé lab');
+  const retiredNext = await previewNext.elementHandle();
+  await choose(a, newFile);
+  assert.equal(await previewSearch.inputValue(), '');
+  assert.equal(await retiredNext.evaluate(el => el.isConnected), false);
+  await retiredNext.dispatchEvent('click');
+  assert.equal(await focusedPreview.count(), 0, 'An old match cannot focus a row in the replacement file');
+  await choose(a, preview);
+  assert.equal(await previewSearch.inputValue(), '');
+  assert.equal(await search(a).inputValue(), '');
+  assert.equal(await selectedCopy(a), importedAt);
+  assert.deepEqual(await draftValues(), originalDraft);
+  assert.deepEqual(await storage(a), []);
+  assert.deepEqual(requests.toSorted(), before);
+  assert.deepEqual(await layout(), { matchedSurface: true, stacked: true, sideBySide: false, overflow: false });
 
   await searchRun(a, ' "quoted"');
   await visibleReceipt(a, 'No saved calendar titles match your search.');
@@ -278,8 +329,14 @@ try {
   assert.deepEqual(await draftValues(), ['Replacement materials', dates[0]]);
   assert.equal(await deadline.evaluate(e => document.activeElement === e), true);
   assert.deepEqual(await storage(a), [...read, ...read, ...read]);
+  await previewSearch.fill('Résumé lab');
+  const lockedPreviewNext = await previewNext.elementHandle();
   await a.locator('a[href="#owner-heading"]').filter({ visible: true }).first().press('Enter');
   await a.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+  assert.equal(await previewSearch.count(), 0);
+  assert.equal(await lockedPreviewNext.evaluate(el => el.isConnected), false);
+  await lockedPreviewNext.dispatchEvent('click');
+  assert.equal(await previewRows.count(), 0);
   assert.equal(await search(a).isVisible(), false);
   assert.equal(await a.locator('#calendar-saved-search').inputValue(), '');
   assert.equal(await rows(a).count(), 0);
