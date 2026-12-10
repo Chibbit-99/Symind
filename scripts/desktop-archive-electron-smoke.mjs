@@ -49,6 +49,7 @@ async function runSmoke() {
     const invalidJson = join(folder, 'not-a-notes-export.json');
     let bridgeInvocations = 0;
     let holdNextPreviewRead;
+    let holdNextPreviewUpdate;
     const registerHandler = ipcMain.handle;
     ipcMain.handle = function (channel, listener) {
       return registerHandler.call(this, channel, async (event, ...args) => {
@@ -58,6 +59,14 @@ async function runSmoke() {
           holdNextPreviewRead = undefined;
           const outcome = await listener(event, ...args);
           hold.arrived.resolve(args[0]);
+          await hold.release.promise;
+          return outcome;
+        }
+        if (holdNextPreviewUpdate && channel === 'symind:notes:run' && args[0]?.operation === 'update') {
+          const hold = holdNextPreviewUpdate;
+          holdNextPreviewUpdate = undefined;
+          const outcome = await listener(event, ...args);
+          hold.arrived.resolve(outcome);
           await hold.release.promise;
           return outcome;
         }
@@ -971,6 +980,82 @@ async function runSmoke() {
       assert.equal(bridgeInvocations, beforeHideCalls + 1);
       assert.deepEqual(await readFile(archivePath), beforeFindBytes);
       console.log('Desktop privacy clear discarded note presentation and ignored a late real IPC reply; showing controls read nothing and SQLite was unchanged.');
+
+      progress('clearing note presentation while a committed edit response is pending');
+      await inNotes(`document.querySelector('#note-query').value = ${JSON.stringify(updatedTitle)}; undefined;`);
+      await enterOn('#note-query');
+      await expectNotesStatus('Showing 1 note.');
+      await enterOn('#notes-results li:first-child button');
+      await expectNotesStatus('Note opened.');
+      await enterOn('#note-edit');
+      const continuityBody = 'Spectromicroscopy practice: compare both samples.';
+      await inNotes(`
+        document.querySelector('#note-title').value = 'Unsent separate draft';
+        document.querySelector('#note-edit-body').value = ${JSON.stringify(continuityBody)};
+        undefined;
+      `);
+      const beforeSaveCalls = bridgeInvocations;
+      const pendingUpdate = { arrived: Promise.withResolvers(), release: Promise.withResolvers() };
+      holdNextPreviewUpdate = pendingUpdate;
+      const notePresentation = () => inNotes(`[
+        document.querySelector('#notes-content').hidden,
+        document.querySelector('#notes-content').inert,
+        document.querySelector('#notes-preview').hasAttribute('aria-busy'),
+        document.activeElement.id,
+        document.querySelector('#notes-results').textContent,
+        document.querySelector('#note-detail').hidden,
+        document.querySelector('#note-detail-title').textContent,
+        document.querySelector('#note-detail-body').textContent,
+        document.querySelector('#note-edit-form').hidden,
+        document.querySelector('#note-edit-title').value,
+        document.querySelector('#note-edit-body').value,
+        document.querySelector('#note-title').value,
+        document.querySelector('#note-query').value,
+        document.querySelector('#notes-status').textContent,
+        document.querySelector('#notes-show').disabled,
+      ]`);
+      let committedBytes;
+      try {
+        await enterOn('#note-edit-save');
+        const outcome = await Promise.race([pendingUpdate.arrived.promise, wait(2000).then(() => null)]);
+        const expectedRevision = savedImeNote.revision + 1;
+        const updatedAt = outcome?.note?.updatedAt;
+        assert(Number.isSafeInteger(updatedAt) && updatedAt >= savedImeNote.updatedAt);
+        const { createdAt, ...previousReceipt } = savedImeNote;
+        const committed = { ...previousReceipt, body: continuityBody, revision: expectedRevision, updatedAt };
+        assert.deepEqual(outcome, { status: 'complete', note: committed });
+        assert.deepEqual(readArchive(store => store.read(savedImeNote.id)), { ...committed, createdAt });
+        committedBytes = await readFile(archivePath);
+        await enterOn('#notes-hide');
+        assert.deepEqual(await notePresentation(),
+          [true, true, true, 'notes-privacy-status', '', true, '', '', true, '', '', '', '', '', true]);
+        assert.equal(bridgeInvocations, beforeSaveCalls + 1);
+      } finally {
+        holdNextPreviewUpdate = undefined;
+        pendingUpdate.release.resolve();
+      }
+      for (let attempt = 0; attempt < 60; attempt++) {
+        if (!await inNotes("document.querySelector('#notes-show').disabled")) break;
+        await wait(100);
+      }
+      assert.deepEqual(await notePresentation(),
+        [true, true, false, 'notes-show', '', true, '', '', true, '', '', '', '', '', false]);
+      await enterOn('#notes-show');
+      assert.deepEqual(await notePresentation(),
+        [false, false, false, 'note-list', '', true, '', '', true, '', '', '', '', '', false]);
+      assert.equal(bridgeInvocations, beforeSaveCalls + 1, 'Showing controls must not replay the edit or read notes.');
+      await inNotes("document.querySelector('#note-query').value = 'spectromicroscopy'; undefined;");
+      await enterOn('#note-query');
+      await expectNotesStatus('Showing 1 note.');
+      await enterOn('#notes-results li:first-child button');
+      await expectNotesStatus('Note opened.');
+      assert.equal(await noteTitle(), updatedTitle);
+      assert.equal(await inNotes("document.querySelector('#note-detail-body').textContent"), continuityBody);
+      assert.equal(bridgeInvocations, beforeSaveCalls + 3, 'Only the saved edit and explicit search/read invoke IPC.');
+      assert.deepEqual(readArchive(store => store.search('spectromicroscopy').map(hit => hit.id)), [savedImeNote.id]);
+      assert.deepEqual(readArchive(store => store.read(note.id)), note);
+      assert.deepEqual(await readFile(archivePath), committedBytes);
+      console.log('Cleared during a committed trial edit: no late private content or replay; one saved revision found by explicit keyboard search.');
     } finally {
       try {
         await inNotes('window.notesCompositionProbe?.controller.abort(); delete window.notesCompositionProbe;');
