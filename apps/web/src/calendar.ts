@@ -77,6 +77,37 @@ function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd
 const counts = ({ items, skipped }: Pick<SavedCalendar, 'items' | 'skipped'>) =>
   `${items.length} item(s) · ${skipped} skipped (unsupported, inactive, or incomplete)`;
 
+const COMPARISON_LIMIT = 10;
+type ComparisonRows = { total: number; shown: Pick<ImportedItem, 'kind' | 'title' | 'when'>[] };
+
+// Match exactly the fields the browser keeps. A row that occurs twice must
+// match twice; order, upload metadata, and preview-only timing do not count.
+export function compareCalendarReplacement(saved: readonly ImportedItem[], proposed: readonly ImportedItem[]) {
+  if (saved.length > MAX_CALENDAR_ITEMS || proposed.length > MAX_CALENDAR_ITEMS) return null;
+  const key = (item: ImportedItem) => JSON.stringify([item.kind, item.title, item.when.kind, item.when.value,
+    item.when.kind === 'instant' ? item.when.timeZone : null, item.sourceUrl]);
+  const unmatched = (base: readonly ImportedItem[], next: readonly ImportedItem[]): ComparisonRows => {
+    const counts = new Map<string, number>();
+    for (const item of base) {
+      const id = key(item);
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    const result: ComparisonRows = { total: 0, shown: [] };
+    for (const { kind, title, when, sourceUrl } of next) {
+      const id = key({ kind, title, when, sourceUrl });
+      const count = counts.get(id) ?? 0;
+      if (count > 0) counts.set(id, count - 1);
+      else {
+        result.total++;
+        if (result.shown.length < COMPARISON_LIMIT) result.shown.push({ kind, title, when });
+      }
+    }
+    return result;
+  };
+  const added = unmatched(saved, proposed);
+  return { added, removed: unmatched(proposed, saved), unchanged: proposed.length - added.total };
+}
+
 const AGENDA_LIMIT = 10;
 const MAX_CALENDAR_SEARCH = 240;
 const searchableTitle = (value: string) => value.normalize('NFC').toLowerCase().normalize('NFC');
@@ -339,6 +370,8 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   const list = document.getElementById('calendar-items');
   const save = document.querySelector<HTMLButtonElement>('#calendar-save');
   const clear = document.querySelector<HTMLButtonElement>('#calendar-clear-preview');
+  const compare = document.querySelector<HTMLButtonElement>('#calendar-compare');
+  const comparison = document.getElementById('calendar-comparison');
   const remove = document.querySelector<HTMLButtonElement>('#calendar-remove');
   const review = document.getElementById('calendar-remove-review');
   const confirmRemoval = document.querySelector<HTMLButtonElement>('#calendar-remove-confirm');
@@ -347,7 +380,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   const savedItems = document.getElementById('calendar-saved-items');
   const storageStatus = document.getElementById('calendar-storage-status');
   const reviewSaved = document.querySelector<HTMLButtonElement>('#calendar-review-saved');
-  if (!section || !input || !status || !list || !save || !clear || !remove || !review || !confirmRemoval ||
+  if (!section || !input || !status || !list || !save || !clear || !compare || !comparison || !remove || !review || !confirmRemoval ||
     !cancelRemoval || !savedMeta || !savedItems || !storageStatus || !reviewSaved) {
     return (_visible: boolean) => {};
   }
@@ -378,12 +411,20 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   let busy = false;
   let ready = false;
   let preview: CalendarPreview | undefined;
+  let previewFile: File | undefined;
   let previewFind: HTMLElement | undefined;
+  const closeComparison = () => {
+    comparison.hidden = true;
+    comparison.replaceChildren();
+    compare.setAttribute('aria-expanded', 'false');
+  };
   const resetPreview = () => {
+    closeComparison();
     if (timedReview?.scope === 'preview') closeTimedReview();
     previewFind?.remove();
     previewFind = undefined;
     preview = undefined;
+    previewFile = undefined;
     list.replaceChildren();
   };
   let saved: SavedCalendar | null = null;
@@ -406,8 +447,9 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     }
     if (restoreFocus && (scope === 'saved' ? savedItems : list).contains(trigger)) trigger.focus();
   };
-  window.addEventListener('pagehide', () => closeTimedReview());
-  document.addEventListener('visibilitychange', () => { if (document.hidden) closeTimedReview(); });
+  const clearHiddenReviews = () => { closeTimedReview(); closeComparison(); };
+  window.addEventListener('pagehide', clearHiddenReviews);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) clearHiddenReviews(); });
   const resetFind = () => {
     findInput.value = '';
     revealedRow = null;
@@ -466,7 +508,12 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
       drawFind();
     }
   });
+  const mayCompare = () => !section.hidden && ready && !busy && !staleSource && !reviewedRemoval &&
+    saved !== null && saved.items.length <= MAX_CALENDAR_ITEMS && !!preview?.items.length &&
+    input.files?.[0] === previewFile;
   const controls = () => {
+    compare.hidden = !mayCompare();
+    if (compare.hidden) closeComparison();
     save.textContent = saved ? 'Replace saved calendar' : 'Save calendar on this browser';
     save.disabled = !ready || busy || staleSource || !preview?.items.length;
     clear.hidden = !input.files?.length;
@@ -608,6 +655,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
 
   const showSaved = (value: SavedCalendar | null) => {
     closeTimedReview();
+    closeComparison();
     const rows = value ? render(value.items, (control, item) => {
       if (item.when.kind === 'date') {
         if (busy) return;
@@ -731,12 +779,44 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
       }));
       status.textContent = counts(result);
       preview = result;
+      previewFile = file;
       previewFind = attachPreviewFind(list, result.items, () => attempt === change && preview === result &&
         input.files?.[0] === file && !busy && !section.hidden && document.visibilityState === 'visible');
       controls();
     } catch (error) {
       if (attempt === change) status.textContent = error instanceof Error ? error.message : 'Unable to read this file.';
     }
+  });
+
+  compare.addEventListener('click', event => {
+    if (!event.isTrusted || !mayCompare() || !saved || !preview || !section.contains(compare) ||
+      compare.closest('[hidden], [inert]') || document.visibilityState !== 'visible') return;
+    if (!comparison.hidden) { closeComparison(); return; }
+    const difference = compareCalendarReplacement(saved.items, preview.items);
+    if (!difference) return;
+    const heading = document.createElement('h4');
+    heading.textContent = 'Compared with the calendar last loaded in this tab';
+    const summary = document.createElement('p');
+    summary.setAttribute('role', 'status');
+    summary.textContent = `${difference.added.total} added · ${difference.removed.total} removed · ${difference.unchanged} unchanged.`;
+    const help = document.createElement('p');
+    help.textContent = 'Only saved item fields are compared. Exact times or source links can differ even when labels look the same. Nothing changes unless you choose Replace.';
+    comparison.append(heading, summary, help);
+    for (const [name, rows] of [['Added', difference.added], ['Removed', difference.removed]] as const) {
+      if (!rows.total) continue;
+      const title = document.createElement('h5');
+      title.textContent = rows.total > rows.shown.length
+        ? `${name} (showing ${rows.shown.length} of ${rows.total})` : name;
+      const items = document.createElement('ul');
+      for (const item of rows.shown) {
+        const row = document.createElement('li');
+        row.textContent = `${item.kind === 'deadline' ? 'Deadline' : 'Event'}: ${item.title} · ${label(item.when)}`;
+        items.append(row);
+      }
+      comparison.append(title, items);
+    }
+    comparison.hidden = false;
+    compare.setAttribute('aria-expanded', 'true');
   });
 
   clear.addEventListener('click', () => {

@@ -40,6 +40,11 @@ const newFile = fixture('synthetic-replacement.ics', [
   { title: 'Replacement materials', day: dates[0], key: 'replacement', withLink: true },
   { title: 'Other saved item', day: dates[1], key: 'other', withLink: false },
 ]);
+const comparisonFile = fixture('synthetic-comparison.ics', [
+  { title: titles[0], day: dates[0], key: 'original-0', withLink: true },
+  { title: titles[1], day: dates[1], key: 'changed-only-source', withLink: true },
+  { title: '<b>literal synthetic entry</b>', day: dates[2], key: 'literal', withLink: false },
+]);
 const preview = fixture('synthetic-preview-only.ics', [
   { title: 'Preview only', day: dates[0], key: 'preview', withLink: false },
   { title: 'Résumé lab', day: dates[1], key: 'preview-match-1', withLink: true },
@@ -149,6 +154,9 @@ try {
   assert.deepEqual(await layout(), { matchedSurface: true, stacked: false, sideBySide: true, overflow: false });
   await a.setViewportSize({ width: 320, height: 800 });
   await choose(a, old);
+  const compare = a.getByRole('button', { name: 'Review replacement changes', exact: true });
+  const comparison = a.getByRole('region', { name: 'Replacement changes', exact: true });
+  assert.equal(await compare.isVisible(), false, 'No loaded saved copy to compare');
   await assertFits(picker, 320);
   assert.equal(await picker.evaluate(input => input.files?.[0]?.name.length > 100), true);
   assert.equal(await search(a).isVisible(), false, 'The saved-card search stays hidden without a saved copy');
@@ -189,6 +197,7 @@ try {
   const clear = a.getByRole('button', { name: 'Clear calendar search', exact: true });
   const remove = a.getByRole('button', { name: 'Remove saved calendar', exact: true });
 
+  await choose(a, comparisonFile);
   for (const zoom of [100, 200]) {
     await a.evaluate(({ zoom, font }) => {
       document.documentElement.style.fontSize = zoom + '%';
@@ -198,6 +207,25 @@ try {
     await assertFits(picker, 320);
     await assertFits(previewCard.getByRole('button', { name: 'Replace saved calendar', exact: true }), 320);
     await assertFits(previewCard.getByRole('button', { name: 'Clear preview', exact: true }), 320);
+    await assertFits(compare, 320);
+    await compare.dispatchEvent('click');
+    assert.equal(await comparison.isVisible(), false);
+    await compare.press('Enter');
+    await comparison.getByText('2 added · 2 removed · 1 unchanged.', { exact: true }).waitFor();
+    assert.equal(await compare.getAttribute('aria-expanded'), 'true');
+    assert.equal(await compare.evaluate(button => document.activeElement === button), true);
+    assert.equal(await comparison.getByText(/<b>literal synthetic entry<\/b>/).isVisible(), true);
+    assert.equal(await comparison.locator('b, a').count(), 0, 'No pasted markup or source links in the comparison');
+    assert.equal(await comparison.getByText('Deadline: Café [Lab]+ · 2027-03-13 (all day)', { exact: true }).count(), 2);
+    assert.deepEqual(await layout(), { matchedSurface: true, stacked: true, sideBySide: false, overflow: false });
+    await a.keyboard.press('Tab');
+    assert.equal(await a.locator('#calendar-save').evaluate(button => document.activeElement === button), true);
+    if (zoom === 100) {
+      await a.keyboard.press('Shift+Tab');
+      await a.keyboard.press('Enter');
+      assert.equal(await comparison.isVisible(), false);
+      assert.equal(await a.locator('#calendar-comparison').textContent(), '');
+    }
     await assertFits(search(a), 320);
     await searchRun(a, 'CAFE\u0301 [LAB]+');
     await visibleReceipt(a, 'Showing 2 of 3 saved calendar items.');
@@ -209,6 +237,12 @@ try {
     assert.equal(await search(a).evaluate(e => document.activeElement === e && !e.value), true);
   }
 
+  await choose(a, preview);
+  assert.equal(await comparison.isVisible(), false);
+  assert.equal(await a.locator('#calendar-comparison').textContent(), '');
+  assert.deepEqual(await draftValues(), originalDraft);
+  assert.deepEqual(await storage(a), []);
+  assert.deepEqual(requests.toSorted(), before);
   const previewSearch = previewCard.getByRole('searchbox', { name: 'Find in file preview', exact: true });
   const previewNext = previewCard.getByRole('button', { name: 'Go to match', exact: true });
   const previewClear = previewCard.getByRole('button', { name: 'Clear title search', exact: true });
@@ -327,14 +361,23 @@ try {
 
   await b.bringToFront();
   await choose(b, newFile);
+  await observeStorage(b);
+  await b.getByRole('button', { name: 'Review replacement changes', exact: true }).press('Enter');
+  assert.deepEqual(await storage(b), []);
   await b.getByRole('button', { name: 'Replace saved calendar', exact: true }).press('Enter');
   await visibleReceipt(b, 'Calendar saved on this browser.');
+  assert.deepEqual(await storage(b), [['open', 'symind-calendar-import'], ['transaction', 'symind-calendar-import', 'readwrite']]);
+  assert.equal(await b.locator('#calendar-comparison').textContent(), '');
   assert.equal(await selectedCopy(b), importedAt, 'same import timestamp is not proof of matching snapshot');
   await a.bringToFront();
+  await compare.press('Enter');
+  await comparison.getByText('3 added · 3 removed · 0 unchanged.', { exact: true }).waitFor();
   const shownUse = shown(a).getByRole('button', { name: 'Use in manual planner: Café [Lab]+', exact: true });
   await shownUse.press('Enter');
   await visibleReceipt(a, 'The saved calendar changed. Review it again before copying a deadline. Nothing was copied.');
   assert.equal(await search(a).isVisible(), false);
+  assert.equal(await compare.isVisible(), false);
+  assert.equal(await a.locator('#calendar-comparison').textContent(), '');
   assert.deepEqual(await draftValues(), originalDraft);
   const read = [['open', 'symind-calendar-import'], ['transaction', 'symind-calendar-import', 'readonly']];
   assert.deepEqual(await storage(a), read);
@@ -343,6 +386,9 @@ try {
   await visibleReceipt(a, 'Saved calendar reviewed. Nothing was copied or changed.');
   assert.equal(await shown(a).count(), 2);
   await shown(a).getByText(/Replacement materials/).waitFor();
+  await compare.press('Enter');
+  await comparison.getByText('3 added · 2 removed · 0 unchanged.', { exact: true }).waitFor();
+  await compare.press('Enter');
   assert.equal(await search(a).inputValue(), '');
   await searchRun(a, 'replacement');
   assert.deepEqual(await storage(a), [...read, ...read]);
@@ -356,11 +402,17 @@ try {
   assert.equal(await deadline.evaluate(e => document.activeElement === e), true);
   assert.deepEqual(await storage(a), [...read, ...read, ...read]);
   await previewSearch.fill('Résumé lab');
+  await compare.press('Enter');
+  await comparison.waitFor();
+  const lockedComparison = await compare.elementHandle();
   const lockedPreviewNext = await previewNext.elementHandle();
   const lockedPreviewCopy = await previewCopy.elementHandle();
   await a.locator('a[href="#owner-heading"]').filter({ visible: true }).first().press('Enter');
   await a.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
   assert.equal(await previewSearch.count(), 0);
+  await lockedComparison.dispatchEvent('click');
+  assert.equal(await comparison.isVisible(), false);
+  assert.equal(await a.locator('#calendar-comparison').textContent(), '');
   assert.equal(await lockedPreviewNext.evaluate(el => el.isConnected), false);
   assert.equal(await lockedPreviewCopy.evaluate(el => el.isConnected), false);
   await lockedPreviewNext.dispatchEvent('click');
@@ -376,7 +428,7 @@ try {
   assert.equal(await rows(a).count(), 0);
   assert.deepEqual(await storage(a), [...read, ...read, ...read]);
   await b.bringToFront();
-  await observeStorage(b);
+  await b.evaluate(() => { globalThis.calendarSearchProbe.length = 0; });
   await searchRun(b, 'replacement');
   assert.equal(await shown(b).count(), 1);
   await b.getByRole('button', { name: 'Remove saved calendar', exact: true }).press('Enter');
