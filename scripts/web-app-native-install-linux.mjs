@@ -164,23 +164,75 @@ function expectedAppId(location) {
     .replace(/[a-f0-9]/g, ch => String.fromCharCode(97 + Number.parseInt(ch, 16)));
 }
 
-function auditDesktopExec(text, chrome, profile, id) {
-  assert.ok(Buffer.byteLength(text) <= 2048 && !/[\0\r%\\]/.test(text) &&
-    !/(?:^|\n)(?:DBusActivatable|Actions|Path|TryExec|Terminal|URL)=/m.test(text), 'Unsafe or unexpected registration metadata.');
+function desktopExecShape(text, chrome, profile, id) {
+  if (Buffer.byteLength(text) > 2048 || /[\0\r%\\]/.test(text) ||
+      /(?:^|\n)(?:DBusActivatable|Actions|Path|TryExec|Terminal|URL)=/m.test(text)) return 'unsafe-metadata';
   const lines = text.trimEnd().split('\n');
-  assert.ok(lines.filter(line => line.startsWith('[')).join('') === '[Desktop Entry]');
-  for (const field of ['Name=Symind', 'Type=Application']) assert.equal(lines.filter(line => line === field).length, 1);
+  if (lines.filter(line => line.startsWith('[')).join('') !== '[Desktop Entry]' ||
+      ['Name=Symind', 'Type=Application'].some(field => lines.filter(line => line === field).length !== 1)) {
+    return 'wrong-identity-fields';
+  }
   const settings = lines.filter(line => line.startsWith('Exec='));
-  assert.equal(settings.length, 1);
-  const exec = settings[0].slice(5);
-  // Scratch paths are ASCII without spaces. Accept strict desktop-file double
-  // quotes around whole arguments, not shell quoting, variables or substitutions.
-  const argv = exec.split(' ').map(arg => arg.replace(/^"([/a-zA-Z0-9_.=\-]+)"$/, '$1'));
-  assert.ok(argv[0] === chrome && argv.length === 4 &&
-    new Set(argv.slice(1)).size === 3 && argv.includes('--user-data-dir=' + profile) &&
-    argv.includes('--profile-directory=Default') && argv.includes('--app-id=' + id),
-  'Registration did not bind the exact chrome binary, private profile and app ID.');
-  return true;
+  if (settings.length !== 1) return 'missing-or-duplicate-exec';
+  // Only canonical scratch paths and strictly quoted whole arguments, never
+  // shell quoting, variables, substitutions or optional settings.
+  const argv = settings[0].slice(5).split(' ').map(arg => arg.replace(/^"([/a-zA-Z0-9_.=\-]+)"$/, '$1'));
+  if (argv[0] !== chrome) return 'wrong-executable';
+  const profiles = argv.filter(arg => arg === '--user-data-dir' || arg.startsWith('--user-data-dir='));
+  if (!profiles.length) return 'missing-private-profile';
+  if (profiles.length !== 1 || profiles[0] !== '--user-data-dir=' + profile ||
+      !argv.includes('--profile-directory=Default')) return 'wrong-private-profile';
+  if (!argv.includes('--app-id=' + id)) return 'wrong-app-id';
+  // Pinned Chrome 160's CommandLineArgsForLauncher also includes this existing
+  // marker for hand-off to an automation-mode browser. It cannot be optional.
+  if (!argv.includes('--enable-automation')) return 'missing-automation-marker';
+  if (argv.length !== 5 || new Set(argv.slice(1)).size !== 4) return 'extra-or-duplicate-switch';
+  return 'exact';
+}
+
+async function desktopInventory(dir, chrome, profile, id) {
+  assert.ok((await lstat(dir)).isDirectory() && await realpath(dir) === dir);
+  const names = (await readdir(dir)).filter(name => name.endsWith('.desktop'));
+  assert.ok(names.length <= 16, 'Unexpected number of disposable launchers.');
+  const kinds = {};
+  const exact = [];
+  for (const name of names) {
+    let kind = 'other-filename';
+    if (name.includes(id) && /^[a-zA-Z0-9_.-]+\.desktop$/.test(name)) {
+      const path = join(dir, name);
+      const info = await lstat(path);
+      kind = 'unsafe-file';
+      if (info.isFile() && info.uid === process.getuid() && info.size > 0 && info.size <= 2048 &&
+          await realpath(path) === path) {
+        kind = desktopExecShape(await readFile(path, 'utf8'), chrome, profile, id);
+        if (kind === 'exact') exact.push(path);
+      }
+    }
+    kinds[kind] = (kinds[kind] ?? 0) + 1;
+  }
+  return { count: names.length, kinds, exact };
+}
+
+async function installedInProfile(pipe, manifestId) {
+  try {
+    const { badgeCount, fileHandlers } = await pipe.send('PWA.getOsAppState', { manifestId });
+    return Number.isSafeInteger(badgeCount) && Array.isArray(fileHandlers) ? 'registered' : 'unexpected-receipt';
+  } catch (error) {
+    // Only the fixed negative marker, never the protocol's raw diagnostic.
+    return String(error.message).includes('Unknown web-app manifest id ') ? 'absent' : 'unavailable';
+  }
+}
+
+async function shortcutCounts(pipe) {
+  try {
+    const { histogram } = await pipe.send('Browser.getHistogram', {
+      name: 'Apps.CreateShortcuts.Linux.Result', delta: false,
+    });
+    assert.ok(histogram?.name === 'Apps.CreateShortcuts.Linux.Result' &&
+      histogram.buckets.length <= 16 && histogram.buckets.every(bucket => Number.isSafeInteger(bucket.low) &&
+        bucket.low >= 0 && bucket.low <= 11 && bucket.high === bucket.low + 1 && Number.isSafeInteger(bucket.count)));
+    return Object.fromEntries(histogram.buckets.map(bucket => [bucket.low, bucket.count]));
+  } catch { return null; }
 }
 
 async function appWindowId(context, page) {
@@ -199,6 +251,8 @@ const [mode, archive] = process.argv.slice(2);
 const root = await realpath(await mkdtemp(join(tmpdir(), 'symind-native-webapp-')));
 let context;
 let fixture;
+let profilePipe;
+let histogramPipe;
 let phase = 'exact ZIP';
 try {
   assert.ok((mode === '--preflight' && process.argv.length === 3) ||
@@ -260,8 +314,14 @@ try {
     const browserWindow = await appWindowId(context, tab);
     const id = expectedAppId(fixture.location);
     const applications = join(env.XDG_DATA_HOME, 'applications');
+    const desktop = join(env.HOME, 'Desktop');
     assert.deepEqual(await readdir(applications), []);
-    assert.deepEqual(await readdir(join(env.HOME, 'Desktop')), []);
+    assert.deepEqual(await readdir(desktop), []);
+    profilePipe = await context.newCDPSession(control);
+    histogramPipe = await context.browser().newBrowserCDPSession();
+    const registeredBefore = await installedInProfile(profilePipe, fixture.location);
+    const shortcutsBefore = await shortcutCounts(histogramPipe);
+    assert.notEqual(registeredBefore, 'registered');
     step('Fresh browser tab, public owner gate, active service worker, and no launcher before installation.');
     const clickEnv = { ...env, SYMIND_NATIVE_WEBAPP: '1' };
     const invoke = (kind, verb) => run('/usr/bin/python3',
@@ -280,24 +340,10 @@ try {
       if (result.status !== 0) throw new Error(result.stderr.trim() || 'Native button not clicked.');
       step('Exact owned Chrome ' + kind + ' accepted one XTEST left click.');
     }
-    phase = 'fresh private XDG registration';
-    const entry = await until(async () => {
-      const entries = (await readdir(applications)).filter(name => name.endsWith('.desktop'));
-      if (entries.length === 0) return null;
-      assert.ok(entries.length === 1 && entries[0].includes(id) && /^[a-zA-Z0-9_-]+\.desktop$/.test(entries[0]));
-      return join(applications, entries[0]);
-    }, 'Chrome did not produce a private applications registration.');
-    const auditedEntry = async () => {
-      const info = await lstat(entry);
-      assert.ok(info.isFile() && info.uid === process.getuid() && info.size > 0 && info.size <= 2048 &&
-        await realpath(entry) === entry);
-      const data = await readFile(entry);
-      auditDesktopExec(data.toString('utf8'), chrome, profile, id);
-      return sha(data);
-    };
-    const registration = await auditedEntry();
-    step('Chrome wrote an audited .desktop entry for the exact private app ID/profile, not a test-created shortcut.');
-    const standalone = () => until(async () => {
+    // Observe a real post-install window and Chrome's own registrar before
+    // permitting any OS launcher. Registration alone is not a window receipt.
+    phase = 'native install and independent private receipts';
+    const visibleApp = async () => {
       for (const page of context.pages()) {
         if (page === control || page.url() !== fixture.location) continue;
         if (await page.evaluate(() => matchMedia('(display-mode: standalone)').matches &&
@@ -305,7 +351,51 @@ try {
             document.querySelector('#desk-nav')?.hidden).catch(() => false)) return page;
       }
       return null;
-    }, 'No real standalone window from the installed entry.');
+    };
+    let independent;
+    let menu;
+    let desktopItems;
+    let registeredAfter;
+    try {
+      await until(async () => {
+        independent = await visibleApp();
+        registeredAfter = await installedInProfile(profilePipe, fixture.location);
+        menu = await desktopInventory(applications, chrome, profile, id);
+        desktopItems = await desktopInventory(desktop, chrome, profile, id);
+        return independent && menu.exact.length === 1;
+      }, 'Independent app and private launcher receipts not both present.');
+    } catch {
+      // Report bounded samples even if a separately authorized check is absent.
+    }
+    const shortcutsAfter = await shortcutCounts(histogramPipe);
+    const shortcutDelta = shortcutsAfter && Object.fromEntries(Object.entries(shortcutsAfter)
+      .map(([key, value]) => [key, value - (shortcutsBefore?.[key] ?? 0)]).filter(([, count]) => count > 0));
+    step('Independent install receipts: ' + JSON.stringify({
+      registeredBefore, registeredAfter, visibleStandalone: Boolean(independent),
+      applications: menu ? { count: menu.count, kinds: menu.kinds } : null,
+      desktop: desktopItems ? { count: desktopItems.count, kinds: desktopItems.kinds } : null,
+      chromeShortcutResultBuckets: shortcutDelta,
+    }));
+    if (independent) {
+      assert.ok(fixture.receipts().allowedReads > 0 && fixture.receipts().rejected === 0 && unexpected === 0);
+      assert.notEqual(await appWindowId(context, independent), browserWindow);
+      assert.equal(await control.evaluate(() => matchMedia('(display-mode: standalone)').matches), false);
+      step('Visible standalone Symind in a different browser-owned window before any GIO action.');
+    }
+    phase = 'fresh private XDG registration';
+    assert.ok(menu?.exact.length === 1 && menu.count === 1, 'No unique exact private applications launcher; not launched.');
+    const entry = menu.exact[0];
+    const auditedEntry = async () => {
+      const info = await lstat(entry);
+      assert.ok(info.isFile() && info.uid === process.getuid() && info.size > 0 && info.size <= 2048 &&
+        await realpath(entry) === entry);
+      const data = await readFile(entry);
+      assert.equal(desktopExecShape(data.toString('utf8'), chrome, profile, id), 'exact');
+      return sha(data);
+    };
+    const registration = await auditedEntry();
+    step('Chrome wrote an audited .desktop entry for the exact private app ID/profile, not a test-created shortcut.');
+    const standalone = () => until(visibleApp, 'No real standalone window from the installed entry.');
     const launch = async () => {
       const socketLink = join(profile, 'SingletonSocket');
       const singleton = await lstat(socketLink);
@@ -315,6 +405,8 @@ try {
       assert.ok(singleton.isSymbolicLink() && singleton.uid === process.getuid() &&
         socketPath.startsWith(root + '/') && socket.isSocket() && socket.uid === process.getuid() &&
         owned.pid === browser.pid && owned.start === browser.start, 'No active private Chrome singleton for the launcher.');
+      const current = await desktopInventory(applications, chrome, profile, id);
+      assert.ok(current.count === 1 && current.exact.length === 1 && current.exact[0] === entry);
       assert.equal(await auditedEntry(), registration);
       // GIO consumes the observed generated entry unchanged, not a command or
       // URL reconstructed by the test. Connection settings also deny off-origin.
@@ -327,8 +419,7 @@ try {
       return standalone();
     };
     phase = 'genuine standalone and close/relaunch';
-    let app;
-    try { app = await standalone(); } catch { app = await launch(); }
+    const app = independent || await launch();
     const first = await appWindowId(context, app);
     assert.notEqual(first, browserWindow);
     await app.close();
@@ -348,6 +439,8 @@ try {
   process.exitCode = 1;
 } finally {
   try {
+    await profilePipe?.detach().catch(() => {});
+    await histogramPipe?.detach().catch(() => {});
     await context?.close();
   } finally {
     if (fixture?.server.listening) {
