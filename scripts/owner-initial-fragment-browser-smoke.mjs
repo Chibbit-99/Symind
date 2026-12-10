@@ -80,6 +80,7 @@ try {
     page.on('pageerror', error => errors.push(error.message));
     let release, settled;
     let initialPending = false;
+    let reviewableGoal = false;
     const gate = new Promise(resolve => { release = resolve; });
     const initialFinished = new Promise(resolve => { settled = resolve; });
     let checks = 0;
@@ -126,7 +127,11 @@ try {
         return;
       }
       if (url.pathname === login) return route.fulfill(accepted);
-      if (Object.hasOwn(ownerReads, url.pathname)) return route.fulfill({ json: ownerReads[url.pathname] });
+      if (Object.hasOwn(ownerReads, url.pathname)) {
+        const headers = reviewableGoal && url.pathname === '/api/owner/goals/school-day'
+          ? { 'X-Symind-Goal-Review': 'v1.1.1' } : {};
+        return route.fulfill({ headers, json: ownerReads[url.pathname] });
+      }
       blocked.push([method, url.pathname]);
       return route.abort();
     });
@@ -142,7 +147,8 @@ try {
         activated: navigator.userActivation.hasBeenActive,
       })`);
       assert.deepEqual(pending, { hidden: true, scroll: 0, calls: [], db: 0, writes: 0, activated: false });
-      const complete = async response => {
+      const complete = async (response, { goalReview = false } = {}) => {
+        reviewableGoal = goalReview;
         release(response);
         await initialFinished;
         if (response.json.authenticated === true) assert.equal(await waitForPassiveOwner(), true);
@@ -162,6 +168,7 @@ try {
   const ordinaryDb = await withFresh('#goal-review-confirm', async ({ page, complete, reads }) => {
     await complete(accepted);
     await attached(page);
+    assert.equal(await goals(page).getByLabel('Check time', { exact: true }).isDisabled(), true);
     const result = await trace(page);
     assert.deepEqual(result.calls, []);
     assert.equal(result.writes, 0);
@@ -171,7 +178,7 @@ try {
 
   await withFresh('#school-goal', async ({ page, complete, reads, readPassively }) => {
     const before = await readPassively('({ href: location.href, history: history.length })');
-    await complete(accepted);
+    await complete(accepted, { goalReview: true });
     await attached(page);
     await page.waitForFunction(() => window.fragmentProbe.calls.length === 1);
     const state = await trace(page);
