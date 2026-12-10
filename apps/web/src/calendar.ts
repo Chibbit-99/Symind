@@ -43,15 +43,16 @@ function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd
         li.append(' · ', link);
       }
     }
-    if (use && item.kind === 'deadline' && item.when.kind !== 'floating' && item.title.trim() && item.title.length <= 160) {
+    const canCopyDate = showPreviewEnd ? item.when.kind === 'date' : item.when.kind !== 'floating';
+    if (use && item.kind === 'deadline' && canCopyDate && item.title.trim() && item.title.length <= 160) {
       const timed = item.when.kind === 'instant';
       const action = document.createElement('button');
       action.type = 'button';
-      action.textContent = timed ? 'Review date-only calendar draft' : 'Use in manual planner';
+      action.textContent = showPreviewEnd ? 'Copy to draft' : timed ? 'Review date-only calendar draft' : 'Use in manual planner';
       action.setAttribute('aria-label', action.textContent + ': ' + item.title);
       if (timed) action.setAttribute('aria-expanded', 'false');
       action.addEventListener('click', event => {
-        if (!timed || event.isTrusted) use(action, item);
+        if ((!showPreviewEnd && !timed) || event.isTrusted) use(action, item);
       });
       li.append(' · ', action);
     }
@@ -630,10 +631,17 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
       const result = previewCalendar(bytes);
       const weeklySource = {};
       const weeklyIdentities = new WeakMap<HTMLButtonElement, object>();
-      list.replaceChildren(render(result.items, undefined, true, (control, item, target) => {
-        const currentSource = () => attempt === change && preview === result && input.files?.[0] === file &&
-          !busy && !section.hidden && document.visibilityState === 'visible' &&
-          list.contains(control) && !control.closest('[hidden], [inert]');
+      const livePreviewRow = (control: HTMLButtonElement) => attempt === change && preview === result &&
+        input.files?.[0] === file && !busy && !section.hidden && document.visibilityState === 'visible' &&
+        list.contains(control) && !control.closest('[hidden], [inert]');
+      list.replaceChildren(render(result.items, (control, item) => {
+        if (!livePreviewRow(control) || item.kind !== 'deadline' || item.when.kind !== 'date') return;
+        const outcome = prepare(item.title, item.when.value);
+        status.textContent = outcome === 'prepared' ? 'Title and date copied from the preview. No draft has been saved.' :
+          outcome === 'dirty' ? 'Your manual planner already has unfinished input. Nothing was changed.' :
+            'The manual planner is not ready to accept this deadline. Nothing was changed.';
+      }, true, (control, item, target) => {
+        const currentSource = () => livePreviewRow(control);
         if (!currentSource()) return;
         const timing = { kind: item.kind, when: item.when,
           ...(item.explicitUtcEnd ? { explicitUtcEnd: item.explicitUtcEnd } : {}) };
