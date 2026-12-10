@@ -302,6 +302,52 @@ async function shortcutCounts(pipe) {
   } catch { return null; }
 }
 
+// Runs inside the already-owned disposable WebUI. The pinned Chrome 160
+// fields below are the only ones read; never transfer raw JSON or paths.
+function summarizeWebAppInternals({ appId, expectedUrl }) {
+  if (location.href !== 'chrome://web-app-internals/' || document.title !== 'Web App Internals') {
+    return { state: 'wrong-document' };
+  }
+  const pre = document.querySelector('web-app-internals-app')?.shadowRoot?.querySelector('pre#json');
+  const raw = pre?.textContent;
+  if (raw && raw.length > 256 * 1024) return { state: 'over-limit' };
+  if (!raw?.trim()) return { state: 'not-ready' };
+  let info;
+  try { info = JSON.parse(raw); } catch { return { state: 'unrecognized-json' }; }
+  const queue = info?.CommandManager?.command_queue;
+  const locks = info?.LockManager;
+  const details = info?.InstalledWebApps?.Details;
+  if (!Array.isArray(queue) || queue.length > 64 || !locks || typeof locks !== 'object' || Array.isArray(locks) ||
+      !Array.isArray(details) || details.length > 64) return { state: 'unrecognized-schema' };
+  const matching = queue.filter(row => row?.['!metadata']?.['!name'] === 'FetchManifestAndInstallCommand' &&
+    row.visible_url === expectedUrl && row.last_committed_url === expectedUrl);
+  const hasOwnLock = Object.hasOwn(locks, 'App, ' + appId);
+  const own = hasOwnLock ? locks['App, ' + appId] : null;
+  if (hasOwnLock && (!Array.isArray(own?.held_locations) || !Array.isArray(own?.queue) ||
+      own.held_locations.length > 64 || own.queue.length > 64)) return { state: 'unrecognized-lock' };
+  return {
+    state: 'snapshot',
+    installCommands: matching.length,
+    started: matching.filter(row => row['!metadata'].started === true).length,
+    dialogShown: matching.filter(row => row.dialog_shown === true).length,
+    exactAppLockHeld: own?.held_locations?.length ?? 0,
+    exactAppLockQueued: own?.queue?.length ?? 0,
+    registrarMatches: details.filter(row => row?.['!app_id'] === appId &&
+      row.manifest_id === expectedUrl && row.start_url === expectedUrl).length,
+  };
+}
+
+async function postFailureInternals(page, appId, expectedUrl) {
+  if (page.isClosed() || page.url() !== 'about:blank') return { state: 'no-owned-blank-tab' };
+  const navigation = await measured(() => page.goto('chrome://web-app-internals/', { waitUntil: 'domcontentloaded' }), 1000);
+  if (navigation.state !== 'ok') return { state: 'navigation-' + navigation.state };
+  const receipt = await observeUntil(
+    () => page.evaluate(summarizeWebAppInternals, { appId, expectedUrl }),
+    value => value.state !== 'not-ready', 1600, 450,
+  );
+  return receipt.state === 'matched' ? receipt.value : { state: 'snapshot-' + receipt.state };
+}
+
 async function appWindowId(context, page) {
   const session = await context.newCDPSession(page);
   try {
@@ -468,9 +514,21 @@ try {
       step('Visible standalone Symind in a different browser-owned window before any GIO action.');
     }
     phase = 'fresh private XDG registration';
-    assert.ok(registeredAfter.state === 'ok' && registeredAfter.value === 'registered' &&
-      windowReceipt.state !== 'deadline', 'Chrome install confirmation is incomplete; no entry will be launched.');
-    assert.ok(menu?.exact.length === 1 && menu.count === 1, 'No unique exact private applications launcher; not launched.');
+    const installVerified = registeredAfter.state === 'ok' && registeredAfter.value === 'registered' &&
+      windowReceipt.state !== 'deadline';
+    const launcherVerified = menu?.exact.length === 1 && menu.count === 1;
+    if ((!installVerified || !launcherVerified) && fixture.receipts().rejected === 0 && unexpected === 0) {
+      // Both actual native clicks and all their observers are finished. No
+      // focus change or app/OS launch can follow this terminal diagnostic.
+      const safe = await measured(() => sameOwnedBrowser(browser, chrome), 500);
+      if (safe.state === 'ok' && safe.value) {
+        const receipt = await postFailureInternals(control, id, fixture.location);
+        step('Post-failure Chrome internals: ' + JSON.stringify(receipt));
+        assert.ok(fixture.receipts().rejected === 0 && unexpected === 0);
+      }
+    }
+    assert.ok(installVerified, 'Chrome install confirmation is incomplete; no entry will be launched.');
+    assert.ok(launcherVerified, 'No unique exact private applications launcher; not launched.');
     const entry = menu.exact[0];
     const auditedEntry = async () => {
       const info = await lstat(entry);

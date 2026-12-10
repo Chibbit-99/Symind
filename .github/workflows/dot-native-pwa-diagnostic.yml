@@ -16,16 +16,17 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 4
+          fetch-depth: 5
           persist-credentials: false
       - name: Require the exact disposable diagnostic tree
         shell: bash
         run: |
           test "$(git rev-parse HEAD)" = "$EXACT_HEAD"
-          test "$(git rev-parse HEAD^)" = '1923b2ea1fb5fb4545f7e21608c89c3b909c6bb8'
-          test "$(git rev-parse HEAD~2)" = '3c97a7c53a050febe945a117966f40992a31eefc'
-          test "$(git rev-parse HEAD~3)" = '9ab06def6081cc0be9dcf0b17f32411fef46ed0a'
-          test "$(git diff --name-only HEAD~3 HEAD)" = "$(printf '%s\n' '.github/workflows/dot-native-pwa-diagnostic.yml' 'scripts/web-app-native-install-linux.mjs' 'scripts/web-app-native-install-x11.py')"
+          test "$(git rev-parse HEAD^)" = '0d8f5952a1ddaca578e9799324900dfbe7a114f8'
+          test "$(git rev-parse HEAD~2)" = '1923b2ea1fb5fb4545f7e21608c89c3b909c6bb8'
+          test "$(git rev-parse HEAD~3)" = '3c97a7c53a050febe945a117966f40992a31eefc'
+          test "$(git rev-parse HEAD~4)" = '9ab06def6081cc0be9dcf0b17f32411fef46ed0a'
+          test "$(git diff --name-only HEAD~4 HEAD)" = "$(printf '%s\n' '.github/workflows/dot-native-pwa-diagnostic.yml' 'scripts/web-app-native-install-linux.mjs' 'scripts/web-app-native-install-x11.py')"
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
