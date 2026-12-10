@@ -6299,6 +6299,8 @@ try {
       for (const element of Object.values(restoreDetails(target))) assert.equal(await element.textContent(), '');
     };
 
+    const restorePager = target => target.getByRole('group', { name: 'Restore review pages', exact: true });
+    let pagedRestoreBytes;
     await withRestoreTarget(async ({ targetContext, target, chooser, cancel, confirm, status, destinationCheck,
       destinationStatus, pick, form }) => {
       // Authorize and load the empty planner online; recovery itself must not
@@ -6353,17 +6355,61 @@ try {
           title: i === 0 ? 'W'.repeat(160) : 'Synthetic bounded time ' + i, start: '08:00', end: '09:00',
         })),
       };
-      await pick(encodeRestoreFixture(large));
+      pagedRestoreBytes = encodeRestoreFixture(large);
+      await pick(pagedRestoreBytes);
       await details.blocks.getByText('W'.repeat(160) + ' · 2027-03-10 · 08:00–09:00', { exact: true }).waitFor();
       assert.equal(await details.deadlines.getByRole('listitem').count(), 10);
       assert.equal(await details.blocks.getByRole('listitem').count(), 10);
-      assert.equal(await details.moreDeadlines.textContent(), '1 more deadline(s) not shown.');
-      assert.equal(await details.moreBlocks.textContent(), '1 more study block(s) not shown.');
+      assert.equal(await details.moreDeadlines.textContent(), 'Showing deadlines 1–10 of 11.');
+      assert.equal(await details.moreBlocks.textContent(), 'Showing study blocks 1–10 of 11.');
       assert.equal(await details.deadlines.getByText(/Snoozed until 2027-03-11$/).count(), 1);
       assert.doesNotMatch(await details.deadlines.innerHTML(), /restore-private-id|Synthetic bounded deadline 10/);
       assert.doesNotMatch(await details.blocks.innerHTML(), /restore-private-block-id|Synthetic bounded time 10/);
       await assertNarrowOwnerReflow(target, [details.deadlines, details.blocks, details.blocks.getByRole('listitem').first()]);
+      const pager = restorePager(target);
+      const previousPage = pager.getByRole('button', { name: 'Previous page', exact: true });
+      const nextPage = pager.getByRole('button', { name: 'Next page', exact: true });
+      const position = pager.getByRole('status');
+      const fileProbe = await target.evaluateHandle(() => {
+        let reads = 0;
+        const read = File.prototype.arrayBuffer;
+        File.prototype.arrayBuffer = function (...args) { reads++; return read.apply(this, args); };
+        return { count: () => reads, restore: () => { File.prototype.arrayBuffer = read; } };
+      });
+      try {
+        await target.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+        await assertNarrowOwnerReflow(target, [pager, previousPage, nextPage]);
+        assert.equal(await position.textContent(), 'Page 1 of 2.');
+        assert.equal(await previousPage.isDisabled(), true);
+        await nextPage.press('Enter');
+        await assertFocused(position);
+        assert.equal(await position.textContent(), 'Page 2 of 2.');
+        assert.equal(await nextPage.isDisabled(), true);
+        assert.deepEqual(await details.deadlines.getByRole('listitem').allTextContents(),
+          ['Synthetic bounded deadline 10 · Due 2027-03-10 · General · Open']);
+        assert.deepEqual(await details.blocks.getByRole('listitem').allTextContents(),
+          ['Synthetic bounded time 10 · 2027-03-10 · 08:00–09:00']);
+        assert.equal(await details.moreDeadlines.textContent(), 'Showing deadline 11 of 11.');
+        assert.equal(await details.moreBlocks.textContent(), 'Showing study block 11 of 11.');
+        assert.doesNotMatch(await details.deadlines.innerHTML(), /restore-private-id|Synthetic bounded deadline 0/);
+        assert.doesNotMatch(await details.blocks.innerHTML(), /restore-private-block-id|Synthetic bounded time 9/);
+        await nextPage.dispatchEvent('click');
+        assert.equal(await position.textContent(), 'Page 2 of 2.');
+        await previousPage.press('Enter');
+        await assertFocused(position);
+        assert.equal(await position.textContent(), 'Page 1 of 2.');
+        assert.equal(await details.deadlines.getByRole('listitem').count(), 10);
+        assert.equal(await details.blocks.getByRole('listitem').count(), 10);
+        assert.equal(await fileProbe.evaluate(probe => probe.count()), 0);
+      } finally {
+        await fileProbe.evaluate(probe => probe.restore());
+        await fileProbe.dispose();
+        await target.evaluate(() => document.documentElement.style.removeProperty('font-size'));
+      }
+      const retiredNext = await nextPage.elementHandle();
+      assert.equal(await target.evaluate(() => window.manualRestoreOpens), 0);
       assert.deepEqual(await target.evaluate(() => window.manualRestoreTransactions), []);
+      assert.deepEqual(calls, []);
       await cancel.press('Enter');
       await status.getByText('Restore canceled. Nothing was saved.', { exact: true }).waitFor();
       await assertFocused(chooser);
@@ -6371,6 +6417,10 @@ try {
       await assertRestoreDetailsCleared(target);
       await pick();
       await confirm.waitFor();
+      assert.equal(await restorePager(target).isVisible(), false);
+      assert.equal(await retiredNext.evaluate(el => el.isConnected), false);
+      await retiredNext.dispatchEvent('click');
+      assert.deepEqual(await details.deadlines.getByRole('listitem').allTextContents(), [originalLine]);
       await target.evaluate(() => {
         const read = File.prototype.arrayBuffer;
         File.prototype.arrayBuffer = function () {
@@ -6589,8 +6639,17 @@ try {
       assert.equal(await destinationCheck.getAttribute('aria-disabled'), null);
       await target.evaluate(() => window.releaseRestoreDestination());
       assert.equal(await destinationStatus.textContent(), '');
+      await pick(pagedRestoreBytes);
+      await confirm.waitFor();
+      const activePager = restorePager(target);
+      const oldPageButton = await activePager.getByRole('button', { name: 'Next page', exact: true }).elementHandle();
+      await activePager.getByRole('button', { name: 'Next page', exact: true }).press('Enter');
+      assert.equal(await activePager.getByRole('status').textContent(), 'Page 2 of 2.');
       await holdCheck();
       await target.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+      assert.equal(await oldPageButton.evaluate(el => el.isConnected), false);
+      await oldPageButton.dispatchEvent('click');
+      assert.equal(await activePager.isVisible(), false);
       await target.evaluate(() => window.releaseRestoreDestination());
       await assertOwnerPresentationCleared(target);
       assert.equal(await destinationStatus.textContent(), '');

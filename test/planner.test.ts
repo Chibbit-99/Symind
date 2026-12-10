@@ -3,7 +3,7 @@ import test from 'node:test';
 import { IDBFactory, IDBObjectStore as FakeObjectStore } from 'fake-indexeddb';
 import {
   DeadlineReviewConflict, inspectManualPlannerCopy, isLocalDay, localDay, MAX_DRAFTS, MAX_MANUAL_PLANNER_COPY_BYTES, MAX_STUDY_BLOCKS, openDraftStore,
-  orderedStudyBlocks, overlappingStudyBlocks, tasksForView, validateStudyHours, weeklyStudyBlockCopyDates,
+  openManualPlannerRestoreReview, orderedStudyBlocks, overlappingStudyBlocks, tasksForView, validateStudyHours, weeklyStudyBlockCopyDates,
 } from '../apps/web/src/planner-store.ts';
 
 const make = (id: string, dueDate = '2027-03-10', subject = 'Maths') =>
@@ -1010,6 +1010,48 @@ test('manual planner inspection accepts only a bounded original v1 file and neve
   malformedUtf8[0] = 0xc0;
   assert.throws(() => inspectManualPlannerCopy(malformedUtf8), /Choose an original/);
   assert.throws(() => inspectManualPlannerCopy(new Uint8Array(MAX_MANUAL_PLANNER_COPY_BYTES + 1)), /Choose an original/);
+});
+
+test('portable restore review pages the whole exact validated snapshot without exposing IDs or retaining caller mutations', () => {
+  const deadlines = Array.from({ length: 22 }, (_, i) => ({
+    id: `restore-deadline-${i}`, title: `Deadline ${i}`, subject: 'General',
+    dueDate: '2027-03-10', completed: i === 21, snoozedUntil: i === 20 ? '2027-03-12' : null,
+  }));
+  const studyBlocks = Array.from({ length: 11 }, (_, i) => ({
+    id: `restore-block-${i}`, day: '2027-03-12', title: `Study ${i}`, start: '14:00', end: '15:00',
+  }));
+  const bytes = new TextEncoder().encode(JSON.stringify({
+    kind: 'symind-manual-planner-copy', version: 1, deadlines, studyBlocks,
+    preferredStudyHours: { start: '14:30', end: '15:30' },
+  }, null, 2) + '\n');
+  const first = inspectManualPlannerCopy(bytes);
+  const review = openManualPlannerRestoreReview(bytes);
+  assert.equal(review.totalPages, 3);
+  assert.deepEqual(review.page(0), { offset: 0, copy: first });
+  const middle = review.page(1);
+  assert.ok(middle);
+  assert.equal(middle.offset, 10);
+  assert.deepEqual(middle.copy.deadlines.map(row => row.title), deadlines.slice(10, 20).map(row => row.title));
+  assert.deepEqual(middle.copy.blocks.map(row => row.title), ['Study 10']);
+  const last = review.page(2);
+  assert.ok(last);
+  assert.equal(last.offset, 20);
+  assert.deepEqual(last.copy.deadlines, [
+    { title: 'Deadline 20', subject: 'General', dueDate: '2027-03-10', completed: false, snoozedUntil: '2027-03-12' },
+    { title: 'Deadline 21', subject: 'General', dueDate: '2027-03-10', completed: true, snoozedUntil: null },
+  ]);
+  assert.deepEqual(last.copy.blocks, []);
+  assert.doesNotMatch(JSON.stringify([middle, last]), /restore-deadline|restore-block|"id"/);
+  for (const i of [-1, 3, 1.5, NaN, Infinity]) assert.equal(review.page(i), null);
+  const firstLastRow = last.copy.deadlines[0];
+  const lastHours = last.copy.preferredStudyHours;
+  assert.ok(firstLastRow && lastHours);
+  firstLastRow.title = 'Mutation is not retained';
+  lastHours.start = '01:00';
+  bytes.fill(0);
+  assert.equal(review.page(2)?.copy.deadlines[0]?.title, 'Deadline 20');
+  assert.deepEqual(review.page(2)?.copy.preferredStudyHours, { start: '14:30', end: '15:30' });
+  assert.throws(() => openManualPlannerRestoreReview(bytes), /Choose an original/);
 });
 
 test('restores the exact validated copy to a fresh local planner only, without touching other keys', async () => {

@@ -443,16 +443,34 @@ function decodeManualPlannerCopy(bytes: Uint8Array) {
   } catch { throw new Error(invalidFile); }
 }
 
-export function inspectManualPlannerCopy(bytes: Uint8Array) {
-  const copy = decodeManualPlannerCopy(bytes);
-  const maxRows = 10;
+const MAX_PLANNER_REVIEW_ROWS = 10;
+
+function plannerCopyPreview(copy: ReturnType<typeof decodeManualPlannerCopy>, offset: number) {
+  const end = offset + MAX_PLANNER_REVIEW_ROWS;
   return {
     deadlineCount: copy.deadlines.length,
     blockCount: copy.studyBlocks.length,
-    deadlines: copy.deadlines.slice(0, maxRows).map(({ title, subject, dueDate, completed, snoozedUntil }) =>
+    deadlines: copy.deadlines.slice(offset, end).map(({ title, subject, dueDate, completed, snoozedUntil }) =>
       ({ title, subject, dueDate, completed, snoozedUntil })),
-    blocks: copy.studyBlocks.slice(0, maxRows).map(({ title, day, start, end }) => ({ title, day, start, end })),
-    preferredStudyHours: copy.preferredStudyHours,
+    blocks: copy.studyBlocks.slice(offset, end).map(({ title, day, start, end }) => ({ title, day, start, end })),
+    preferredStudyHours: copy.preferredStudyHours ? { ...copy.preferredStudyHours } : null,
+  };
+}
+
+export function inspectManualPlannerCopy(bytes: Uint8Array) {
+  return plannerCopyPreview(decodeManualPlannerCopy(bytes), 0);
+}
+
+export function openManualPlannerRestoreReview(bytes: Uint8Array) {
+  const copy = decodeManualPlannerCopy(bytes);
+  const totalPages = Math.max(1, Math.ceil(Math.max(copy.deadlines.length, copy.studyBlocks.length) / MAX_PLANNER_REVIEW_ROWS));
+  return {
+    totalPages,
+    page(index: number) {
+      if (!Number.isInteger(index) || index < 0 || index >= totalPages) return null;
+      const offset = index * MAX_PLANNER_REVIEW_ROWS;
+      return { offset, copy: plannerCopyPreview(copy, offset) };
+    },
   };
 }
 
