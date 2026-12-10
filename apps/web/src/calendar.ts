@@ -78,6 +78,87 @@ const counts = ({ items, skipped }: Pick<SavedCalendar, 'items' | 'skipped'>) =>
 const AGENDA_LIMIT = 10;
 const MAX_CALENDAR_SEARCH = 240;
 const searchableTitle = (value: string) => value.normalize('NFC').toLowerCase().normalize('NFC');
+function attachPreviewFind(list: HTMLElement, items: CalendarPreview['items'], mayFind: () => boolean): HTMLElement {
+  const tools = document.createElement('div');
+  if (!items.length) return tools;
+  const rows = Array.from(list.children);
+  const label = document.createElement('label');
+  label.htmlFor = 'calendar-preview-search';
+  label.textContent = 'Find in file preview';
+  const input = document.createElement('input');
+  input.id = label.htmlFor;
+  input.type = 'search';
+  input.maxLength = MAX_CALENDAR_SEARCH;
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.setAttribute('aria-controls', list.id);
+  input.setAttribute('aria-describedby', 'calendar-preview-find-help');
+  const help = document.createElement('p');
+  help.id = 'calendar-preview-find-help';
+  help.textContent = 'Enter goes to a match. Escape from the item returns to search.';
+  const clear = document.createElement('button');
+  clear.type = 'button';
+  clear.textContent = 'Clear';
+  clear.setAttribute('aria-label', 'Clear preview search');
+  const next = document.createElement('button');
+  next.type = 'button';
+  next.textContent = 'Go to match';
+  next.setAttribute('aria-controls', list.id);
+  const status = document.createElement('p');
+  status.setAttribute('role', 'status');
+  const available = () => tools.isConnected && mayFind();
+  let matches: Element[] = [];
+  let cursor = 0;
+  let focused: HTMLElement | undefined;
+  const draw = () => {
+    const value = input.value;
+    const query = value.length <= MAX_CALENDAR_SEARCH ? searchableTitle(value.trim()) : null;
+    matches = query ? rows.filter((_, i) => searchableTitle(items[i]?.title ?? '').includes(query)) : [];
+    cursor = 0;
+    clear.disabled = !value;
+    next.disabled = matches.length === 0;
+    status.textContent = query === null ? 'Search with up to 240 characters.' : !query ? '' : matches.length
+      ? `${matches.length} of ${rows.length} preview titles match. All items remain in the preview.`
+      : 'No preview titles match. All items remain in the preview.';
+  };
+  const returnToFind = (event: KeyboardEvent) => {
+    if (!event.isTrusted || event.key !== 'Escape' || event.defaultPrevented || event.isComposing ||
+        event.target !== focused || !available()) return;
+    event.preventDefault();
+    input.focus();
+  };
+  const advance = () => {
+    if (!available() || next.disabled) return;
+    const row = matches[cursor];
+    if (!(row instanceof HTMLLIElement) || row.parentElement !== list || row.closest('[hidden], [inert]')) return;
+    const index = cursor;
+    cursor = (cursor + 1) % matches.length;
+    focused?.removeEventListener('keydown', returnToFind);
+    focused = row;
+    row.addEventListener('keydown', returnToFind);
+    row.tabIndex = -1;
+    status.textContent = `Preview match ${index + 1} of ${matches.length}.`;
+    row.focus();
+  };
+  input.addEventListener('input', () => { if (available()) draw(); });
+  clear.addEventListener('click', event => {
+    if (!event.isTrusted || !available() || clear.disabled) return;
+    input.value = '';
+    draw();
+    input.focus();
+  });
+  next.addEventListener('click', event => { if (event.isTrusted) advance(); });
+  input.addEventListener('keydown', event => {
+    if (!event.isTrusted || event.key !== 'Enter' || event.isComposing || event.repeat) return;
+    event.preventDefault();
+    advance();
+  });
+  tools.append(label, input, ' ', clear, ' ', next, help, status);
+  draw();
+  list.before(tools);
+  return tools;
+}
+
 export type SavedFileDeadlineScope = 'hidden' | 'reading' | 'none' | 'unavailable' | ReadonlyMap<string, number>;
 
 // All-day and floating dates stay as written. Offset-bearing instants use
@@ -252,6 +333,13 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   let busy = false;
   let ready = false;
   let preview: CalendarPreview | undefined;
+  let previewFind: HTMLElement | undefined;
+  const resetPreview = () => {
+    previewFind?.remove();
+    previewFind = undefined;
+    preview = undefined;
+    list.replaceChildren();
+  };
   let saved: SavedCalendar | null = null;
   let reviewedRemoval: SavedCalendar | null = null;
   let staleSource = false;
@@ -527,9 +615,8 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     closeTimedReview();
     const file = input.files?.[0];
     clearAvoidance();
-    list.replaceChildren();
+    resetPreview();
     status.textContent = '';
-    preview = undefined;
     controls();
     if (section.hidden || !file) return;
     if (file.size > MAX_CALENDAR_BYTES) {
@@ -571,6 +658,8 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
       }));
       status.textContent = counts(result);
       preview = result;
+      previewFind = attachPreviewFind(list, result.items, () => attempt === change && preview === result &&
+        input.files?.[0] === file && !busy && !section.hidden && document.visibilityState === 'visible');
       controls();
     } catch (error) {
       if (attempt === change) status.textContent = error instanceof Error ? error.message : 'Unable to read this file.';
@@ -582,9 +671,8 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     closeTimedReview();
     change++;
     clearAvoidance();
-    preview = undefined;
+    resetPreview();
     input.value = '';
-    list.replaceChildren();
     status.textContent = 'Preview cleared. Nothing was saved or removed.';
     if (document.activeElement === clear) input.focus();
     controls();
@@ -634,10 +722,9 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
       message = 'Calendar saved on this browser.';
       if (mayWrite()) {
         clearAvoidance();
-        preview = undefined;
+        resetPreview();
         input.value = '';
         status.textContent = '';
-        list.replaceChildren();
       }
       return result.current;
     }, () => message);
@@ -678,7 +765,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     clearAvoidance();
     busy = ready = false;
     staleSource = false;
-    preview = undefined;
+    resetPreview();
     saved = null;
     savedRows = [];
     resetFind();
@@ -688,7 +775,6 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     storageStatus.textContent = '';
     savedMeta.replaceChildren();
     savedItems.replaceChildren();
-    list.replaceChildren();
     controls();
     if (visible) void store(db => db.read(), '');
   };
