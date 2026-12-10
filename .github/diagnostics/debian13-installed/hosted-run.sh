@@ -39,7 +39,7 @@ printf 'SYMIND_DEBIAN Debian-image PASS sha512=%s\n' "$debianSHA"
 stage=stock-electron-input
 public --max-filesize 123515435 -o "$root/electron.zip" \
   'https://github.com/electron/electron/releases/download/v44.12.0/electron-v44.12.0-linux-x64.zip'
-node "$tools/host-stage.mjs" "$repo" "$root/electron.zip" "$root/payload"
+(umask 022; node "$tools/host-stage.mjs" "$repo" "$root/electron.zip" "$root/payload")
 
 stage=host-signed-APT
 timeout -k 10s 290s bash "$tools/signed-apt.sh" host "$root/host-apt" "$root/host-debs"

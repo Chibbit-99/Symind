@@ -30,7 +30,7 @@ jobs:
           (
             cd "$tools"
             sha256sum --strict --check <<'INPUTS'
-          221ce22b7f81ea2ff27d3bd993028635b668115ba7efa4b28d481ff7642657af  hosted-run.sh
+          885fef29518d39a339f527ea9a9ad939263955f754574508cb63cc7a8c66c7e8  hosted-run.sh
           e0251c4c831897cf1db7f7556ccf80f12fd60625dc7e233bfa75d7c33e3669a9  signed-apt.sh
           cd6e67246b83c3a848e5b1ab94e169d66da76759bd02c999e126bd7b2a9ed0b6  guest.sh
           5c917fa241a1f217c30f35071102e4bd353f968e02d40ddfc28681d80fbd337a  host-stage.mjs
