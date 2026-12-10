@@ -194,13 +194,45 @@ renderer_descends_from() {
   return 1
 }
 
-# Check NUL-delimited argv before forking readlink. In the disposable guest
-# this polls for the exact renderer token only; it never logs any argument.
+# Chromium 152.0.7977.169 puts the renderer type first, then on Linux
+# serializes the zygote child argv as an executable-prefixed process title.
+# Only this exact fixed first slot is eligible, not a later substring.
 renderer_arg_matches() {
-  local arg
-  while IFS= read -r -d '' arg; do
-    if [[ "$arg" == --type=renderer ]]; then return 0; fi
-  done 2>/dev/null < "$1"
+  local first arg tail prefix="$runtime/electron --type=renderer"
+  renderer_role_kind=none
+  renderer_title_forbidden=0
+  {
+    IFS= read -r -d '' -n 8192 first || return 1
+    if [[ "$first" == "$prefix"* ]]; then
+      [[ "${#first}" -lt 8192 && "$first" != *[[:cntrl:]]* ]] || return 2
+      [[ "$first" == "$prefix "* ]] || return 2
+      tail=${first#"$prefix "}
+      [[ "$tail" == --?* ]] || return 2
+      # More than one type field or mixed flattened and nonempty argv records
+      # cannot establish a role. Trailing NUL padding is harmless.
+      [[ ! " $tail " =~ [[:space:]]--type(=|[[:space:]]) ]] || return 2
+      arg=
+      local padding=0
+      while IFS= read -r -d '' -n 8192 arg; do
+        [[ -z "$arg" && "$padding" -lt 8192 ]] || return 2
+        padding=$((padding + 1))
+      done
+      [[ -z "$arg" ]] || return 2
+      if [[ " $tail " =~ [[:space:]]--(no-sandbox|disable-setuid-sandbox)(=|[[:space:]]) ]]; then
+        renderer_title_forbidden=1
+      fi
+      renderer_role_kind=title
+      return 0
+    fi
+    # Keep ordinary exact NUL-token recognition. A capped read that didn't
+    # reach a token boundary must never make a suffix look like a new arg.
+    arg=$first
+    while :; do
+      [[ "${#arg}" -lt 8192 ]] || return 1
+      if [[ "$arg" == --type=renderer ]]; then renderer_role_kind=argv; return 0; fi
+      IFS= read -r -d '' -n 8192 arg || break
+    done
+  } 2>/dev/null < "$1"
   return 1
 }
 
@@ -217,14 +249,23 @@ proc_start_ticks() {
 }
 
 has_renderer() {
-  local launcher=$1 path pid exe start after bits
+  local launcher=$1 path pid exe start after bits role role_rc
   for path in /proc/[0-9]*; do
-    renderer_arg_matches "$path/cmdline" || continue
+    role_rc=0
+    renderer_arg_matches "$path/cmdline" || role_rc=$?
     pid=${path#/proc/}
+    if [[ "$role_rc" != 0 ]]; then
+      if [[ "$role_rc" == 2 ]] && renderer_descends_from "$pid" "$launcher"; then
+        renderer_title_rejected=1
+      fi
+      continue
+    fi
+    role=$renderer_role_kind
     # Arg identity is diagnostic only. Retain the exact executable, renderer,
     # ancestry, forbidden-args, UID and kernel sandbox requirements below.
     if ! renderer_descends_from "$pid" "$launcher"; then continue; fi
     owned_renderer_arg_seen=1
+    if [[ "$role" == argv ]]; then renderer_typed_seen=1; else renderer_title_seen=1; fi
     start=$(proc_start_ticks "$path") || { renderer_proc_gone=1; continue; }
     if ! exe=$(readlink -v -- "$path/exe" 2>&1); then
       case "$exe" in
@@ -237,7 +278,8 @@ has_renderer() {
     if [[ "$exe" != "$runtime/electron" ]]; then renderer_exe_other=1; continue; fi
     exact_renderer_seen=1
     owned_renderer_seen=1
-    if grep -zEq -- '^--(no-sandbox|disable-setuid-sandbox)(=|$)' "$path/cmdline" 2>/dev/null; then
+    if [[ "$renderer_title_forbidden" == 1 ]] ||
+       grep -zEq -- '^--(no-sandbox|disable-setuid-sandbox)(=|$)' "$path/cmdline" 2>/dev/null; then
       renderer_bad_flag=1
       return 1
     fi
@@ -251,8 +293,9 @@ has_renderer() {
     # Repeat exact executable/type, forbidden argv and ancestry after the
     # positive sample; do not accept an ambiguous/reused process identity.
     [[ "$(readlink -- "$path/exe" 2>/dev/null || true)" == "$runtime/electron" ]] || continue
-    renderer_arg_matches "$path/cmdline" || continue
-    if grep -zEq -- '^--(no-sandbox|disable-setuid-sandbox)(=|$)' "$path/cmdline" 2>/dev/null; then
+    renderer_arg_matches "$path/cmdline" && [[ "$renderer_role_kind" == "$role" ]] || continue
+    if [[ "$renderer_title_forbidden" == 1 ]] ||
+       grep -zEq -- '^--(no-sandbox|disable-setuid-sandbox)(=|$)' "$path/cmdline" 2>/dev/null; then
       renderer_bad_flag=1
       return 1
     fi
@@ -318,6 +361,9 @@ for version in 0.0.1 0.0.2; do
   renderer_exe_unreadable=0
   renderer_exe_other=0
   renderer_bad_flag=0
+  renderer_typed_seen=0
+  renderer_title_seen=0
+  renderer_title_rejected=0
   renderer_sandbox_bits=none
   renderer_polls=0
   for ((n=0; n<2000; n++)); do
@@ -346,12 +392,12 @@ for version in 0.0.1 0.0.2; do
   fi
   if [[ -n "$failure" ]]; then
     details=$(electron_failure_flags "$electron_log")
-    say "guest-electron-proc version=$version polls=$renderer_polls ownedArg=$owned_renderer_arg_seen exeDenied=$renderer_exe_denied gone=$renderer_proc_gone exeUnreadable=$renderer_exe_unreadable exeOther=$renderer_exe_other forbidden=$renderer_bad_flag bitsUidNnpSeccompFilters=$renderer_sandbox_bits"
+    say "guest-electron-proc version=$version polls=$renderer_polls ownedArg=$owned_renderer_arg_seen exeDenied=$renderer_exe_denied gone=$renderer_proc_gone exeUnreadable=$renderer_exe_unreadable exeOther=$renderer_exe_other forbidden=$renderer_bad_flag bitsUidNnpSeccompFilters=$renderer_sandbox_bits typed=$renderer_typed_seen title=$renderer_title_seen titleRejected=$renderer_title_rejected"
     say "guest-electron-diagnostic version=$version exit=$launch_rc exactRenderer=$exact_renderer_seen ownedRenderer=$owned_renderer_seen sandbox=$sandbox marker=$marker original=$original_exists recovered=$recovered_exists $details"
     say "FAIL $failure rc=$failure_rc"
     exit "$failure_rc"
   fi
-  say "archive-$version PASS uid=1000 exact-installed-renderer=NoNewPrivs+seccomp protected-archive"
+  say "archive-$version PASS uid=1000 exact-installed-renderer=NoNewPrivs+seccomp protected-archive role=$renderer_role_kind"
 done
 
 stage=purge-and-hash
