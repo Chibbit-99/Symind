@@ -42,6 +42,10 @@ try {
   const due = manual.getByLabel('Due date', { exact: true });
   const saved = calendar.locator('#calendar-saved-items');
   const agendaList = agenda.locator('#saved-calendar-agenda-items');
+  const events = page.locator('#saved-calendar-events');
+  const eventSummary = events.locator('summary');
+  const eventList = events.locator('#saved-calendar-events-items');
+  assert.equal(await events.isVisible(), false);
   const recheck = agenda.getByRole('button', { name: 'Recheck date window', exact: true });
   const keyTitle = 'Synthetic duplicate <fixture>';
   const first = 'https://example.test/synthetic-source-one';
@@ -49,6 +53,11 @@ try {
   const task = (uid, day, name, linked) => [
     'BEGIN:VTODO', `UID:${uid}`, `DUE;VALUE=DATE:${day}`, `SUMMARY:${name}`,
     ...(linked ? [`URL:${linked}`] : []), 'END:VTODO',
+  ];
+  const eventHref = 'https://example.test/synthetic-event-source';
+  const event = (uid, time, name, linked) => [
+    'BEGIN:VEVENT', `UID:${uid}`, `DTSTART${time}`, `SUMMARY:${name}`,
+    ...(linked ? [`URL:${linked}`] : []), 'END:VEVENT',
   ];
   const choose = (name, rows) => input.setInputFiles({
     name, mimeType: 'text/calendar', buffer: Buffer.from([
@@ -61,6 +70,9 @@ try {
     ...task('first', '20270311', keyTitle, first),
     ...task('unlinked', '20270311', 'Synthetic no source'),
     ...task('outside', '20270318', 'Synthetic outside window', 'https://example.test/outside'),
+    ...event('event-floating', ':20270312T133000', 'Synthetic event <literal>', eventHref),
+    ...event('event-last', ';VALUE=DATE:20270316', 'Synthetic all-day event'),
+    ...event('event-outside', ':20270317T121500Z', 'Synthetic outside event'),
   ]);
   await calendar.locator('#calendar-items').getByText(keyTitle, { exact: false }).first().waitFor();
   assert.equal(await agendaList.getByRole('button', { name: /Find calendar source/ }).count(), 0);
@@ -72,10 +84,15 @@ try {
   assert.equal(await agendaList.getByRole('button', { name: /Find calendar source/ }).count(), 2);
   assert.equal(await agendaList.locator('a, fixture').count(), 0);
   assert.equal((await agendaList.textContent()).includes('https://'), false);
-  assert.equal(await saved.getByRole('link', { name: 'Open calendar item source' }).count(), 3);
+  assert.equal(await saved.getByRole('link', { name: 'Open calendar item source' }).count(), 4);
+  await eventSummary.waitFor();
+  assert.equal(await events.evaluate(details => details.open), false);
+  assert.equal(await eventList.locator('li').count(), 0);
 
-  await choose('synthetic-unsaved-preview.ics',
-    task('pending', '20270312', 'Synthetic unsaved preview', 'https://example.test/unsaved'));
+  await choose('synthetic-unsaved-preview.ics', [
+    ...task('pending', '20270312', 'Synthetic unsaved preview', 'https://example.test/unsaved'),
+    ...event('unsaved-event', ';VALUE=DATE:20270312', 'Synthetic unsaved event'),
+  ]);
   await calendar.locator('#calendar-items').getByText('Synthetic unsaved preview', { exact: false }).waitFor();
   assert.equal(await agendaList.getByRole('button', { name: /unsaved/i }).count(), 0);
   await title.fill('Synthetic unsaved manual title');
@@ -143,18 +160,53 @@ try {
   assert.equal(await calendar.getByRole('button', { name: 'Replace saved calendar', exact: true }).isEnabled(), true);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 
+  const expectedEventRows = [
+    'Synthetic event <literal> · Starts 2027-03-12 13:30 (no time zone in file) · Find calendar source',
+    'Synthetic all-day event · Starts 2027-03-16 (all day)',
+  ];
+  const deadlineRows = await agendaList.locator('li').allTextContents();
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme });
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    await eventSummary.press('Enter');
+    await events.getByText('Showing 2 saved calendar event starts from 2027-03-10 through 2027-03-16.', { exact: true }).waitFor();
+    assert.equal(await eventSummary.evaluate(summary => document.activeElement === summary && summary.matches(':focus-visible')), true);
+    assert.deepEqual(await eventList.locator('li').allTextContents(), expectedEventRows);
+    assert.deepEqual(await agendaList.locator('li').allTextContents(), deadlineRows);
+    assert.equal((await eventList.textContent()).includes('https://'), false);
+    assert.equal(await eventList.locator('a, literal').count(), 0);
+    const eventFind = eventList.getByRole('button', { name: /Find calendar source: Synthetic event/ });
+    await page.keyboard.press('Tab');
+    assert.equal(await eventFind.evaluate(button => document.activeElement === button), true);
+    await page.keyboard.press('Enter');
+    assert.equal(await destination(eventHref).evaluate(row => document.activeElement === row), true);
+    assert.equal(context.pages().length, 1);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await eventSummary.press('Enter');
+    await page.waitForFunction(() => document.querySelector('#saved-calendar-events-items').children.length === 0);
+  }
+  await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+  await eventSummary.press('Enter');
+  await eventList.locator('li').first().waitFor();
+  assert.deepEqual(await Promise.all([title.inputValue(), subject.inputValue(), due.inputValue()]),
+    ['Synthetic unsaved manual title', 'Synthetic unsaved subject', '2027-03-13']);
   const beforeLock = await selected.elementHandle();
   await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
   await page.getByText(/This tab is locked locally/).waitFor();
   await beforeLock.evaluate(button => button.click());
   assert.equal(await agenda.isVisible(), false);
   assert.equal(await agendaList.locator('button').count(), 0);
+  assert.equal(await events.evaluate(details => details.open), false);
+  assert.equal(await eventList.locator('li').count(), 0);
+  assert.equal(await eventSummary.evaluate(summary =>
+    summary.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))), false);
+  assert.equal(await events.evaluate(details => details.open), false);
   assert.equal(await saved.locator('a').count(), 0);
   assert.deepEqual(await page.evaluate(() => globalThis.savedSourceStorageCalls), []);
   assert.deepEqual(requests, []);
   assert.deepEqual(blocked, []);
   assert.deepEqual(errors, []);
-  console.log('Offline Chromium saved-file agenda source focus: exact duplicate rows, keyboard, review/refresh/lock guards, draft preservation, no source links in Today or extra I/O.');
+  console.log('Offline Chromium saved-file agenda source focus: exact duplicate rows, keyboard, review/refresh/lock guards, draft preservation, separately disclosed event starts, no source links in Today or extra I/O.');
 } finally {
   await browser.close();
 }
