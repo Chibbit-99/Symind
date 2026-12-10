@@ -129,8 +129,8 @@ async function runSmoke() {
     const title = 'Synthetic physics note';
     const body = '<img src="https://example.invalid/"> Momentum in collisions.';
     assert.deepEqual(await contents.executeJavaScript("window.symindNotesPreview.run({operation:'list',path:'/not/allowed'})"), { status: 'invalid' });
-    const notesStatus = () => contents.executeJavaScript("document.querySelector('#notes-status').textContent");
-    async function expectNotesStatus(expected) {
+    async function expectNotesStatus(expected, client = contents) {
+      const notesStatus = () => client.executeJavaScript("document.querySelector('#notes-status').textContent");
       for (let step = 0; step < 60; step++) {
         if (await notesStatus() === expected) return;
         await wait(100);
@@ -438,12 +438,12 @@ async function runSmoke() {
       assert.deepEqual(after.events.slice(2).map(([name]) => name),
         ['compositionupdate', 'compositionend']);
     }
-    async function pressEnter(modifiers = 0) {
+    async function pressEnter(modifiers = 0, client = debuggerClient) {
       const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers };
-      await debuggerClient.sendCommand('Input.dispatchKeyEvent', {
+      await client.sendCommand('Input.dispatchKeyEvent', {
         ...key, type: 'keyDown', text: '\r', unmodifiedText: '\r',
       });
-      await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...key, type: 'keyUp' });
+      await client.sendCommand('Input.dispatchKeyEvent', { ...key, type: 'keyUp' });
     }
     async function pressEscape(modifiers = 0) {
       const key = { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, modifiers };
@@ -988,6 +988,82 @@ async function runSmoke() {
     ), { status: 'denied' });
     assert.equal(dialogs, 1);
     console.log('Electron development archive smoke: native window, local notes and SQLite backup, no external navigation, and rejected foreign/stale IPC.');
+
+    progress('closing the original preview and opening the separate recovered JSON archive');
+    const previousSession = contents.session;
+    await preview.close();
+    assert.equal(window.isDestroyed(), true);
+    if (!foreign.isDestroyed()) foreign.destroy();
+    const originalNow = openStudyStore(archivePath, { readOnly: true });
+    try {
+      assert.equal(originalNow.read(createdId), null);
+      assert.deepEqual(originalNow.search('momentum'), []);
+    } finally { originalNow.close(); }
+    const originalBytes = await readFile(archivePath);
+    const recoveredBytes = await readFile(portableOutput);
+    const reopenedCalls = [];
+    ipcMain.handle = function (channel, listener) {
+      return registerHandler.call(this, channel, (event, ...args) => {
+        reopenedCalls.push([channel, args[0]]);
+        return listener(event, ...args);
+      });
+    };
+    try {
+      preview = await openArchiveWindow({ archivePath: portableOutput, progress });
+    } finally { ipcMain.handle = registerHandler; }
+    progress('searching and reading the separate recovered archive with the keyboard');
+    const reopened = preview.window.webContents;
+    assert.equal(preview.window.isVisible(), true);
+    assert.notEqual(reopened.session, previousSession);
+    assert.deepEqual(await reopened.executeJavaScript(`[
+      document.querySelector('#notes-preview').hidden,
+      document.querySelector('#note-query').value,
+      document.querySelector('#notes-results').textContent,
+      document.querySelector('#note-detail').hidden,
+    ]`), [false, '', '', true]);
+    assert.deepEqual(reopenedCalls, []);
+    const recoveredDebugger = reopened.debugger;
+    recoveredDebugger.attach('1.3');
+    try {
+      const focus = selector => reopened.executeJavaScript(`(() => {
+        const control = document.querySelector(${JSON.stringify(selector)});
+        control.focus();
+        return document.activeElement === control;
+      })()`);
+      assert.equal(await focus('#note-query'), true);
+      await recoveredDebugger.sendCommand('Input.insertText', { text: 'momentum' });
+      await pressEnter(0, recoveredDebugger);
+      await expectNotesStatus('Showing 1 note.', reopened);
+      assert.deepEqual(await reopened.executeJavaScript(`
+        Array.from(document.querySelectorAll('#notes-results button'), button => button.textContent)
+      `), [title]);
+      assert.equal(await focus('#notes-results button'), true);
+      await pressEnter(0, recoveredDebugger);
+      await expectNotesStatus('Note opened.', reopened);
+      assert.deepEqual(await reopened.executeJavaScript(`[
+        document.activeElement.id,
+        document.querySelector('#note-detail').hidden,
+        document.querySelector('#note-detail-title').textContent,
+        document.querySelector('#note-detail-body').textContent,
+      ]`), ['note-detail', false, title, draft]);
+      assert.deepEqual(reopenedCalls, [
+        ['symind:notes:run', { operation: 'search', query: 'momentum' }],
+        ['symind:notes:run', { operation: 'read', id: createdId }],
+      ]);
+    } finally {
+      if (recoveredDebugger.isAttached()) recoveredDebugger.detach();
+    }
+    await preview.close();
+    assert.deepEqual(await readFile(archivePath), originalBytes);
+    assert.deepEqual(await readFile(portableOutput), recoveredBytes);
+    assert.equal(await readFile(portableJson, 'utf8'), exported);
+    const recoveredNow = openStudyStore(portableOutput, { readOnly: true });
+    try {
+      const recoveredNote = recoveredNow.read(createdId);
+      assert.deepEqual([recoveredNote.id, recoveredNote.revision, recoveredNote.title, recoveredNote.body],
+        [createdId, 3, title, draft]);
+    } finally { recoveredNow.close(); }
+    console.log('Reopened separate recovered JSON archive: fresh sandboxed Electron study window, keyboard search and reader, exact restored revision, and unchanged files. Restore used injected disposable selectors.');
   } catch (error) {
     const kind = error?.code === 'ERR_ASSERTION' ? 'assertion did not pass' : 'runtime error';
     console.error(`Desktop archive smoke failed while ${phase}: ${kind}.`);
