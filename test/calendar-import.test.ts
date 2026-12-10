@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { IDBFactory } from 'fake-indexeddb';
-import { compareCalendarReplacement, savedCalendarDeadlines, savedCalendarEvents, savedFileDeadlineCounts } from '../apps/web/src/calendar.ts';
+import { calendarRetentionRange, compareCalendarReplacement, savedCalendarDeadlines, savedCalendarEvents, savedFileDeadlineCounts } from '../apps/web/src/calendar.ts';
 import { calendarStorage } from '../apps/web/src/calendar-import-store.ts';
 import { previewCalendar } from '../packages/shared/src/calendar.ts';
 import type { SavedCalendar } from '../apps/web/src/calendar-import-store.ts';
@@ -35,6 +35,34 @@ test('replacement review compares persisted rows as exact bounded multisets, wit
   assert.deepEqual(compareCalendarReplacement([item, distinctLink], [distinctLink, item]), {
     added: { total: 0, shown: [] }, removed: { total: 0, shown: [] }, unchanged: 2,
   });
+});
+
+test('a reviewed calendar range is inclusive and uses the due/start date written or shown in each source zone', () => {
+  const text = [
+    'BEGIN:VCALENDAR', 'VERSION:2.0',
+    'BEGIN:VEVENT', 'UID:span', 'DTSTART;VALUE=DATE:20270312', 'DTEND;VALUE=DATE:20270315', 'END:VEVENT',
+    'BEGIN:VTODO', 'UID:named', 'DUE;TZID=America/Los_Angeles:20270313T233000', 'END:VTODO',
+    'BEGIN:VTODO', 'UID:utc', 'DUE:20270314T073000Z', 'END:VTODO',
+    'BEGIN:VTODO', 'UID:floating', 'DUE:20270313T233000', 'END:VTODO',
+    'BEGIN:VTODO', 'UID:date', 'DUE;VALUE=DATE:20270313', 'END:VTODO',
+    'END:VCALENDAR', '',
+  ].join('\r\n');
+  const preview = previewCalendar(new TextEncoder().encode(text));
+  assert.equal(preview.items.length, 5);
+  const selected = calendarRetentionRange(preview, '2027-03-13', '2027-03-13');
+  assert.deepEqual(selected?.items.map(({ uid }) => uid).sort(), ['date', 'floating', 'named']);
+  assert.deepEqual(calendarRetentionRange(preview, '2027-03-13', '2027-03-14')?.items.map(({ uid }) => uid).sort(),
+    ['date', 'floating', 'named', 'utc']);
+  assert.equal(selected?.skipped, preview.skipped);
+  assert.equal(preview.items.length, 5, 'the full preview is not changed');
+  assert.deepEqual(calendarRetentionRange(preview, '2027-03-20', '2027-03-20')?.items, []);
+  for (const day of ['', '2027-02-29', '2027-03-2', '2027-03-14']) {
+    assert.equal(calendarRetentionRange(preview, day, '2027-03-13'), null);
+  }
+  const malformed = { items: [{ ...preview.items[0]!, when: {
+    kind: 'instant' as const, value: '2027-03-14T07:30:00.000Z', timeZone: 'Unrecognized/Zone',
+  } }], skipped: 0 };
+  assert.equal(calendarRetentionRange(malformed, '2027-03-13', '2027-03-14'), null);
 });
 
 const mayWrite = () => true;

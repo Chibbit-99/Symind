@@ -561,6 +561,10 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
 .desk-calendar-card div:has(> #calendar-saved-search):not([hidden]) {
   display: flex; flex-wrap: wrap; align-items: end; gap: 8px;
 }
+#calendar-retention-dates .desk-calendar-actions > div { min-inline-size: 0; max-inline-size: 100%; }
+@media (max-width: 420px) {
+  #calendar-retention-dates input[type="date"] { padding-inline: min(.7rem, max(4px, 24px - .75rem)); }
+}
 .desk-calendar-card label[for="calendar-saved-search"] { flex-basis: 100%; }
 #calendar-saved-search { inline-size: min(100%, 22rem); min-inline-size: 0; }
 #calendar-items, #calendar-saved-items { list-style: none; margin: 0; padding: 0; }

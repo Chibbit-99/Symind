@@ -108,6 +108,34 @@ export function compareCalendarReplacement(saved: readonly ImportedItem[], propo
   return { added, removed: unmatched(proposed, saved), unchanged: proposed.length - added.total };
 }
 
+/** Save the due/start date only; never use event ends or this browser's timezone. */
+export function calendarRetentionRange(preview: CalendarPreview, first: string, last: string): CalendarPreview | null {
+  if (!isLocalDay(first) || !isLocalDay(last) || first > last || preview.items.length > MAX_CALENDAR_ITEMS) return null;
+  const formats = new Map<string, Intl.DateTimeFormat>();
+  const items: CalendarPreview['items'] = [];
+  try {
+    for (const item of preview.items) {
+      const { when } = item;
+      let day = when.value.slice(0, 10);
+      if (when.kind === 'instant') {
+        let format = formats.get(when.timeZone);
+        if (!format) {
+          format = new Intl.DateTimeFormat('en-CA', { timeZone: when.timeZone, calendar: 'gregory',
+            numberingSystem: 'latn', year: 'numeric', month: '2-digit', day: '2-digit' });
+          formats.set(when.timeZone, format);
+        }
+        const parts = format.formatToParts(new Date(when.value));
+        day = ['year', 'month', 'day'].map(type => parts.find(part => part.type === type)?.value).join('-');
+      }
+      if (!isLocalDay(day)) return null;
+      if (first <= day && day <= last) items.push(item);
+    }
+  } catch {
+    return null;
+  }
+  return { items, skipped: preview.skipped };
+}
+
 const AGENDA_LIMIT = 10;
 const MAX_CALENDAR_SEARCH = 240;
 const searchableTitle = (value: string) => value.normalize('NFC').toLowerCase().normalize('NFC');
@@ -372,6 +400,13 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   const clear = document.querySelector<HTMLButtonElement>('#calendar-clear-preview');
   const compare = document.querySelector<HTMLButtonElement>('#calendar-compare');
   const comparison = document.getElementById('calendar-comparison');
+  const retention = document.getElementById('calendar-retention');
+  const retentionDates = document.getElementById('calendar-retention-dates');
+  const useRange = document.querySelector<HTMLInputElement>('#calendar-use-range');
+  const first = document.querySelector<HTMLInputElement>('#calendar-range-start');
+  const last = document.querySelector<HTMLInputElement>('#calendar-range-end');
+  const reviewRange = document.querySelector<HTMLButtonElement>('#calendar-review-range');
+  const retentionStatus = document.getElementById('calendar-retention-status');
   const remove = document.querySelector<HTMLButtonElement>('#calendar-remove');
   const review = document.getElementById('calendar-remove-review');
   const confirmRemoval = document.querySelector<HTMLButtonElement>('#calendar-remove-confirm');
@@ -381,7 +416,8 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   const storageStatus = document.getElementById('calendar-storage-status');
   const reviewSaved = document.querySelector<HTMLButtonElement>('#calendar-review-saved');
   if (!section || !input || !status || !list || !save || !clear || !compare || !comparison || !remove || !review || !confirmRemoval ||
-    !cancelRemoval || !savedMeta || !savedItems || !storageStatus || !reviewSaved) {
+    !cancelRemoval || !savedMeta || !savedItems || !storageStatus || !reviewSaved ||
+    !retention || !retentionDates || !useRange || !first || !last || !reviewRange || !retentionStatus) {
     return (_visible: boolean) => {};
   }
 
@@ -413,13 +449,25 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   let preview: CalendarPreview | undefined;
   let previewFile: File | undefined;
   let previewFind: HTMLElement | undefined;
+  let reviewedRange: { first: string; last: string; preview: CalendarPreview; selected: CalendarPreview } | null = null;
+  const scopeToSave = () => !useRange.checked ? preview :
+    reviewedRange && reviewedRange.preview === preview && reviewedRange.first === first.value &&
+      reviewedRange.last === last.value && !first.validity.badInput && !last.validity.badInput ? reviewedRange.selected : undefined;
   const closeComparison = () => {
     comparison.hidden = true;
     comparison.replaceChildren();
     compare.setAttribute('aria-expanded', 'false');
   };
-  const resetPreview = () => {
+  const clearRangeReview = () => {
+    reviewedRange = null;
+    for (const marker of list.querySelectorAll('[data-calendar-retention]')) marker.remove();
     closeComparison();
+  };
+  const resetPreview = () => {
+    clearRangeReview();
+    useRange.checked = false;
+    first.value = last.value = '';
+    retentionStatus.textContent = '';
     if (timedReview?.scope === 'preview') closeTimedReview();
     previewFind?.remove();
     previewFind = undefined;
@@ -509,13 +557,16 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     }
   });
   const mayCompare = () => !section.hidden && ready && !busy && !staleSource && !reviewedRemoval &&
-    saved !== null && saved.items.length <= MAX_CALENDAR_ITEMS && !!preview?.items.length &&
+    saved !== null && saved.items.length <= MAX_CALENDAR_ITEMS && !!scopeToSave()?.items.length &&
     input.files?.[0] === previewFile;
   const controls = () => {
+    retention.hidden = !preview?.items.length;
+    retentionDates.hidden = !useRange.checked;
+    useRange.disabled = first.disabled = last.disabled = reviewRange.disabled = busy;
     compare.hidden = !mayCompare();
     if (compare.hidden) closeComparison();
     save.textContent = saved ? 'Replace saved calendar' : 'Save calendar on this browser';
-    save.disabled = !ready || busy || staleSource || !preview?.items.length;
+    save.disabled = !ready || busy || staleSource || !scopeToSave()?.items.length;
     clear.hidden = !input.files?.length;
     clear.disabled = busy;
     remove.hidden = saved === null;
@@ -788,11 +839,46 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     }
   });
 
+  const reviewableRange = () => !section.hidden && !retention.hidden && !busy && !!preview &&
+    input.files?.[0] === previewFile && document.visibilityState === 'visible';
+  const changeRange = (event: Event) => {
+    // Any date input update can invalidate a review, but only deliberate
+    // native checkbox and review actions can change or confirm its scope.
+    if (!reviewableRange() || (event.currentTarget === useRange && !event.isTrusted)) return;
+    clearRangeReview();
+    retentionStatus.textContent = useRange.checked ? 'Review the date range before saving.' :
+      'The next save will keep the full file preview.';
+    controls();
+  };
+  useRange.addEventListener('change', changeRange);
+  for (const field of [first, last]) field.addEventListener('input', changeRange);
+  reviewRange.addEventListener('click', event => {
+    if (!event.isTrusted || !reviewableRange() || !useRange.checked || !preview ||
+        !section.contains(reviewRange) || reviewRange.closest('[hidden], [inert]')) return;
+    clearRangeReview();
+    const selected = first.validity.badInput || last.validity.badInput ? null : calendarRetentionRange(preview, first.value, last.value);
+    if (!selected) retentionStatus.textContent = 'Choose a valid first and last date in order. Nothing was saved.';
+    else if (!selected.items.length) retentionStatus.textContent = 'No items are in that range. Nothing can be saved.';
+    else {
+      reviewedRange = { first: first.value, last: last.value, preview, selected };
+      const kept = new Set(selected.items);
+      for (const [index, item] of preview.items.entries()) {
+        const marker = document.createElement('span');
+        marker.dataset.calendarRetention = '';
+        marker.textContent = kept.has(item) ? ' · Keep' : ' · Omit';
+        list.children[index]?.append(marker);
+      }
+      retentionStatus.textContent = `Keep ${selected.items.length} · Omit ${preview.items.length - selected.items.length} · ${first.value} through ${last.value}. Nothing was saved.`;
+    }
+    controls();
+  });
+
   compare.addEventListener('click', event => {
-    if (!event.isTrusted || !mayCompare() || !saved || !preview || !section.contains(compare) ||
+    const selected = scopeToSave();
+    if (!event.isTrusted || !mayCompare() || !saved || !selected || !section.contains(compare) ||
       compare.closest('[hidden], [inert]') || document.visibilityState !== 'visible') return;
     if (!comparison.hidden) { closeComparison(); return; }
-    const difference = compareCalendarReplacement(saved.items, preview.items);
+    const difference = compareCalendarReplacement(saved.items, selected.items);
     if (!difference) return;
     const heading = document.createElement('h4');
     heading.textContent = 'Compared with the calendar last loaded in this tab';
@@ -855,14 +941,14 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   }
 
   save.addEventListener('click', () => {
-    const selected = preview;
+    const selected = scopeToSave();
     const selectedFile = input.files?.[0];
-    if (!selected || !selectedFile || save.disabled) return;
+    if (!selected || !selectedFile || selectedFile !== previewFile || save.disabled) return;
     const expected = saved;
     const selection = change;
     const session = access;
     const mayWrite = () => session === access && !section.hidden && saved === expected && change === selection &&
-      preview === selected && input.files?.[0] === selectedFile;
+      scopeToSave() === selected && input.files?.[0] === selectedFile;
     let message = 'The calendar selection changed. This tab did not save anything.';
     void store(async db => {
       const result = await db.save(selected, expected, mayWrite);
