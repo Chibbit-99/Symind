@@ -276,12 +276,18 @@ try {
 
     const planPrep = today.getByRole('button', { name: 'Plan prep sessions', exact: true });
     const prep = page.getByRole('region', { name: 'Preview prep sessions for a deadline', exact: true });
-    const prepDeadline = prep.getByLabel('Manual deadline', { exact: true });
+    const prepDeadline = prep.locator('#deadline-prep-form select[name="deadline"]');
     const minutes = prep.getByLabel('Session length (minutes)', { exact: true });
-    const prepCount = prep.getByLabel('Number of sessions', { exact: true });
+    const prepCount = prep.locator('#deadline-prep-form select[name="sessions"]');
     const includeTitle = prep.getByRole('checkbox', { name: 'Include the deadline title when copying times', exact: true });
     const previewPrep = prep.getByRole('button', { name: 'Preview prep sessions', exact: true });
     const prepRows = prep.locator('#deadline-prep-results');
+    const hashBeforePrep = await hash();
+    for (const [control, name] of [[prepDeadline, 'Manual deadline'], [prepCount, 'Number of sessions']]) {
+      assert.deepEqual(await control.evaluate(element => Array.from(element.labels ?? [], label =>
+        [...label.childNodes].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join('').trim())),
+      [name], 'Native prep selects must retain their associated labels.');
+    }
     await prepDeadline.selectOption({ label: otherDeadline + ' · Due 2027-03-14' });
     await planPrep.press('Enter');
     await report('A different deadline is already selected in prep. Clear it there before opening this one.');
@@ -297,7 +303,7 @@ try {
     assert.equal(await prepDeadline.evaluate(control => control.selectedOptions[0].textContent), deadline + ' · Due 2027-03-13');
     assert.deepEqual(await Promise.all([minutes.inputValue(), prepCount.inputValue()]), ['30', '1']);
     assert.equal(await prepRows.locator('li').count(), 0, 'Today does not automatically preview sessions.');
-    assert.equal(await hash(), initialHash);
+    assert.equal(await hash(), hashBeforePrep);
 
     await includeTitle.press('Space');
     await previewPrep.press('Enter');
