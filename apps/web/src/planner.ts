@@ -627,24 +627,35 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   const blockDraftDirty = () => editing !== null || copySource !== null || title.value !== '' ||
     day.value !== initialDay || start.value !== '' || end.value !== '' ||
     [day, start, end].some(input => input.validity.badInput);
+  const findDisplayed = (block: StudyBlock) => {
+    if (panel.hidden || document.visibilityState !== 'visible') return '';
+    if (!db || !loaded.includes(block)) return 'This study block is no longer available in this tab.';
+    if (busy || restoring || editing || copySource || content.inert) {
+      return 'Finish what you are doing in Study Blocks before finding a block.';
+    }
+    if (scope !== 'all' && shownDay !== localDay(new Date())) {
+      return 'The local date changed. Refresh the agenda before finding a study block.';
+    }
+    const detail = displayedTitles.get(block);
+    if (!detail || !content.contains(detail) || detail.closest('[hidden], [inert]')) {
+      return 'This study block is hidden by your Study Blocks date filter.';
+    }
+    detail.focus();
+    return '';
+  };
   return {
     saving: () => busy,
     refreshDateView,
-    findDisplayed(block: StudyBlock) {
+    findDisplayed,
+    findAcknowledged(block: StudyBlock) {
       if (panel.hidden || document.visibilityState !== 'visible') return '';
-      if (!db || !loaded.includes(block)) return 'This study block is no longer available in this tab.';
-      if (busy || restoring || editing || copySource || content.inert) {
-        return 'Finish what you are doing in Study Blocks before finding a block.';
+      const matches = loaded.filter(candidate => candidate.id === block.id);
+      const current = matches[0];
+      if (matches.length !== 1 || !current || current.title !== block.title || current.day !== block.day ||
+          current.start !== block.start || current.end !== block.end) {
+        return 'This saved session changed or is no longer available in this tab.';
       }
-      if (scope !== 'all' && shownDay !== localDay(new Date())) {
-        return 'The local date changed. Refresh the agenda before finding a study block.';
-      }
-      const detail = displayedTitles.get(block);
-      if (!detail || !content.contains(detail) || detail.closest('[hidden], [inert]')) {
-        return 'This study block is hidden by your Study Blocks date filter.';
-      }
-      detail.focus();
-      return '';
+      return findDisplayed(current);
     },
     restoreReady: () => db !== null && !fieldset.disabled && !busy && !restoring,
     dirty: blockDraftDirty,
@@ -1797,6 +1808,9 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
         updateCleanupControls();
       }
     }
+  }, block => {
+    if (opening || busy || !studyBlocks) return 'Finish what you are doing in the manual planner before finding a block.';
+    return studyBlocks.findAcknowledged(block);
   });
   const findDisplayedBlock = (block: StudyBlock) => {
     if (opening || busy || !studyBlocks) return 'Finish what you are doing in the manual planner before finding a block.';

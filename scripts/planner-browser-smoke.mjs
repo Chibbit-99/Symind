@@ -4781,6 +4781,8 @@ try {
       assert.deepEqual(await weekPage.evaluate(() => window.weekCommitTrace.modes), []);
       await confirm.press('Enter');
       await status.getByText('Added 2 manual study block(s) in this browser. No calendar was changed.', { exact: true }).waitFor();
+      const batch = week.getByRole('list', { name: 'Study sessions just saved in this browser', exact: true });
+      assert.equal(await batch.getByRole('listitem').count(), 2);
       assert.equal(await weekPage.locator('#study-block-list li').count(), 3);
       await weekPage.locator('#study-block-list').getByText(/09:00–09:15/).waitFor();
       await weekPage.locator('#study-block-list').getByText(/09:30–10:15/).waitFor();
@@ -4792,6 +4794,7 @@ try {
     }
     await reloadOwnerPage();
     await chooseAll();
+    assert.equal(await week.locator('#manual-week-saved-sessions button').count(), 0, 'Saved-block receipt does not survive reload.');
     assert.equal(await weekPage.locator('#study-block-list li').count(), 3);
     assert.equal(await skipDate.inputValue(), '', 'Reload does not keep the reviewed exclusion.');
     assert.deepEqual(await efforts.evaluateAll(inputs => inputs.map(input => input.value)), ['', '']);
@@ -4810,6 +4813,10 @@ try {
     assert.equal(await weekPage.evaluate(() => navigator.onLine), false);
     const kept = week.locator('#manual-week-results').getByRole('checkbox');
     const keptStatus = week.locator('#manual-week-kept-status');
+    const receipt = week.getByRole('list', { name: 'Study sessions just saved in this browser', exact: true });
+    const savedDescription = 'Synthetic third weekly deadline · 2027-03-10 · 10:15–10:25';
+    const findSaved = receipt.getByRole('button', { name: 'Find saved session in Study Blocks: ' + savedDescription, exact: true });
+    const findFeedback = week.locator('#manual-week-saved-status');
     requests.length = 0;
     weekPage.on('request', observe);
     const keepTrace = await weekPage.evaluateHandle(() => {
@@ -4875,6 +4882,7 @@ try {
       await confirm.press('Enter');
       await status.getByText('The reviewed plan is no longer current. Nothing was added. Preview it again.', { exact: true }).waitFor();
       assert.equal(await rows.count(), 0);
+      assert.equal(await receipt.isVisible(), false);
       assert.deepEqual(await keepTrace.evaluate(trace => trace.calls), []);
 
       await title.fill('');
@@ -4887,8 +4895,27 @@ try {
       await status.getByText('Added 1 manual study block(s) in this browser. No calendar was changed.', { exact: true }).waitFor();
       const saved = weekPage.locator('#study-block-list');
       assert.equal(await saved.locator('li').count(), 4);
-      await saved.getByText('Synthetic third weekly deadline · 2027-03-10 · 10:15–10:25', { exact: false }).waitFor();
+      const target = saved.getByText(savedDescription, { exact: true });
+      await target.waitFor();
       assert.equal(await saved.getByText(/09:15–09:25/).count(), 0);
+      assert.equal(await saved.locator('li > span').filter({ hasText: /^Synthetic third weekly deadline ·/ }).count(), 2);
+      assert.equal(await receipt.getByRole('listitem').count(), 1);
+      await assertNarrowOwnerReflow(weekPage, [receipt, receipt.getByRole('listitem')]);
+      const blockFilter = weekPage.locator('#study-block-filter');
+      await blockFilter.selectOption('past');
+      await title.fill('Synthetic unsaved block while finding a saved session');
+      await findSaved.press('Enter');
+      await findFeedback.getByText('This study block is hidden by your Study Blocks date filter.', { exact: true }).waitFor();
+      await assertFocused(findSaved);
+      assert.equal(await blockFilter.inputValue(), 'past');
+      assert.equal(await title.inputValue(), 'Synthetic unsaved block while finding a saved session');
+      await blockFilter.selectOption('all');
+      await findSaved.press('Enter');
+      await assertFocused(target);
+      assert.equal(await findFeedback.textContent(), '');
+      assert.equal(await blockFilter.inputValue(), 'all');
+      assert.equal(await title.inputValue(), 'Synthetic unsaved block while finding a saved session');
+      await title.fill('');
       assert.deepEqual(await keepTrace.evaluate(trace => trace.calls), ['readwrite']);
       assert.deepEqual(requests, []);
     } finally {
@@ -4897,10 +4924,15 @@ try {
       await keepTrace.dispose();
       await weekContext.setOffline(false);
     }
+    const retiredSession = await findSaved.elementHandle();
+    assert.ok(retiredSession);
     await skipDate.selectOption('2027-03-11');
     await minutes.fill('5');
     await efforts.nth(0).fill('10');
     await preview.press('Enter');
+    assert.equal(await receipt.isVisible(), false);
+    await retiredSession.evaluate(button => button.click());
+    await assertFocused(status);
     await kept.first().press('Space');
     await reviewOpen.press('Enter');
     {
@@ -4926,6 +4958,10 @@ try {
         assert.equal(await weekPage.locator('#manual-week-explanation').evaluate(element => element.hidden), true);
         assert.equal(await weekPage.locator('#manual-week-results input').count(), 0);
         assert.equal(await weekPage.locator('#manual-week-kept-status').textContent(), '');
+        await retiredSession.evaluate(button => button.click());
+        await retiredSession.dispose();
+        assert.equal(await weekPage.locator('#manual-week-saved-sessions').textContent(), '');
+        assert.equal(await findFeedback.textContent(), '');
         assert.equal(await weekPage.locator('#manual-week-minutes').inputValue(), '25');
         assert.equal(await weekPage.locator('#manual-week-skip-date').inputValue(), '');
         assert.deepEqual(requests, []);
