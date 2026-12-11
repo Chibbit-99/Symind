@@ -181,10 +181,14 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   exportDownload.id = 'study-block-calendar-download';
   exportDownload.textContent = 'Download study block calendar file';
   exportDownload.download = 'symind-study-block.ics';
+  exportDownload.className = 'desk-quiet-link';
   const exportCancel = document.createElement('button');
   exportCancel.type = 'button';
   exportCancel.textContent = 'Discard study block calendar file';
-  exportReview.append(exportDetails, exportHelp, exportDownload, ' ', exportCancel);
+  const exportActions = document.createElement('div');
+  exportActions.className = 'draft-controls';
+  exportActions.append(exportDownload, exportCancel);
+  exportReview.append(exportDetails, exportHelp, exportActions);
   exportReview.hidden = true;
   content.before(exportReview);
   let exporting: { block: StudyBlock; control: HTMLButtonElement; url: string;
