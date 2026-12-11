@@ -48,6 +48,7 @@ async function assertOwnerPresentationCleared(page) {
     'subject-rename-scope', 'subject-rename-items', 'study-block-copy-source', 'study-block-copy-weekly-dates',
     'manual-week-status', 'manual-week-results', 'manual-week-choices', 'manual-week-search-status', 'draft-search-status',
     'manual-week-review-scope', 'manual-week-review-rows', 'manual-week-effort-list', 'manual-week-explanation-rows',
+    'desk-weekly-review-count',
     'deadline-prep-status', 'deadline-prep-results',
     'calendar-saved-items', 'calendar-saved-meta', 'saved-calendar-agenda-status', 'saved-calendar-agenda-imported',
     'saved-calendar-agenda-items', 'weekly-saved-file-status', 'draft-cleanup-scope', 'draft-cleanup-items', 'manual-planner-copy-status',
@@ -4487,6 +4488,54 @@ try {
       assert.equal(await efforts.first().inputValue(), '20');
       await duplicateOption(secondSubject).press('Space');
       assert.deepEqual(await labels.allTextContents(), original);
+      const shortcut = weekPage.locator('#desk-weekly-review');
+      const resume = shortcut.getByRole('button', { name: 'Resume weekly review', exact: true });
+      const shortcutCount = shortcut.locator('#desk-weekly-review-count');
+      const desk = weekPage.getByRole('navigation', { name: 'Study desk', exact: true });
+      await weekPage.clock.setFixedTime(new Date('2027-03-10T08:30:00Z'));
+      assert.equal(await shortcut.isVisible(), false);
+      await preview.press('Enter');
+      assert.equal(await shortcut.isVisible(), false, 'A preview alone does not put an action on the overview.');
+      await reviewOpen.press('Enter');
+      assert.equal(await shortcutCount.textContent(), '2 sessions ready for your review. Nothing was saved.');
+      const pendingRows = await review.getByRole('listitem').allTextContents();
+      assert.equal(pendingRows.length, 2);
+      for (const colorScheme of ['light', 'dark']) {
+        await weekPage.emulateMedia({ colorScheme });
+        await weekPage.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+        await desk.getByRole('link', { name: 'Inbox', exact: true }).press('Enter');
+        await weekPage.waitForURL(url => url.hash === '#inbox');
+        await desk.getByRole('link', { name: 'Today', exact: true }).press('Enter');
+        await weekPage.waitForURL(url => url.hash === '#planner');
+        await assertNarrowOwnerReflow(weekPage, [shortcut, resume, shortcutCount]);
+        await resume.press('Enter');
+        await assertFocused(cancel);
+        assert.deepEqual(await review.getByRole('listitem').allTextContents(), pendingRows);
+        assert.equal(await title.inputValue(), 'Synthetic unsaved manual block');
+        if (colorScheme === 'light') {
+          await cancel.press('Enter');
+          assert.equal(await shortcut.isVisible(), false);
+          assert.equal(await shortcutCount.textContent(), '');
+          await reviewOpen.press('Enter');
+          assert.equal(await shortcutCount.textContent(), '2 sessions ready for your review. Nothing was saved.');
+        }
+      }
+      await weekPage.evaluate(() => { document.documentElement.style.fontSize = ''; });
+      await weekPage.emulateMedia({ colorScheme: 'light' });
+      const oldResume = await resume.elementHandle();
+      assert.ok(oldResume);
+      await weekPage.clock.setFixedTime(new Date('2027-03-10T11:00:00Z'));
+      await resume.press('Enter');
+      await status.getByText('The reviewed plan is no longer current. Nothing was added. Preview it again.', { exact: true }).waitFor();
+      await assertFocused(status);
+      assert.equal(await shortcut.isVisible(), false);
+      assert.equal(await shortcutCount.textContent(), '');
+      await oldResume.evaluate(button => button.click());
+      await oldResume.dispose();
+      assert.equal(await review.isVisible(), false);
+      assert.equal(await title.inputValue(), 'Synthetic unsaved manual block');
+
+      await weekPage.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
       await preview.press('Enter');
       assert.equal(await rows.count(), 2);
       const fitted = week.locator('#manual-week-results').getByRole('checkbox');
@@ -4926,6 +4975,7 @@ try {
     }
     const retiredSession = await findSaved.elementHandle();
     assert.ok(retiredSession);
+    await weekPage.clock.setFixedTime(new Date('2027-03-10T08:30:00Z'));
     await skipDate.selectOption('2027-03-11');
     await minutes.fill('5');
     await efforts.nth(0).fill('10');
@@ -4938,6 +4988,8 @@ try {
     {
       await search.fill('synthetic private filter');
       assert.equal(await review.isVisible(), true);
+      const resumeBeforeLock = await weekPage.getByRole('button', { name: 'Resume weekly review', exact: true }).elementHandle();
+      assert.ok(resumeBeforeLock);
       const beforeKeepLock = await kept.last().elementHandle();
       assert.ok(beforeKeepLock);
       const beforeLock = await options.first().elementHandle();
@@ -4950,6 +5002,9 @@ try {
         await beforeLock.dispose();
         await beforeKeepLock.evaluate(input => input.click());
         await beforeKeepLock.dispose();
+        await resumeBeforeLock.evaluate(button => button.click());
+        await resumeBeforeLock.dispose();
+        assert.equal(await weekPage.locator('#desk-weekly-review').evaluate(element => element.hidden), true);
         assert.equal(await weekPage.locator('#manual-week-search').inputValue(), '');
         assert.equal(await weekPage.locator('#manual-week-choices input:checked').count(), 0);
         await weekPage.locator('#manual-week-review-confirm').dispatchEvent('click');

@@ -146,6 +146,8 @@ body:has(#desk-nav:not([hidden])) .desk-owner-jump { display: inline; }
   padding: 14px 16px;
 }
 .desk-action-row + .desk-action-row { border-block-start: 1px solid var(--line); }
+#desk-weekly-review[hidden] { display: none; }
+#desk-weekly-review[hidden] + .desk-action-row { border-block-start: 0; }
 .desk-next-row { align-items: start; }
 #next-study-action {
   grid-column: 2 / -1; display: grid; min-inline-size: 0;
@@ -412,6 +414,7 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
     /* Keep the queue copy visible when enlarged text would fill the final grid track. */
     min-inline-size: 0; max-inline-size: 116px; justify-content: center; text-align: center;
   }
+  #desk-weekly-review-resume { grid-column: 2 / -1; justify-self: start; max-inline-size: 100%; overflow-wrap: anywhere; }
   .desk-action-row > #study-tool-jumps { grid-column: 2 / -1; justify-content: flex-start; }
   #study-tool-jumps > a { padding-inline: 7px; }
   #next-study-action { grid-template-columns: minmax(0, 1fr); gap: 5px; }
