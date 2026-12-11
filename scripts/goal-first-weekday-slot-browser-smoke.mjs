@@ -189,7 +189,7 @@ async function witness(colorScheme) {
   await context.close();
 }
 async function witnessElapsed(colorScheme) {
-  const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC', colorScheme,
+  const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC', locale: 'en-US', colorScheme,
     viewport: { width: 320, height: 800 } });
   try {
     const path = '/api/owner/goals/school-day';
@@ -225,12 +225,28 @@ async function witnessElapsed(colorScheme) {
     await page.clock.pauseAt(new Date(start));
     await page.goto(origin.href);
     const notice = page.locator('#goal-planned-elapsed');
+    const devicePlan = page.locator('#goal-planned-device-time');
+    const noDevicePlan = async () => {
+      assert.equal(await devicePlan.isVisible(), false);
+      assert.equal(await devicePlan.textContent(), '');
+    };
+    const expectDevicePlan = async (when = planned) => {
+      await devicePlan.waitFor();
+      assert.match(await devicePlan.textContent(), /^Last reported plan on this device: Mar 16, 2027, 12:00.* \(UTC\)\.$/);
+      assert.equal(await devicePlan.locator('time').getAttribute('datetime'), new Date(when).toISOString());
+      assert.equal(await devicePlan.evaluate(el => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return [...range.getClientRects()].every(line => line.left >= 0 && line.right <= innerWidth);
+      }), true);
+    };
     const sourceAction = page.locator('#goal-source-action a');
     const noSourceAction = async () => {
       assert.equal(await sourceAction.isVisible(), false);
       assert.equal(await sourceAction.getAttribute('href'), null);
     };
     await noSourceAction();
+    await noDevicePlan();
     const unavailable = page.getByText(/^Goal settings are unavailable\./);
     const elapsed = notice.getByText('The last reported planned time has passed on this device. This does not show whether ' +
       'the check ran. See Canvas check history for recorded outcomes.', { exact: true });
@@ -246,6 +262,7 @@ async function witnessElapsed(colorScheme) {
     const history = goals.getByRole('link', { name: 'View Canvas check history', exact: true });
     const scheduled = goals.getByText(/^Schedule armed\. Next planned check:/);
     await scheduled.waitFor();
+    await expectDevicePlan();
     await noSourceAction();
     assert.equal(await notice.textContent(), '');
     const time = goals.getByLabel('Check time', { exact: true });
@@ -292,6 +309,7 @@ async function witnessElapsed(colorScheme) {
     });
     await elapsed.waitFor();
     await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    await expectDevicePlan();
     assert.equal(await notice.evaluate(el => {
       const range = document.createRange();
       range.selectNodeContents(el);
@@ -317,6 +335,8 @@ async function witnessElapsed(colorScheme) {
       const receipts = [path, '/api/owner/today/canvas'].map(url => page.waitForResponse(origin.origin + url));
       await page.evaluate(wasMissing => {
         document.dispatchEvent(new Event('symind-canvas-settings'));
+        const equivalent = document.getElementById('goal-planned-device-time');
+        if (!equivalent.hidden || equivalent.textContent) throw new Error('Stale device time during loading.');
         if (wasMissing) {
           const link = document.querySelector('#goal-source-action a');
           if (!link.closest('[hidden]') || link.hasAttribute('href')) {
@@ -338,6 +358,7 @@ async function witnessElapsed(colorScheme) {
     for (const [next, expected] of states) {
       await observeProjection(next, wasMissing);
       await goals.getByText(expected).waitFor();
+      await noDevicePlan();
       assert.equal(await notice.textContent(), '');
       wasMissing = !next.sourceReady;
       if (!wasMissing) {
@@ -365,14 +386,23 @@ async function witnessElapsed(colorScheme) {
       assert.equal(requests.length, before);
       await context.setOffline(false);
     }
-    await observeProjection(armed);
+    for (const timeZone of ['UTC', 'Etc/UTC']) {
+      await observeProjection({ ...armed, goal: { ...status, timeZone, localTime: '12:00' } });
+      await page.waitForFunction(zone => document.getElementById('goal-status').textContent.endsWith(` (${zone}).`), timeZone);
+      await noDevicePlan();
+    }
+    await observeProjection({ ...armed, goal: { ...status, timeZone: 'Pacific/Auckland', localTime: '01:00' } });
+    await goals.getByText(/^Schedule armed\. Next planned check: Mar 17, 2027, .* \(Pacific\/Auckland\)\.$/).waitFor();
+    await expectDevicePlan();
     await elapsed.waitFor();
     await observeProjection(null);
     await unavailable.waitFor();
     await noSourceAction();
+    await noDevicePlan();
     assert.equal(await notice.textContent(), '');
     await observeProjection({ ...armed, goal: { ...status, nextRunAt: planned + 1_000 } });
     await scheduled.waitFor();
+    await expectDevicePlan(planned + 1_000);
     assert.equal(await notice.textContent(), '');
     await observeProjection({ ...armed, sourceReady: false });
     await sourceAction.waitFor();
@@ -381,11 +411,50 @@ async function witnessElapsed(colorScheme) {
     assert.equal(await notice.textContent(), '');
     assert.equal(await goals.isVisible(), false);
     await noSourceAction();
-    assert.deepEqual(reads, Array(1 + states.length + 4).fill('GET'));
-    assert.equal(requests.length, 2 * (states.length + 4));
+    await noDevicePlan();
+    assert.deepEqual(reads, Array(1 + states.length + 6).fill('GET'));
+    assert.equal(requests.length, 2 * (states.length + 6));
     assert.deepEqual(await page.evaluate(() => globalThis.elapsedIO), []);
     assert.deepEqual(forbidden, []);
     assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+}
+async function witnessDevicePlanLock() {
+  const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC', viewport: { width: 320, height: 800 } });
+  const path = '/api/owner/goals/school-day';
+  try {
+    await context.route('**/*', async route => {
+      const req = route.request();
+      const url = new URL(req.url());
+      const method = req.method();
+      assert.equal(url.origin, origin.origin);
+      assert.ok(method === 'GET' || (method === 'POST' && url.pathname === '/api/owner/login'));
+      if (url.pathname !== path) return route.continue();
+      assert.equal((await route.fetch()).status(), 200);
+      return route.fulfill({ json: { sourceReady: true, dispatchEnabled: true,
+        goal: { status: 'active', localTime: '08:00', timeZone: 'America/New_York', nextRunAt: Date.UTC(2027, 2, 16, 12) } } });
+    });
+    const page = await context.newPage();
+    await page.clock.setFixedTime(new Date('2027-03-16T11:59:00Z'));
+    await page.goto(origin.href);
+    await page.getByText('Worker connected', { exact: true }).waitFor();
+    const ready = Promise.all([path, '/api/owner/connections/canvas', '/api/owner/inbox', '/api/owner/activity',
+      '/api/owner/today/canvas'].map(route => page.waitForResponse(origin.origin + route)));
+    await page.getByLabel('Owner access token').fill(token);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+    await ready;
+    const devicePlan = page.locator('#goal-planned-device-time');
+    await devicePlan.waitFor();
+    const requests = [];
+    page.on('request', req => requests.push(req.method()));
+    await context.setOffline(true);
+    await page.getByText('Browser offline', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    assert.equal(await devicePlan.isVisible(), false);
+    assert.equal(await devicePlan.textContent(), '');
+    assert.deepEqual(requests, []);
   } finally {
     await context.close();
   }
@@ -395,6 +464,8 @@ try {
   await witness('dark');
   await witnessElapsed('light');
   await witnessElapsed('dark');
+  await witnessDevicePlanLock();
+  console.log('Saved goal device time: the same reported instant, Auckland date rollover, same-zone alias suppression, pending/stale/paused/Lock clearing, no extra I/O.');
   console.log('Offline planned-time notice: exact boundary, moved clock, hidden/Lock and replacement projections, existing keyboard Activity link, 320px/200% both palettes and zero additional I/O.');
   console.log('Offline Chromium goal review: first weekday and device-local views of one instant, cross-day/DST, same-zone aliases, 320px/200% both themes, cancel/edit/stale/Lock and zero schedule/network/storage writes.');
 } finally {
