@@ -527,7 +527,10 @@ async function witness(colorScheme) {
   await namedWeek.press('Enter');
   await scopedWeek.getByText(/Weekly subject:/).waitFor();
   await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
-  assert.equal(await scopedWeek.textContent(), '');
+  // The whole region leaves the accessibility tree on Lock. Read the original DOM to prove clearing.
+  assert.deepEqual(await page.locator('#manual-week-subject-status').evaluate(node => [
+    node.textContent, node.parentElement?.hidden,
+  ]), ['', true]);
   assert.equal(await showAllWeeks.isVisible(), false);
   await droppedShortcut.evaluate(button => button.click());
   await droppedShortcut.dispose();
