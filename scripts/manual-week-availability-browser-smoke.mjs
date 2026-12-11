@@ -347,6 +347,27 @@ try {
     await shown('Synthetic Friday prep', '2027-03-12 · 09:00–09:30').waitFor();
     assert.deepEqual(await io(), []);
     assert.deepEqual(requests, []);
+    const namedTitle = 'Synthetic New York calendar event';
+    const namedAction = page.getByRole('button', { name: `Avoid in weekly preview: ${namedTitle}`, exact: true });
+    await calendarFile.setInputFiles({
+      name: 'weekly-named-zone.ics', mimeType: 'text/calendar', buffer: Buffer.from([
+        'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:synthetic-named-time',
+        `SUMMARY:${namedTitle}`, 'DTSTART;TZID=America/New_York:20270312T120000',
+        'DTEND;TZID=America/New_York:20270312T124000', 'END:VEVENT', 'END:VCALENDAR', '',
+      ].join('\r\n')),
+    });
+    await namedAction.waitFor();
+    const namedRow = page.locator('#calendar-items li').filter({ hasText: namedTitle });
+    assert.equal(await namedRow.locator('time').getAttribute('datetime'), '2027-03-12T17:40:00.000Z');
+    assert.equal(await page.getByRole('button', { name: `Avoid in study slots: ${namedTitle}`, exact: true }).count(), 0);
+    await namedAction.press('Enter');
+    await week.getByText(calendarText, { exact: true }).waitFor();
+    await preview.press('Enter');
+    await shown('Synthetic Friday prep', '2027-03-12 · 10:15–10:45').waitFor();
+    await clearCalendar.press('Enter');
+    await clearExclusion.waitFor({ state: 'hidden' });
+    assert.deepEqual(await io(), []);
+    assert.deepEqual(requests, []);
     await page.evaluate(() => {
       document.documentElement.style.fontSize = '';
       document.documentElement.style.fontFamily = '';
