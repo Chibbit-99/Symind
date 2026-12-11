@@ -27,6 +27,8 @@ function deadlineSearchQuery(value: string): string | null {
 const matchesDeadline = (task: DraftTask, query: string) =>
   searchText(task.title).includes(query) || searchText(task.subject).includes(query);
 export type PrepareCalendarDeadline = (title: string, date: string) => 'prepared' | 'dirty' | 'unavailable';
+export type PrepareCanvasStudyBlock = (slot: Pick<StudyBlock, 'day' | 'start' | 'end'>, title: string) =>
+  'prepared' | 'dirty' | 'unavailable';
 
 function wireStudyHours(panel: HTMLElement, receive: (hours: StudyHours | null) => void, onReadError: () => void) {
   const form = panel.querySelector<HTMLFormElement>('#study-hours-form');
@@ -1882,6 +1884,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       show: (_visible: boolean) => {},
       prepareCalendarDeadline: (): 'unavailable' => 'unavailable',
       previewCanvasDeadline: (): CanvasStudyPreview => ({ kind: 'unavailable' }),
+      prepareCanvasStudyBlock: (): 'unavailable' => 'unavailable',
       avoidCalendarEvent: (_interval: TemporaryCalendarConflict) => false,
       avoidWeeklyCalendarEvent: (_exclusion: ReviewedCalendarExclusion) => false,
       clearCalendarConflict: () => {},
@@ -1987,6 +1990,11 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     },
   });
   const slot = wireStudySlot(panel, proposal => studyBlocks?.prepare(proposal) ?? 'unavailable');
+  const prepareCanvasStudyBlock: PrepareCanvasStudyBlock = (proposal, title) => {
+    if (panel.hidden || opening || busy || !store || !studyBlocks?.restoreReady()) return 'unavailable';
+    if (!title.trim() || title.length > 160 || /\p{Cc}/u.test(title)) return 'unavailable';
+    return studyBlocks.dirty() ? 'dirty' : studyBlocks.prepare(proposal, title);
+  };
   const prep = wireDeadlinePrepPlan(panel, (proposal, deadlineTitle) => {
     if (opening || busy || !studyBlocks?.restoreReady()) return 'unavailable';
     return studyBlocks.dirty() ? 'dirty' : studyBlocks.prepare(proposal, deadlineTitle);
@@ -3126,6 +3134,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   return {
     show,
     prepareCalendarDeadline,
+    prepareCanvasStudyBlock,
     previewCanvasDeadline(due: string | number, now: Date): CanvasStudyPreview {
       if (panel.hidden || opening || busy || !store || !agendaHours ||
           typeof agendaHours !== 'object' || !agendaBlocks || !canvasBlocksReady) return { kind: 'unavailable' };
