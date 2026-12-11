@@ -462,6 +462,120 @@ async function witnessCanvasSettings(colorScheme, mode) {
   } finally { await context.close(); }
 }
 
+async function witnessConfirmedCanvasChanges() {
+  const context = await browser.newContext({ serviceWorkers: 'block', colorScheme: 'dark',
+    viewport: { width: 320, height: 780 } });
+  const canvasPath = '/api/owner/connections/canvas';
+  const todayPath = '/api/owner/today/canvas';
+  const syntheticUrl = 'https://example.test/private/calendar_synthetic.ics';
+  const attempts = [];
+  const denied = [];
+  let saved = false;
+  let interruptNextRead = false;
+  try {
+    await context.route('**/*', async route => {
+      const req = route.request();
+      const url = new URL(req.url());
+      const method = req.method();
+      if (url.origin !== origin.origin || (method !== 'GET' &&
+          !(method === 'POST' && [canvasPath, '/api/owner/login'].includes(url.pathname)))) {
+        denied.push([method, url.origin === origin.origin]);
+        return route.abort();
+      }
+      if (url.pathname !== canvasPath) return route.continue();
+      assert.equal(url.search, '');
+      if (method === 'POST') {
+        const expected = saved ? { action: 'remove' } : { action: 'save', url: syntheticUrl };
+        assert.deepEqual(req.postDataJSON(), expected);
+        attempts.push(['POST', expected.action]);
+        saved = !saved;
+        interruptNextRead = true;
+        return route.fulfill({ json: { saved } });
+      }
+      attempts.push(['GET']);
+      if (interruptNextRead) {
+        interruptNextRead = false;
+        return route.fulfill({ status: 503, json: {} });
+      }
+      return route.fulfill({ json: { available: true, saved, ready: saved } });
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8_000);
+    await page.goto(origin.href);
+    await page.getByText('Worker connected', { exact: true }).waitFor();
+    const startup = [canvasPath, goalPath, '/api/owner/inbox', '/api/owner/activity', todayPath];
+    const reads = Promise.all(startup.map(path => page.waitForResponse(origin.origin + path)));
+    await page.getByLabel('Owner access token').fill(token);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+    await reads;
+    await page.getByText('Signed in as the owner.', { exact: true }).waitFor();
+    await page.locator('#desk-nav a[href="#canvas-connection"]').press('Enter');
+    const panel = page.locator('#canvas-connection');
+    const status = panel.locator('#canvas-status');
+    const form = panel.locator('#canvas-form');
+    const source = panel.locator('#canvas-url');
+    const save = panel.locator('#canvas-form button');
+    const disconnect = panel.locator('#canvas-remove');
+    const retry = panel.getByRole('button', { name: 'Check saved Canvas settings', exact: true });
+    const goalLink = panel.locator('#canvas-goal-next');
+    await status.getByText('No private feed is saved.', { exact: true }).waitFor();
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    const seen = [];
+    page.on('request', req => {
+      const requestPath = new URL(req.url()).pathname;
+      if (requestPath.startsWith('/api/')) seen.push([req.method(), requestPath]);
+    });
+
+    for (const action of ['save', 'remove']) {
+      const start = attempts.length;
+      const before = seen.length;
+      const fresh = Promise.all([goalPath, todayPath].map(path => page.waitForResponse(origin.origin + path)));
+      if (action === 'save') {
+        await source.fill(syntheticUrl);
+        await save.press('Enter');
+      } else {
+        const confirm = page.waitForEvent('dialog');
+        const key = disconnect.press('Enter');
+        const dialog = await confirm;
+        assert.match(dialog.message(), /Disconnect Canvas/);
+        await dialog.accept();
+        await key;
+      }
+      await fresh;
+      const first = action === 'save' ? 'Symind confirmed the feed save.' : 'Symind confirmed the disconnect.';
+      await status.getByText(first + ' Current settings are unavailable. Check saved settings before making another change.',
+        { exact: true }).waitFor();
+      assert.equal(await form.isVisible(), false);
+      assert.equal(await disconnect.isVisible(), false);
+      assert.equal(await goalLink.isVisible(), false);
+      assert.equal(await source.inputValue(), '');
+      assert.equal((await status.textContent()).includes(syntheticUrl), false);
+      await form.dispatchEvent('submit');
+      await disconnect.dispatchEvent('click');
+      await retry.dispatchEvent('click');
+      assert.deepEqual(attempts.slice(start), [['POST', action], ['GET']]);
+      assert.deepEqual(seen.slice(before).toSorted(),
+        [['POST', canvasPath], ['GET', canvasPath], ['GET', goalPath], ['GET', todayPath]].toSorted());
+      await retry.focus();
+      assert.equal(await retry.evaluate(button => {
+        const rect = button.getBoundingClientRect();
+        return rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth;
+      }), true);
+      await page.keyboard.press('Enter');
+      await status.getByText(action === 'save' ? 'Private feed saved. Manage automatic checks in Goals.' :
+        'No private feed is saved.', { exact: true }).waitFor();
+      assert.equal(await retry.isVisible(), false);
+      assert.equal(await focusOn(status), true);
+      assert.equal(await disconnect.isVisible(), action === 'save');
+      assert.equal(await goalLink.isVisible(), action === 'save');
+      assert.deepEqual(attempts.slice(start), [['POST', action], ['GET'], ['GET']]);
+      assert.deepEqual(seen.slice(before).toSorted(),
+        [['POST', canvasPath], ['GET', canvasPath], ['GET', canvasPath], ['GET', goalPath], ['GET', todayPath]].toSorted());
+    }
+    assert.deepEqual(denied, []);
+  } finally { await context.close(); }
+}
+
 try {
   for (const colorScheme of ['light', 'dark']) await witness(colorScheme, 'recover');
   await witness('light', 'lock');
@@ -470,6 +584,8 @@ try {
   for (const colorScheme of ['light', 'dark']) await witnessCanvasSettings(colorScheme, 'recover');
   await witnessCanvasSettings('light', 'lock');
   await witnessCanvasSettings('light', 'deny');
+  await witnessConfirmedCanvasChanges();
+  console.log('Canvas acknowledged changes: Save and Disconnect followed by 503; exact GET-only recovery, no replay, redacted screen and one normal Goal/Today refresh.');
   console.log('Canvas settings manual retry: 503/429/read-only recovery, 320px/200% focus, no reconnect or duplicate requests, 401 and late Lock.');
   console.log('Goals manual retry: 429/503/transport then real owner GET, no reconnect, duplicate or hidden requests; 320px/200% focus, dirty draft kept, 401 and late Lock remain closed.');
   console.log('Goals unconfirmed Save: one real dropped receipt and one withheld 503; explicit GET reports the actual current schedule, both drafts kept, no replay or storage.');
