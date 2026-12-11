@@ -464,6 +464,8 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     }));
     effortGroup.hidden = effortList.childElementCount === 0;
   };
+  const deadlineContext = ({ title, dueDate, subject }: DraftTask) =>
+    `${title} · Due ${dueDate}${subject ? ` · ${subject}` : ''}`;
   const requestedMinutes = (snapshot: WeekSnapshot, task: DraftTask) => snapshot.effort.length
     ? ` · Requested ${snapshot.effort.find(item => item.deadlineId === task.id)?.minutes ?? snapshot.duration} min` : '';
   const hideExplanation = () => {
@@ -595,7 +597,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
         if (row.parentElement !== choices || row.hidden || input.disabled || fieldset.disabled ||
             panel.hidden || document.visibilityState !== 'visible') event.preventDefault();
       });
-      label.append(input, ` ${task.title} · Due ${task.dueDate}${task.subject ? ` · ${task.subject}` : ''}`);
+      label.append(input, ` ${deadlineContext(task)}`);
       row.append(label);
       return { row, input, task };
     });
@@ -683,7 +685,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     const rows = plan.map(({ task, slot }) => {
       const li = document.createElement('li');
       const description = slot ? `${slot.day} · ${slot.start}–${slot.end} local time` : 'No session fit before the due date.';
-      const text = `${task.title} · Due ${task.dueDate} · ${description}${requestedMinutes(snapshot, task)}`;
+      const text = `${deadlineContext(task)} · ${description}${requestedMinutes(snapshot, task)}`;
       if (slot) {
         const label = document.createElement('label');
         const input = document.createElement('input');
@@ -734,9 +736,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
       if (!row) return [];
       const minutes = snapshot.effort.find(item => item.deadlineId === deadlineId)?.minutes ?? snapshot.duration;
       const item = document.createElement('li');
-      const { title, dueDate, subject } = row.task;
-      const context = `${title} · Due ${dueDate}${subject ? ` · ${subject}` : ''}`;
-      item.textContent = `${context} · ${minutes} min · ${descriptions[reason]}`;
+      item.textContent = `${deadlineContext(row.task)} · ${minutes} min · ${descriptions[reason]}`;
       return [item];
     });
     explanationRows.replaceChildren(...items);
@@ -751,7 +751,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     const items = snapshot.plan.flatMap(({ task, slot }) => {
       if (!slot || !included.includes(task.id)) return [];
       const item = document.createElement('li');
-      item.textContent = `${task.title} · ${slot.day} · ${slot.start}–${slot.end} local time${requestedMinutes(snapshot, task)}`;
+      item.textContent = `${deadlineContext(task)} · ${slot.day} · ${slot.start}–${slot.end} local time${requestedMinutes(snapshot, task)}`;
       return [item];
     });
     if (!items.length) return;

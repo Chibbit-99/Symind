@@ -4489,6 +4489,14 @@ try {
       assert.deepEqual(await labels.allTextContents(), original);
       await preview.press('Enter');
       assert.equal(await rows.count(), 2);
+      const fitted = week.locator('#manual-week-results').getByRole('checkbox');
+      const firstSubjectResult = fitted.and(week.getByRole('checkbox', { name: / · Café \[1\] · / }));
+      const secondSubjectResult = fitted.and(week.getByRole('checkbox', { name: / · Algebra \. · / }));
+      const firstSuggestion = await firstSubjectResult.getAttribute('aria-label');
+      const secondSuggestion = await secondSubjectResult.getAttribute('aria-label');
+      assert.ok(firstSuggestion?.startsWith(`Keep suggested session: ${duplicate} · Due 2027-03-11 · ${accented} · `));
+      assert.ok(secondSuggestion?.startsWith(`Keep suggested session: ${duplicate} · Due 2027-03-11 · ${secondSubject} · `));
+      assert.match(secondSuggestion, /2027-03-10 · \d{2}:\d{2}–\d{2}:\d{2} local time/);
       await reviewOpen.press('Enter');
       const reviewBefore = await review.getByRole('listitem').allTextContents();
       await search.fill('no literal [.*] match');
@@ -4507,6 +4515,17 @@ try {
       assert.equal(await options.count(), original.length);
       assert.deepEqual(await review.getByRole('listitem').allTextContents(), reviewBefore);
       await cancel.press('Enter');
+      await firstSubjectResult.press('Space');
+      await reviewOpen.press('Enter');
+      await assertFocused(cancel);
+      assert.deepEqual(await review.getByRole('listitem').allTextContents(),
+        [secondSuggestion.replace('Keep suggested session: ', '')]);
+      assert.equal(await title.inputValue(), 'Synthetic unsaved manual block');
+      await assertNarrowOwnerReflow(weekPage, [review, review.getByRole('listitem').first()]);
+      await cancel.press('Enter');
+      await assertFocused(reviewOpen);
+      assert.equal(await review.isVisible(), false);
+      assert.equal(await title.inputValue(), 'Synthetic unsaved manual block');
       await duplicateOption(accented).press('Space');
       await duplicateOption(secondSubject).press('Space');
       await retained.dispose();
@@ -4661,8 +4680,8 @@ try {
       await review.getByText('Add 2 manual study block(s) to this browser only. 1 requested session(s) that did not fit will not be added.',
         { exact: true }).waitFor();
       assert.deepEqual(await review.getByRole('listitem').allTextContents(), [
-        orderedLabels[0].replace(/ · Due .*$/, '') + ' · 2027-03-10 · 09:30–10:00 local time',
-        orderedLabels[1].replace(/ · Due .*$/, '') + ' · 2027-03-10 · 10:00–10:30 local time',
+        orderedLabels[0] + ' · 2027-03-10 · 09:30–10:00 local time',
+        orderedLabels[1] + ' · 2027-03-10 · 10:00–10:30 local time',
       ]);
       await assertNarrowOwnerReflow(weekPage, [review, review.getByRole('listitem').first()]);
       await cancel.press('Enter');
@@ -4836,7 +4855,7 @@ try {
       await kept.last().press('Space');
       await reviewOpen.press('Enter');
       await assertFocused(cancel);
-      const reviewedText = 'Synthetic third weekly deadline · 2027-03-10 · 10:15–10:25 local time';
+      const reviewedText = promised[1];
       assert.deepEqual(await review.getByRole('listitem').allTextContents(), [reviewedText]);
       await review.getByText(/1 fitted suggestion\(s\) left unchecked will not be added\./).waitFor();
       await kept.first().press('Space');
