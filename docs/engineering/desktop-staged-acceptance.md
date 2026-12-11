@@ -57,10 +57,12 @@ uninstall leaves the original and restored synthetic databases unchanged.
   on your computer as a normal app.
 
 These fixtures are not the production package format, runtime or dependency
-decision. Still open: production Windows signing and desktop acceptance,
-production Debian/Ubuntu dependencies and actual Debian desktop launches,
-a production FUSE-mounted AppImage, real interactive OS dialogs, and durable
-local notes.
+decision. A [separate clean Debian 13 guest test](desktop-debian-package-acceptance.md#clean-debian-13-installed-launch-and-recovery)
+verified sandboxed installed Electron launch and archive recovery with injected
+file selection. Production Windows signing and desktop acceptance, production
+Debian/Ubuntu dependencies and physical Debian desktop launches, a production
+FUSE-mounted AppImage, real interactive OS dialogs, and durable local notes
+remain open.
 
 
 ## Disposable AppImage acceptance in CI
