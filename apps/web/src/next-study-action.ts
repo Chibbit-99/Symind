@@ -1,11 +1,23 @@
 import { localDay, orderedStudyBlocks, tasksForView } from './planner-store.ts';
 import type { DraftTask, StudyBlock } from './planner-store.ts';
+import { MAX_FOCUS_MINUTES } from './focus-timer.ts';
+import { studyBlockCalendarTimes } from './manual-deadline-ics.ts';
 
 type NextStudyAction =
   | { kind: 'overlap' }
   | { kind: 'block'; timing: 'active' | 'upcoming'; block: StudyBlock }
   | { kind: 'deadline'; timing: 'overdue' | 'today' | 'upcoming'; task: DraftTask }
   | { kind: 'empty' };
+
+// Use a bounded exact local interval, not wall-clock subtraction across a
+// missing or repeated civil hour. The prepared timer can only use whole minutes.
+export function remainingBlockFocusMinutes(block: StudyBlock, now: Date): number | null {
+  const times = studyBlockCalendarTimes(block);
+  const at = now.getTime();
+  if (!times || !Number.isFinite(at) || at < times.start || at >= times.end) return null;
+  const minutes = Math.floor((times.end - at) / 60_000);
+  return minutes >= 1 && minutes <= MAX_FOCUS_MINUTES ? minutes : null;
+}
 
 export function nextStudyAction(tasks: DraftTask[], blocks: StudyBlock[], now: Date): NextStudyAction {
   const today = localDay(now);

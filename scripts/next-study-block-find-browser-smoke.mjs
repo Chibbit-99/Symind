@@ -47,6 +47,11 @@ try {
     await clock('2027-03-11T19:58:00Z'); // Thursday, 11:58 in the browser.
     const today = page.getByRole('region', { name: 'Next study action', exact: true });
     const jump = today.getByRole('button', { name: 'Find this study block', exact: true });
+    const useTimeLeft = today.getByRole('button', { name: 'Use time left in Focus timer', exact: true });
+    const focusPanel = page.getByRole('region', { name: 'Focus timer', exact: true });
+    const focusDuration = focusPanel.getByRole('spinbutton', { name: 'Focus minutes (1–120)', exact: true });
+    const focusStart = focusPanel.getByRole('button', { name: 'Start focus timer', exact: true });
+    const focusPause = focusPanel.getByRole('button', { name: 'Pause focus timer', exact: true });
     const existingFind = today.getByRole('button', { name: 'Find this deadline', exact: true });
     const generic = today.getByRole('link', { name: 'Go to study blocks', exact: true });
     const refresh = today.getByRole('button', { name: 'Refresh suggestion', exact: true });
@@ -74,9 +79,9 @@ try {
       assert.equal(await focused(editFor(row)), true, 'Tab must reach the exact saved row’s existing Edit button');
       assert.equal(await editBlock.isVisible(), false);
     };
-    const checkButtonGeometry = async () => {
-      await jump.evaluate(e => e.scrollIntoView({ block: 'center', inline: 'nearest' }));
-      assert.equal(await jump.evaluate(e => {
+    const checkButtonGeometry = async (control = jump) => {
+      await control.evaluate(e => e.scrollIntoView({ block: 'center', inline: 'nearest' }));
+      assert.equal(await control.evaluate(e => {
         const rect = e.getBoundingClientRect();
         const text = document.createRange();
         text.selectNodeContents(e);
@@ -182,6 +187,8 @@ try {
     await assertExactDestination(earlier);
     assert.equal(await hash(), initialHash);
 
+    assert.equal(await useTimeLeft.isVisible(), false, 'Upcoming blocks do not offer time left.');
+
     // The same row is no longer the reviewed upcoming recommendation at its start minute.
     await clock('2027-03-11T20:00:00Z');
     await jump.press('Enter');
@@ -196,22 +203,57 @@ try {
     await detached.dispose();
     assert.equal(await focused(refresh), true);
     assert.equal(await message.textContent(), '');
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    await jump.focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await focused(useTimeLeft), true, 'Find remains the first action and the new action is next.');
+    await checkButtonGeometry(useTimeLeft);
+    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+    await clock('2027-03-11T20:02:31Z'); // Less than 18 whole minutes remain.
+    await useTimeLeft.dispatchEvent('click');
+    assert.equal(await focusDuration.inputValue(), '25');
+    await useTimeLeft.press('Enter');
+    await report('17 whole minutes left when checked. Choose Start in Focus timer when ready.');
+    assert.equal(await focusDuration.inputValue(), '17');
+    assert.equal(await focused(focusDuration), true);
+    assert.equal(await focusStart.isEnabled(), true);
+    assert.equal(await focusPause.isDisabled(), true, 'The handoff must never start a session.');
+    assert.equal(await blockTitle.inputValue(), dirtyBlock);
+    assert.equal(await deadlineTitle.inputValue(), dirtyDeadline);
+    await focusStart.press('Enter');
+    await focusPause.press('Enter');
+    await clock('2027-03-11T20:03:10Z');
+    await useTimeLeft.press('Enter');
+    await report('Focus timer is not ready. Finish or reset the existing session first.');
+    assert.equal(await focusDuration.inputValue(), '17');
+    assert.equal(await focusPanel.getByRole('button', { name: 'Resume focus timer', exact: true }).isEnabled(), true);
+    await focusPanel.getByRole('button', { name: 'Reset focus timer', exact: true }).press('Enter');
     await jump.press('Enter');
     await assertExactDestination(earlier);
 
     await clock('2027-03-11T20:05:00Z');
+    await useTimeLeft.press('Enter');
+    await report('Refresh the suggestion before using time left.');
+    assert.equal(await focusDuration.inputValue(), '17');
     await jump.press('Enter');
     await report(staleText);
     assert.equal(await focused(jump), true);
     await refresh.press('Enter');
     await exactText(today, 'Review your study blocks. More than one saved block is in progress now.');
     assert.equal(await jump.isVisible(), false);
+    assert.equal(await useTimeLeft.isVisible(), false);
     assert.equal(await generic.getAttribute('href'), '#study-blocks');
     await generic.press('Enter');
     assert.equal(await hash(), '#study-blocks');
     await clock('2027-03-11T20:10:00Z'); // Half-open end of the overlapping row.
     await refresh.press('Enter');
     await recommendation(earlier, 'Your saved study block is in progress');
+    const retiredTimeLeft = await useTimeLeft.elementHandle();
+    assert.ok(retiredTimeLeft);
+    await clock('2027-03-11T20:19:01Z');
+    await useTimeLeft.press('Enter');
+    await report('No whole minutes within the Focus timer limit are available now.');
+    assert.equal(await focusDuration.inputValue(), '17');
     await clock('2027-03-11T20:20:00Z'); // Half-open end of the first row.
     await jump.press('Enter');
     await report(staleText);
@@ -395,6 +437,9 @@ try {
     await beforeLock.dispose();
     await stalePlan.evaluate(e => e.click());
     await stalePlan.dispose();
+    await retiredTimeLeft.evaluate(e => e.click());
+    await retiredTimeLeft.dispose();
+    assert.equal(await page.locator('#focus-minutes').inputValue(), '25');
     assert.equal(await page.locator('#deadline-prep-form [name=copy-title]').isChecked(), false);
     assert.equal(await page.locator('#deadline-prep-results').textContent(), '');
     assert.equal(await page.evaluate(() => document.activeElement?.id), lockFocus);
@@ -405,5 +450,5 @@ try {
     assert.equal(errors, 0);
     await context.close();
   }
-  console.log('Offline Today study block jump: exact duplicate-title rows and native Tab to Edit, both themes at 320/200%, stale clock/day/overlap/filtered/occupied-restore/Lock guards, existing Find deadline, exact prep title handoff, and zero jump I/O.');
+  console.log('Offline Today study block jump: exact duplicate-title rows and native Tab to Edit, both themes at 320/200%, stale clock/day/overlap/filtered/occupied-restore/Lock guards, existing Find deadline, exact prep title and remaining Focus duration handoffs, and zero jump I/O.');
 } finally { await browser.close(); }

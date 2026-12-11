@@ -8,7 +8,7 @@ import type { SavedFileDeadlineScope } from './calendar.ts';
 import { MAX_FOCUS_MINUTES } from './focus-timer.ts';
 import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS, prepareStudyBlockCalendar,
   studyBlockCalendarTimes } from './manual-deadline-ics.ts';
-import { nextStudyAction } from './next-study-action.ts';
+import { nextStudyAction, remainingBlockFocusMinutes } from './next-study-action.ts';
 import { wireDeadlinePaste } from './deadline-paste.ts';
 import { wireDeadlinePrepPlan, wireManualStudyWeek, previewCanvasDateStudySlot, previewCanvasTimedStudySlot, wireStudySlot } from './study-slot.ts';
 import type { CanvasStudyPreview, ReviewedCalendarExclusion, TemporaryCalendarConflict } from './study-slot.ts';
@@ -827,7 +827,8 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
 
 function wireNextStudyAction(panel: HTMLElement, findDeadline: (draft: DraftTask) => string,
   findBlock: (block: StudyBlock, day: string, timing: 'active' | 'upcoming') => string,
-  planDeadline: (task: DraftTask, day: string) => string) {
+  planDeadline: (task: DraftTask, day: string) => string,
+  prepareTimeLeft: (block: StudyBlock, day: string) => string) {
   const section = panel.querySelector<HTMLElement>('#next-study-action');
   const refresh = section?.querySelector<HTMLButtonElement>('#next-study-refresh');
   const status = section?.querySelector<HTMLElement>('#next-study-status');
@@ -884,6 +885,18 @@ function wireNextStudyAction(panel: HTMLElement, findDeadline: (draft: DraftTask
           findStatus.textContent = findBlock(block, day, timing);
         });
         find.append(button);
+        if (timing === 'active' && remainingBlockFocusMinutes(block, now) !== null) {
+          const prepare = document.createElement('button');
+          prepare.type = 'button';
+          prepare.textContent = 'Use time left in Focus timer';
+          prepare.addEventListener('click', event => {
+            if (!event.isTrusted || panel.hidden || prepare.parentElement !== find ||
+                prepare.closest('[hidden], [inert]') || document.visibilityState !== 'visible') return;
+            findStatus.textContent = prepareTimeLeft(block, day);
+          });
+          find.classList.add('draft-controls');
+          find.append(prepare);
+        }
         return;
       } else {
         const { task, timing } = action;
@@ -2010,13 +2023,13 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     if (opening || busy || !slot) return 'The study slot search is unavailable. Nothing was changed.';
     return slot.prepareDay(date);
   });
-  const nextAction = wireNextStudyAction(panel, draft => findDisplayedDeadline(draft), (block, day, timing) => {
-    const now = new Date();
+  const currentNextBlock = (block: StudyBlock, day: string, timing: 'active' | 'upcoming', now: Date) => {
     const current = agendaBlocks !== null && agendaTasksReady && day === localDay(now)
       ? nextStudyAction(tasks, agendaBlocks, now) : null;
-    if (current?.kind !== 'block' || current.block !== block || current.timing !== timing) {
-      return 'Refresh the suggestion before finding this study block.';
-    }
+    return current?.kind === 'block' && current.block === block && current.timing === timing;
+  };
+  const nextAction = wireNextStudyAction(panel, draft => findDisplayedDeadline(draft), (block, day, timing) => {
+    if (!currentNextBlock(block, day, timing, new Date())) return 'Refresh the suggestion before finding this study block.';
     return findDisplayedBlock(block);
   }, (task, day) => {
     const now = new Date();
@@ -2027,6 +2040,15 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     }
     if (opening || busy || !store || !prep) return 'The prep form is not ready in this tab.';
     return prep.openDeadline(task);
+  }, (block, day) => {
+    const now = new Date();
+    if (!currentNextBlock(block, day, 'active', now)) return 'Refresh the suggestion before using time left.';
+    if (opening || busy || !store) return 'The manual planner is not ready in this tab.';
+    const minutes = remainingBlockFocusMinutes(block, now);
+    if (minutes === null) return 'No whole minutes within the Focus timer limit are available now.';
+    return prepareFocusDuration(minutes)
+      ? `${minutes} whole ${minutes === 1 ? 'minute' : 'minutes'} left when checked. Choose Start in Focus timer when ready.`
+      : 'Focus timer is not ready. Finish or reset the existing session first.';
   });
   const updateDeadlineCalendar = wireManualDeadlineCalendar(panel);
   let tasks: DraftTask[] = [];
