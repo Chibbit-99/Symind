@@ -11,10 +11,21 @@ export function wireCanvasConnection() {
   const save = form?.querySelector('button');
   if (!panel || !status || !form || !input || !remove || !disconnectHelp || !goalNext || !save) return (_visible: boolean) => {};
 
+  const retry = document.createElement('button');
+  retry.id = 'canvas-settings-retry';
+  retry.type = 'button';
+  retry.textContent = 'Retry loading Canvas settings';
+  retry.setAttribute('aria-describedby', status.id);
+  retry.hidden = true;
+  status.tabIndex = -1;
+  status.after(retry);
+  const sessionEnded = new Error('Your session has ended. Reload and sign in to see Canvas settings.');
   let cycle = 0;
+  let reading: AbortController | null = null;
   const setBusy = (busy: boolean) => { remove.disabled = busy; save.disabled = busy; };
-  const refresh = async (attempt: number, message?: string) => {
-    const response = await fetch(path, { cache: 'no-store' });
+  const refresh = async (attempt: number, message?: string, signal?: AbortSignal) => {
+    const response = await fetch(path, { cache: 'no-store', signal });
+    if (response.status === 401 && signal) throw sessionEnded;
     if (!response.ok) throw new Error('Canvas settings unavailable.');
     const state: { available: boolean; saved: boolean; ready: boolean } = await response.json();
     if (cycle !== attempt) return;
@@ -26,6 +37,44 @@ export function wireCanvasConnection() {
       state.saved ? 'The saved feed must be re-entered or disconnected after a configuration change.' :
       state.available ? 'No private feed is saved.' : 'Canvas is not configured for this deployment.');
   };
+  const load = async () => {
+    if (panel.hidden || reading) return;
+    const attempt = ++cycle;
+    const task = new AbortController();
+    reading = task;
+    retry.setAttribute('aria-disabled', 'true');
+    setBusy(true);
+    status.textContent = 'Checking Canvas settings…';
+    const hideRetry = () => {
+      if (!retry.hidden && document.activeElement === retry && document.visibilityState === 'visible') status.focus();
+      retry.hidden = true;
+    };
+    try {
+      await refresh(attempt, undefined, task.signal);
+      if (reading !== task) return;
+      setBusy(false);
+      hideRetry();
+    } catch (error) {
+      if (reading !== task) return;
+      if (error === sessionEnded) {
+        status.textContent = sessionEnded.message;
+        hideRetry();
+      } else {
+        status.textContent = 'Canvas settings unavailable.';
+        retry.hidden = false;
+      }
+    } finally {
+      if (reading === task) {
+        reading = null;
+        retry.removeAttribute('aria-disabled');
+      }
+    }
+  };
+  retry.addEventListener('click', event => {
+    if (!event.isTrusted || retry.hidden || retry.closest('[hidden], [inert]') ||
+        !panel.contains(retry) || document.visibilityState !== 'visible') return;
+    void load();
+  });
   const update = async (value: { action: 'save'; url: string } | { action: 'remove' }) => {
     if (panel.hidden || save.disabled) return;
     const attempt = ++cycle;
@@ -66,7 +115,11 @@ export function wireCanvasConnection() {
   });
 
   return (visible: boolean) => {
-    const attempt = ++cycle;
+    ++cycle;
+    reading?.abort();
+    reading = null;
+    retry.hidden = true;
+    retry.removeAttribute('aria-disabled');
     panel.hidden = !visible;
     status.textContent = visible ? 'Checking Canvas settings…' : '';
     form.hidden = true;
@@ -75,11 +128,6 @@ export function wireCanvasConnection() {
     goalNext.hidden = true;
     input.value = '';
     setBusy(true);
-    if (!visible) return;
-    void refresh(attempt).catch(() => {
-      if (cycle === attempt) status.textContent = 'Canvas settings unavailable.';
-    }).finally(() => {
-      if (cycle === attempt) setBusy(false);
-    });
+    if (visible) void load();
   };
 }
