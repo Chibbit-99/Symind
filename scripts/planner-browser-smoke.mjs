@@ -3307,6 +3307,50 @@ try {
         assert.deepEqual(await read(), after);
 
         await sourceCopy.press('Enter');
+        assert.equal(await cancel.getAttribute('aria-keyshortcuts'), null, 'No shortcut before the weekly review.');
+        await copyCount.selectOption('3');
+        await weeklyPreview();
+        assert.equal(await cancel.getAttribute('aria-keyshortcuts'), 'Escape');
+        await previewWeekly.focus();
+        await copyPage.keyboard.press('Escape');
+        assert.equal(await weeklyCopy.isVisible(), true, 'A focused choice outside the review does not cancel.');
+        await assertFocused(previewWeekly);
+        await confirmWeekly.focus();
+        await copyPage.keyboard.press('Shift+Escape');
+        assert.equal(await weeklyCopy.isVisible(), true);
+        assert.equal(await confirmWeekly.evaluate(button => button.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'Escape', bubbles: true, cancelable: true, isComposing: true,
+        }))), true, 'A composing/synthetic Escape is not consumed.');
+        assert.equal(await weeklyCopy.isVisible(), true);
+
+        const replayKey = await blockCopyContext.newCDPSession(copyPage);
+        const escapeKey = { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 };
+        await confirmWeekly.evaluate(button => {
+          delete button.dataset.escapeRepeat;
+          button.addEventListener('keydown', event => {
+            button.dataset.escapeRepeat = `${event.key}:${event.isTrusted}:${event.repeat}`;
+          }, { capture: true, once: true });
+        });
+        try {
+          await replayKey.send('Input.dispatchKeyEvent', { ...escapeKey, type: 'keyDown', autoRepeat: true });
+          await replayKey.send('Input.dispatchKeyEvent', { ...escapeKey, type: 'keyUp' });
+        } finally { await replayKey.detach(); }
+        assert.equal(await confirmWeekly.getAttribute('data-escape-repeat'), 'Escape:true:true');
+        assert.equal(await weeklyCopy.isVisible(), true, 'A trusted repeat is not a new deliberate Escape.');
+        await assertFocused(confirmWeekly);
+        await copyPage.keyboard.press('Escape');
+        await copyPage.getByText('Copy canceled. Nothing was copied.', { exact: true }).waitFor();
+        await assertFocused(sourceCopy);
+        assert.equal(await confirmForm.isVisible(), false);
+        assert.equal(await copyPage.locator('#study-block-copy-cancel').getAttribute('aria-keyshortcuts'), null);
+        await copyPage.locator('#study-block-copy-weekly-confirm').dispatchEvent('click');
+        assert.equal(await title.inputValue(), 'Synthetic unsubmitted Add block');
+        assert.equal(await start.inputValue(), '10:00');
+        assert.deepEqual(await trace.evaluate(log => log.counts()), []);
+        assert.deepEqual(await read(), after);
+        assert.deepEqual(requests, []);
+
+        await sourceCopy.press('Enter');
         await copyCount.selectOption('3');
         await weeklyPreview();
         const conflict = { ...original, id: 'synthetic-later-weekly-overlap', title: 'Synthetic later-week conflict',

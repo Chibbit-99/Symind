@@ -208,6 +208,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   const clearWeeklyCopy = () => {
     weeklyReview = null;
     weeklyCopy.hidden = true;
+    cancelCopy.removeAttribute('aria-keyshortcuts');
     weeklyDates.replaceChildren();
     confirmWeeklyCopy.disabled = true;
   };
@@ -556,6 +557,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       return li;
     }));
     weeklyCopy.hidden = false;
+    cancelCopy.setAttribute('aria-keyshortcuts', 'Escape');
     confirmWeeklyCopy.disabled = false;
     status.textContent = 'Review the exact weekly dates. Nothing was copied.';
     cancelCopy.focus();
@@ -572,12 +574,22 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     }
     void commitCopies(review.source, first, review);
   });
-  cancelCopy.addEventListener('click', () => {
+  const cancelCurrentCopy = () => {
     if (panel.hidden || busy || !copySource) return;
     const { id } = copySource;
     closeCopy();
     status.textContent = 'Copy canceled. Nothing was copied.';
     focusCopyButton(id);
+  };
+  cancelCopy.addEventListener('click', cancelCurrentCopy);
+  copyForm.addEventListener('keydown', event => {
+    if (!event.isTrusted || event.key !== 'Escape' || event.defaultPrevented || event.isComposing ||
+        event.repeat || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+        !copySource || !weeklyReview || weeklyCopy.hidden || !copyAvailable()) return;
+    const focus = document.activeElement;
+    if (event.target !== focus || (focus !== cancelCopy && !weeklyCopy.contains(focus))) return;
+    event.preventDefault();
+    cancelCurrentCopy();
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') { refreshDateView(); return; }
