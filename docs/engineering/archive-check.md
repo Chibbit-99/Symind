@@ -46,3 +46,21 @@ and does not upload anything.
 A pass means the selected file has a supported format. It does not certify
 who produced it, perform a restore, or test search. Restoring into a new
 archive is a separate command. The JSON export is not encrypted.
+
+## Compare two portable notes exports before choosing a restore
+
+```text
+node scripts/study-archive.mjs compare-json "/absolute/private/older.json" "/absolute/private/newer.json"
+```
+
+Both inputs must be stable, ordinary Symind JSON exports on a private local
+disk. The order matters: “added” means present only in the second file and
+“removed” means present only in the first. A missing note does not prove it
+was intentionally deleted. Matching note IDs are compared without regard to
+UUID letter case. A note is changed if its title, text, identifier spelling,
+revision or timestamps differ. Export order and export time do not matter.
+
+Both files must pass the existing 16 MiB portable recovery validation before
+any counts are shown. The command reports only added, removed, changed and
+unchanged counts. It does not show individual notes, open an SQLite archive,
+write files, authenticate either export, perform a restore, or upload data.

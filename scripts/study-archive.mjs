@@ -1,19 +1,46 @@
 import { isAbsolute } from 'node:path';
 import { desktopArchivePath } from '../apps/desktop/src/archive-path.mjs';
-import { archiveFileOperation, isArchiveCommand, portablePreflight } from '../apps/desktop/src/archive-files.mjs';
-import { verifyStudyBackup } from '../apps/desktop/src/study-store.mjs';
+import { archiveFileOperation, isArchiveCommand, portablePreflight, readExport } from '../apps/desktop/src/archive-files.mjs';
+import { readNotesExport, verifyStudyBackup } from '../apps/desktop/src/study-store.mjs';
 
 const usage = `Symind local archive tools (Node.js 24)
   node scripts/study-archive.mjs path
   node scripts/study-archive.mjs backup <archive.sqlite> <new-folder>
   node scripts/study-archive.mjs verify-backup <detached-backup.sqlite>
   node scripts/study-archive.mjs verify-json <notes.json>
+  node scripts/study-archive.mjs compare-json <older-notes.json> <newer-notes.json>
   node scripts/study-archive.mjs export <archive.sqlite> <new-notes.json>
   node scripts/study-archive.mjs restore-sqlite <backup.sqlite> <new-archive.sqlite>
   node scripts/study-archive.mjs restore-json <notes.json> <new-archive.sqlite>
 
 Use absolute paths in private local folders. Outputs must not already exist.
 Archive files and exports are not encrypted. Nothing is uploaded.`;
+
+function localPortablePath(path) {
+  return typeof path === 'string' && isAbsolute(path) && !path.includes('\0') &&
+    (process.platform !== 'win32' || (/^[A-Za-z]:[\\/]/.test(path) && !path.slice(2).includes(':')));
+}
+
+function comparePortableNotes(older, newer) {
+  const previous = new Map(readNotesExport(readExport(older).text).map(note => [note.id.toLowerCase(), note]));
+  let added = 0;
+  let changed = 0;
+  let unchanged = 0;
+  for (const note of readNotesExport(readExport(newer).text)) {
+    const identity = note.id.toLowerCase();
+    const before = previous.get(identity);
+    if (!before) {
+      added++;
+      continue;
+    }
+    previous.delete(identity);
+    if (before.id === note.id && before.title === note.title && before.body === note.body &&
+        before.createdAt === note.createdAt && before.updatedAt === note.updatedAt && before.revision === note.revision) {
+      unchanged++;
+    } else changed++;
+  }
+  return { added, removed: previous.size, changed, unchanged };
+}
 
 function main(args) {
   if (!args.length || (args.length === 1 && args[0] === '--help')) {
@@ -33,10 +60,7 @@ function main(args) {
   }
   if (command === 'verify-json') {
     try {
-      if (args.length !== 2 || !isAbsolute(input) ||
-        (process.platform === 'win32' && (!/^[A-Za-z]:[\\/]/.test(input) || input.slice(2).includes(':')))) {
-        throw new Error();
-      }
+      if (args.length !== 2 || !localPortablePath(input)) throw new Error();
       // Use the same bounded read and validation as desktop restore preflight.
       // The internal digest is only for binding a later restore, not CLI output.
       archiveFileOperation(portablePreflight, input);
@@ -44,6 +68,17 @@ function main(args) {
       throw new Error('Could not verify a portable Symind notes export.');
     }
     console.log('Portable Symind notes export verified. No restore was performed.');
+    return;
+  }
+  if (command === 'compare-json') {
+    let counts;
+    try {
+      if (args.length !== 3 || !localPortablePath(input) || !localPortablePath(output)) throw new Error();
+      counts = comparePortableNotes(input, output);
+    } catch {
+      throw new Error('Could not compare portable Symind notes exports.');
+    }
+    console.log(`Portable notes compared. Added: ${counts.added}; removed: ${counts.removed}; changed: ${counts.changed}; unchanged: ${counts.unchanged}. No files changed.`);
     return;
   }
   if (args.length !== 3 || !isArchiveCommand(command)) {
