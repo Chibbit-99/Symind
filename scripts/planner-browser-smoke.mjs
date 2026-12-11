@@ -7189,8 +7189,12 @@ try {
     };
     const late = { title: lateLabel, subject: 'Chemistry', dueDate: '2027-03-11' };
     const excluded = { title: excludedLabel, subject: 'Writing', dueDate: '2027-03-12' };
-    await addDraft(copyPage, form, late);
     await addDraft(copyPage, form, excluded);
+    const fillerDeadlines = Array.from({ length: 8 }, (_, index) => ({
+      title: `Synthetic backup deadline filler ${index + 1}`, subject: 'Backup', dueDate: '2027-03-12',
+    }));
+    for (const item of fillerDeadlines) await addDraft(copyPage, form, item);
+    await addDraft(copyPage, form, late);
     const sourceBlock = { title: 'Synthetic study block in original copy', day: '2027-03-12', start: '14:15', end: '14:45' };
     const blockFields = view => ['Block title', 'Block date', 'Block start', 'Block end']
       .map(name => view.getByLabel(name, { exact: true }));
@@ -7216,7 +7220,7 @@ try {
     const selectiveBytes = await readFile(await selectiveFile.path());
     const exported = JSON.parse(selectiveBytes.toString('utf8'));
     const sourceRows = exported.deadlines;
-    assert.deepEqual(sourceRows.map(row => row.title), [label, lateLabel, excludedLabel]);
+    assert.deepEqual(sourceRows.map(row => row.title), [label, excludedLabel, ...fillerDeadlines.map(row => row.title), lateLabel]);
     assert.deepEqual(exported.studyBlocks.map(({ day, title, start, end }) => ({ title, day, start, end })), sourceBlocks);
     const lastBlockId = exported.studyBlocks[10].id;
     assert.notEqual(lastBlockId, exported.studyBlocks[0].id);
@@ -7269,8 +7273,12 @@ try {
       const section = target.getByRole('region', { name: 'Inspect a manual planner JSON copy', exact: true });
       const chooser = section.getByLabel('Choose an original manual planner copy', { exact: true });
       const first = section.getByRole('checkbox', { name: `1. ${label} · Due 2027-03-10 · General`, exact: true });
-      const last = section.getByRole('checkbox', { name: `2. ${lateLabel} · Due 2027-03-11 · Chemistry`, exact: true });
-      const notChosen = section.getByRole('checkbox', { name: `3. ${excludedLabel} · Due 2027-03-12 · Writing`, exact: true });
+      const last = section.getByRole('checkbox', { name: `11. ${lateLabel} · Due 2027-03-11 · Chemistry`, exact: true });
+      const notChosen = section.getByRole('checkbox', { name: `2. ${excludedLabel} · Due 2027-03-12 · Writing`, exact: true });
+      const deadlineRows = section.locator('#manual-planner-inspect-deadlines');
+      const pagerDeadlines = section.getByRole('group', { name: 'Deadline preview pages', exact: true });
+      const prevDeadline = pagerDeadlines.getByRole('button', { name: 'Previous deadlines', exact: true });
+      const nextDeadline = pagerDeadlines.getByRole('button', { name: 'Next deadlines', exact: true });
       const preview = section.getByRole('button', { name: 'Review selected deadlines', exact: true });
       const review = section.getByRole('region', { name: 'Review new local deadlines', exact: true });
       const cancel = review.getByRole('button', { name: 'Cancel deadline copy', exact: true });
@@ -7323,12 +7331,19 @@ try {
         await chooser.setInputFiles({ name: 'synthetic-selective-recovery.json', mimeType: 'application/json', buffer: selectiveBytes });
         await first.waitFor();
         assert.equal(await first.isChecked(), false);
-        assert.equal(await last.isChecked(), false);
+        assert.equal(await last.count(), 0);
+        assert.equal(await prevDeadline.isDisabled(), true);
+        assert.equal(await deadlineRows.getByRole('listitem').count(), 10);
         assert.equal(await notChosen.isChecked(), false);
         assert.equal(await preview.isDisabled(), true);
       };
       const select = async () => {
+        if (await prevDeadline.isEnabled()) await prevDeadline.press('Enter');
         await first.check();
+        await nextDeadline.press('Enter');
+        await assertFocused(last);
+        assert.equal(await deadlineRows.getByRole('listitem').count(), 1);
+        assert.equal(await first.count(), 0);
         await last.check();
         await preview.press('Enter');
         await assertFocused(cancel);
@@ -7336,13 +7351,25 @@ try {
           [`${label} · Due 2027-03-10 · General`, `${lateLabel} · Due 2027-03-11 · Chemistry`]);
       };
       try {
+        const fileReadsBeforeDeadlines = await trace.evaluate(log => log.fileReads());
         await pick();
         await select();
-        await assertNarrowOwnerReflow(target, [section, review]);
+        assert.equal(await prevDeadline.isDisabled(), true);
+        await assertNarrowOwnerReflow(target, [section, pagerDeadlines, review]);
         await cancel.press('Enter');
         await assertFocused(preview);
         await rawConfirm.dispatchEvent('click');
+        await prevDeadline.press('Enter');
+        assert.equal(await first.isChecked(), true);
+        assert.equal(await notChosen.isChecked(), false);
+        const extras = await section.locator('#manual-planner-inspect-options input').all();
+        for (const extra of extras.slice(1, 5)) await extra.check();
+        assert.equal(await preview.isDisabled(), true, 'The five-deadline cap includes selections on other pages.');
+        for (const extra of extras.slice(1, 5)) await extra.uncheck();
+        assert.equal(await preview.isEnabled(), true);
+        assert.equal(await trace.evaluate(log => log.fileReads()), fileReadsBeforeDeadlines + 1);
         assert.deepEqual(await readOps(), []);
+        assert.deepEqual(calls, []);
 
         await select();
         await last.evaluate(el => { el.checked = false; });
@@ -7384,7 +7411,7 @@ try {
         assert.deepEqual(after.drafts.slice(0, 1), before.drafts);
         assert.deepEqual(after.drafts.slice(1).map(({ id: newId, ...task }, index) => {
           assert.match(newId, /^[0-9a-f-]{36}$/);
-          assert.notEqual(newId, sourceRows[index].id);
+          assert.notEqual(newId, sourceRows[index === 0 ? 0 : 10].id);
           return task;
         }), [
           { title: label, subject: 'General', dueDate: '2027-03-10', completed: false, snoozedUntil: null },
@@ -7526,6 +7553,7 @@ try {
           await staleBlock.evaluate(button => button.click());
           await stalePager.evaluate(button => button.click());
           assert.equal(await pager.count(), 0);
+          assert.equal(await pagerDeadlines.count(), 0);
           assert.equal(await target.locator('#study-block-form [name=title]').inputValue(), '');
         } finally {
           await staleConfirm.dispose();
@@ -7546,7 +7574,7 @@ try {
       await target.getByRole('button', { name: 'Mark done: ' + kept.title, exact: true }).waitFor();
       assert.equal(await target.getByRole('button', { name: 'Mark done: ' + excludedLabel, exact: true }).count(), 0);
     });
-    console.log('Browser selected backup data: true downloaded input, deadline review/late duplicate and paged exact block draft at 320px, only explicit local writes, stale/Lock refusal, other records and source bytes retained.');
+    console.log('Browser selected backup data: true downloaded input, two-page deadline review/late duplicate and paged exact block draft at 320px, only explicit local writes, stale/Lock refusal, other records and source bytes retained.');
 
   } finally {
     await copyContext.close();

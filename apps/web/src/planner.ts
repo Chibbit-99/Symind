@@ -1136,8 +1136,18 @@ function wirePlannerCopyDetails(
       more ? `${more} more study block(s) not shown.` : '';
     return displayed;
   };
+  const drawDeadlines = (copy: ManualPlannerInspection, offset?: number) => {
+    const deadlineRows = copy.deadlines.map(({ title, subject, dueDate, completed, snoozedUntil }) =>
+      `${title} · Due ${dueDate} · ${subject || 'No subject'} · ` +
+      (completed ? 'Completed' : snoozedUntil ? `Snoozed until ${snoozedUntil}` : 'Open'));
+    deadlines.replaceChildren(...renderPlannerCopyRows(deadlineRows));
+    const moreDeadlineCount = copy.deadlineCount - deadlineRows.length;
+    moreDeadlines.textContent = offset !== undefined ? range(copy.deadlineCount, deadlineRows.length, 'deadline', offset) :
+      moreDeadlineCount ? `${moreDeadlineCount} more deadline(s) not shown.` : '';
+  };
   return {
     drawBlocks,
+    drawDeadlines,
     clear() {
       hours.textContent = '';
       moreDeadlines.textContent = '';
@@ -1146,13 +1156,7 @@ function wirePlannerCopyDetails(
       blocks.replaceChildren();
     },
     draw(copy: ManualPlannerInspection, offset?: number, blockOffset = offset) {
-      const deadlineRows = copy.deadlines.map(({ title, subject, dueDate, completed, snoozedUntil }) =>
-        `${title} · Due ${dueDate} · ${subject || 'No subject'} · ` +
-        (completed ? 'Completed' : snoozedUntil ? `Snoozed until ${snoozedUntil}` : 'Open'));
-      deadlines.replaceChildren(...renderPlannerCopyRows(deadlineRows));
-      const moreDeadlineCount = copy.deadlineCount - deadlineRows.length;
-      moreDeadlines.textContent = offset !== undefined ? range(copy.deadlineCount, deadlineRows.length, 'deadline', offset) :
-        moreDeadlineCount ? `${moreDeadlineCount} more deadline(s) not shown.` : '';
+      drawDeadlines(copy, offset);
       hours.textContent = copy.preferredStudyHours
         ? `Preferred study hours in the file: ${copy.preferredStudyHours.start}–${copy.preferredStudyHours.end}.`
         : 'No preferred study hours in the file.';
@@ -1171,6 +1175,7 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
   const details = wirePlannerCopyDetails(panel, 'manual-planner-inspect');
   const hoursSummary = result?.querySelector<HTMLElement>('#manual-planner-inspect-hours');
   const blockSummary = result?.querySelector<HTMLElement>('#manual-planner-inspect-more-blocks');
+  const deadlineSummary = result?.querySelector<HTMLElement>('#manual-planner-inspect-more-deadlines');
   const selection = panel.querySelector<HTMLFieldSetElement>('#manual-planner-inspect-select');
   const options = panel.querySelector<HTMLElement>('#manual-planner-inspect-options');
   const preview = panel.querySelector<HTMLButtonElement>('#manual-planner-inspect-review-action');
@@ -1178,7 +1183,7 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
   const reviewedRows = panel.querySelector<HTMLElement>('#manual-planner-inspect-review-rows');
   const cancel = panel.querySelector<HTMLButtonElement>('#manual-planner-inspect-review-cancel');
   const confirm = panel.querySelector<HTMLButtonElement>('#manual-planner-inspect-review-confirm');
-  if (!chooser || !dismiss || !status || !result || !details || !hoursSummary || !blockSummary ||
+  if (!chooser || !dismiss || !status || !result || !details || !hoursSummary || !blockSummary || !deadlineSummary ||
     !selection || !options || !preview || !reviewPanel || !reviewedRows || !cancel || !confirm) {
     return () => {};
   }
@@ -1189,13 +1194,30 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
   blockTools.setAttribute('aria-label', 'Study block preview pages');
   blockTools.hidden = true;
   blockSummary.after(blockTools);
+  const deadlineTools = document.createElement('div');
+  deadlineTools.setAttribute('role', 'group');
+  deadlineTools.setAttribute('aria-label', 'Deadline preview pages');
+  deadlineTools.hidden = true;
+  options.before(deadlineTools);
   let updateBlockTools = () => {};
+  let updateDeadlineTools = () => {};
 
   let generation = 0;
   let sending = false;
-  let picks: { checked: HTMLInputElement; details: DraftDetails }[] = [];
+  let picks: { ordinal: number; checked: HTMLInputElement; details: DraftDetails }[] = [];
+  let otherPages = new Map<number, DraftDetails>();
   let reviewed: DraftDetails[] | null = null;
-  const selected = () => picks.filter(pick => pick.checked.checked).map(pick => pick.details);
+  // The ordinal belongs only to this loaded copy, never to a title or an ID
+  // in the destination. Preserve selections on pages no longer visible.
+  const selectedRows = () => {
+    const rows = new Map(otherPages);
+    for (const { ordinal, checked, details } of picks) {
+      if (checked.checked) rows.set(ordinal, details);
+      else rows.delete(ordinal);
+    }
+    return [...rows].sort(([one], [two]) => one - two);
+  };
+  const selected = () => selectedRows().map(([, details]) => details);
   const available = () => !panel.hidden && !result.hidden && !selection.hidden && document.visibilityState === 'visible';
   const updateSelection = () => {
     const count = selected().length;
@@ -1208,6 +1230,7 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
     confirm.disabled = true;
     cancel.disabled = true;
     updateBlockTools();
+    updateDeadlineTools();
   };
   const setSending = (pending: boolean) => {
     sending = pending;
@@ -1218,6 +1241,7 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
     cancel.disabled = confirm.disabled;
     updateSelection();
     updateBlockTools();
+    updateDeadlineTools();
   };
   const clear = () => {
     generation++;
@@ -1226,7 +1250,12 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
     result.hidden = true;
     selection.hidden = true;
     picks = [];
+    otherPages = new Map();
     options.replaceChildren();
+    deadlineTools.hidden = true;
+    deadlineTools.className = '';
+    deadlineTools.replaceChildren();
+    updateDeadlineTools = () => {};
     blockTools.hidden = true;
     blockTools.className = '';
     blockTools.replaceChildren();
@@ -1329,17 +1358,63 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
         blockTools.hidden = false;
         updateBlockTools();
       }
-      picks = copy.deadlines.map(({ title, subject, dueDate }, index) => {
-        const details = { title, subject, dueDate };
-        const label = document.createElement('label');
-        const checked = document.createElement('input');
-        checked.type = 'checkbox';
-        label.append(checked, ` ${index + 1}. ${describeDeadline(details)}`);
-        const row = document.createElement('div');
-        row.append(label);
-        options.append(row);
-        return { checked, details };
-      });
+      const drawPicks = (page: typeof first) => {
+        options.replaceChildren();
+        picks = page.copy.deadlines.map(({ title, subject, dueDate }, index) => {
+          const ordinal = page.offset + index;
+          const existing = otherPages.get(ordinal);
+          const details = existing ?? { title, subject, dueDate };
+          const label = document.createElement('label');
+          const checked = document.createElement('input');
+          checked.type = 'checkbox';
+          checked.checked = existing !== undefined;
+          label.append(checked, ` ${ordinal + 1}. ${describeDeadline(details)}`);
+          const row = document.createElement('div');
+          row.append(label);
+          options.append(row);
+          return { ordinal, checked, details };
+        });
+        updateSelection();
+      };
+      drawPicks(first);
+      if (copy.deadlineCount > copy.deadlines.length) {
+        details.drawDeadlines(copy, first.offset);
+        let pageIndex = 0;
+        let page = first;
+        const previous = document.createElement('button');
+        const next = document.createElement('button');
+        previous.textContent = 'Previous deadlines';
+        next.textContent = 'Next deadlines';
+        for (const button of [previous, next]) {
+          button.type = 'button';
+          button.setAttribute('aria-controls', 'manual-planner-inspect-deadlines manual-planner-inspect-options');
+        }
+        updateDeadlineTools = () => {
+          previous.disabled = sending || Boolean(reviewed) || pageIndex === 0;
+          next.disabled = sending || Boolean(reviewed) || page.offset + page.copy.deadlines.length >= copy.deadlineCount;
+        };
+        const go = (event: MouseEvent, button: HTMLButtonElement, step: number) => {
+          if (!event.isTrusted || current !== generation || sending || reviewed || !available() || button.disabled ||
+              !deadlineTools.contains(button) || button.closest('[hidden], [inert]')) return;
+          const target = pages.page(pageIndex + step);
+          if (!target?.copy.deadlines.length) return;
+          const handoff = document.activeElement === button;
+          otherPages = new Map(selectedRows());
+          page = target;
+          pageIndex += step;
+          details.drawDeadlines(target.copy, target.offset);
+          drawPicks(target);
+          updateDeadlineTools();
+          status.textContent = `${deadlineSummary.textContent} ${selected().length} selected. Nothing was saved.`;
+          if (handoff && button.disabled) picks[0]?.checked.focus();
+        };
+        previous.addEventListener('click', event => go(event, previous, -1));
+        next.addEventListener('click', event => go(event, next, 1));
+        deadlineTools.replaceChildren(previous, next);
+        deadlineTools.className = 'draft-controls';
+        deadlineTools.hidden = false;
+        updateDeadlineTools();
+      }
       selection.hidden = picks.length === 0;
       status.textContent = `File preview: ${copy.deadlineCount} deadline(s), ${copy.blockCount} study block(s). Nothing was saved.`;
       result.hidden = false;
@@ -1367,6 +1442,7 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
     confirm.disabled = false;
     cancel.disabled = false;
     updateBlockTools();
+    updateDeadlineTools();
     cancel.focus();
   });
   cancel.addEventListener('click', () => {
