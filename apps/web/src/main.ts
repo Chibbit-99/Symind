@@ -123,7 +123,29 @@ function wireServiceState() {
   return (visible: boolean) => { ownerVisible = visible; show(); };
 }
 
+function wireDeskLocation() {
+  const nav = document.getElementById('desk-nav');
+  const links = document.querySelectorAll<HTMLAnchorElement>('#desk-nav a[href], .desk-view-tabs a[href]');
+  const routes = '#planner, #subjects, #inbox, #activity, #school-goal, #canvas-connection, #calendar-preview';
+  const reflect = () => {
+    // Mirror the CSS's native fragment matching, including nested Subjects.
+    // An unmatched target in the content does not select a destination.
+    const target = document.querySelector('.desk-content :target');
+    const route = target ? target.closest(routes)?.id : 'planner';
+    for (const link of links) {
+      const value = Boolean(nav && !nav.hidden && route && link.hash === `#${route}` && link.getClientRects().length);
+      if (value) {
+        if (link.getAttribute('aria-current') !== 'location') link.setAttribute('aria-current', 'location');
+      } else if (link.hasAttribute('aria-current')) link.removeAttribute('aria-current');
+    }
+  };
+  window.addEventListener('hashchange', reflect);
+  window.addEventListener('resize', reflect);
+  return reflect;
+}
+
 wireAppearance();
+const reflectDeskLocation = wireDeskLocation();
 const showServiceOwner = wireServiceState();
 const focusTimer = wireFocusTimer();
 const planner = wirePlanner(focusTimer.prepareDuration);
@@ -193,6 +215,7 @@ async function ownerAccess() {
     showInbox(signedIn);
     showActivity(signedIn);
     showCanvasToday(signedIn);
+    reflectDeskLocation();
   };
 
   form.addEventListener('submit', async event => {
