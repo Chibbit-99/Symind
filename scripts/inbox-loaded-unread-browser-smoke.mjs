@@ -31,6 +31,19 @@ try {
   const base = new Date('2027-03-10T12:00:00Z').getTime();
   const entry = (id, title, index, readAt, sourceUrl = null) => ({ id, title, createdAt: base - index, readAt, sourceUrl });
   const fresh = entry('synthetic-fresh', 'Synthetic unread <label>', 0, null, 'https://example.test/synthetic-source');
+  const due = { kind: 'date', value: '2027-03-14' };
+  const exactDeadline = { title: 'Current exact Canvas assignment', due, sourceUrl: fresh.sourceUrl };
+  const similarDeadline = { ...exactDeadline, title: 'Different exact link', sourceUrl: fresh.sourceUrl + '?other=1' };
+  const canvasPath = '/api/owner/today/canvas';
+  const canvasSnapshot = { state: 'current', schedule: 'armed', timeZone: 'UTC', lastSuccess: base,
+    nextCheckAt: null, deadlines: [similarDeadline, exactDeadline] };
+  let canvasResponse = canvasSnapshot;
+  const todayCalls = [];
+  await context.route(url => url.origin === origin.origin && url.pathname === canvasPath, route => {
+    todayCalls.push(route.request().method());
+    assert.equal(route.request().method(), 'GET');
+    return route.fulfill({ json: canvasResponse });
+  });
   const pages = new Map([
     [null, { entries: [fresh, entry('read-page-1', 'Synthetic read notice', 1, base)], nextBefore: 'read-page-1' }],
     ['read-page-1', {
@@ -162,6 +175,10 @@ try {
       }
     }
   });
+  const canvasPanel = page.getByRole('region', { name: 'Canvas deadlines', exact: true });
+  const exactTarget = canvasPanel.locator('strong').filter({ hasText: exactDeadline.title });
+  await exactTarget.waitFor();
+  assert.deepEqual(todayCalls, ['GET']);
   await context.setOffline(true);
   await page.getByText('Browser offline', { exact: true }).waitFor();
   const offlineRequests = [];
@@ -217,11 +234,26 @@ try {
   assert.equal(await source.getAttribute('target'), '_blank');
   assert.equal(await source.getAttribute('rel'), 'noopener noreferrer');
   const mark = notice('Synthetic unread <label>').getByRole('button', { name: 'Mark read', exact: true });
+  const findDeadline = notice(fresh.title).getByRole('button', { name: 'Find current Canvas deadline: ' + fresh.title, exact: true });
+  await mark.focus();
+  await page.keyboard.press('Tab');
+  assert.equal(await findDeadline.evaluate(el => el === document.activeElement && el.matches(':focus-visible')), true);
+  await page.keyboard.press('Enter');
+  await page.waitForURL(url => url.hash === '#canvas-today');
+  assert.equal(await exactTarget.evaluate(el => el === document.activeElement), true);
+  assert.equal(await exactTarget.getAttribute('tabindex'), '-1');
+  await page.goBack();
+  await page.waitForURL(url => url.hash === '#inbox');
+  assert.equal(await filter.getAttribute('aria-pressed'), 'true');
+  assert.equal(await search.inputValue(), '');
+  await readBadge(true);
+  assert.equal(await mark.isVisible(), true);
+  assert.deepEqual(todayCalls, ['GET']);
   for (const width of [320, 430]) {
     await page.setViewportSize({ width, height: 780 });
     for (const zoom of [100, 200]) {
       await page.evaluate(value => { document.documentElement.style.fontSize = value + '%'; }, zoom);
-      for (const action of [source, mark]) {
+      for (const action of [source, mark, findDeadline]) {
         assert.equal(await action.evaluate(el => {
           el.scrollIntoView({ block: 'center', inline: 'nearest' });
           const box = el.getBoundingClientRect();
@@ -246,6 +278,36 @@ try {
   assert.deepEqual(offlineRequests, []);
   page.off('request', observeOffline);
   await context.setOffline(false);
+
+  const refreshCanvas = canvasPanel.getByRole('button', { name: 'Refresh from Symind', exact: true });
+  const refreshTo = async (snapshot, statusText) => {
+    canvasResponse = snapshot;
+    await refreshCanvas.press('Enter');
+    await canvasPanel.getByText(statusText, { exact: true }).waitFor();
+  };
+  const noUnique = notice(fresh.title).getByRole('status');
+  const assessRefusal = async () => {
+    await findDeadline.press('Enter');
+    assert.equal(await noUnique.textContent(),
+      'No unique current Canvas deadline for this exact source link. This update was not changed.');
+    assert.equal(new URL(page.url()).hash, '#inbox');
+    assert.equal(await findDeadline.evaluate(el => el === document.activeElement), true);
+    await readBadge(true);
+  };
+  const duplicate = { ...exactDeadline, title: 'Other current row with same exact link' };
+  await refreshTo({ ...canvasSnapshot, deadlines: [exactDeadline, duplicate] }, 'Deadlines from the last successful Canvas sync.');
+  await canvasPanel.getByText(duplicate.title, { exact: true }).waitFor();
+  await assessRefusal();
+  await refreshTo({ ...canvasSnapshot, deadlines: [similarDeadline] }, 'Deadlines from the last successful Canvas sync.');
+  await canvasPanel.getByText(similarDeadline.title, { exact: true }).waitFor();
+  await assessRefusal();
+  await refreshTo({ ...canvasSnapshot, state: 'overdue', deadlines: [exactDeadline] },
+    'The saved Canvas schedule time has passed. Showing the last successful snapshot.');
+  await exactTarget.waitFor();
+  await assessRefusal();
+  assert.deepEqual(todayCalls, ['GET', 'GET', 'GET', 'GET']);
+  assert.deepEqual(inboxCalls, [['get', null]]);
+  assert.deepEqual(await page.evaluate(() => globalThis.inboxFilterStorageCalls), []);
 
   await notice('Synthetic unread <label>').getByRole('button', { name: 'Mark read', exact: true }).press('Enter');
   await inbox.getByText('Update marked read.', { exact: true }).waitFor();
