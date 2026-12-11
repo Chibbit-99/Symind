@@ -11059,13 +11059,17 @@ try {
       { title: 'Synthetic date without source', due: { kind: 'date', value: '2027-03-13' }, sourceUrl: null },
     ] } };
     await read(studyRows, 'Deadlines from the last successful Canvas sync.');
-    const firstPreview = list.getByRole('button', { name: `Preview study time: ${duplicate} · Due 2027-03-12`, exact: true });
-    const secondPreview = list.getByRole('button', { name: `Preview study time: ${duplicate} · Due 2027-03-13`, exact: true });
-    const firstRow = list.locator('li').filter({ has: firstPreview });
-    const secondRow = list.locator('li').filter({ has: secondPreview });
+    const previewNamed = date => ({ name: `Preview study time: ${duplicate} · Due ${date}`, exact: true });
+    const rowFor = date => list.locator('li').filter({ has: todayPage.getByRole('button', previewNamed(date)) });
+    const firstRow = rowFor('2027-03-12');
+    const secondRow = rowFor('2027-03-13');
+    const firstPreview = firstRow.getByRole('button', previewNamed('2027-03-12'));
+    const secondPreview = secondRow.getByRole('button', previewNamed('2027-03-13'));
     const firstResult = firstRow.locator('[data-canvas-study-status]');
     const secondResult = secondRow.locator('[data-canvas-study-status]');
     assert.equal(await list.locator('[data-canvas-study-preview]').count(), 2);
+    assert.equal(await firstRow.count(), 1);
+    assert.equal(await secondRow.count(), 1);
     assert.equal(await firstRow.getByRole('link', { name: 'Open in Canvas' }).getAttribute('href'), `${syntheticSource}-first`);
     assert.equal(await secondRow.getByRole('link', { name: 'Open in Canvas' }).getAttribute('href'), `${syntheticSource}-second`);
     const beforeUnavailable = await getStorage();
