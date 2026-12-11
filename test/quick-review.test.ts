@@ -550,3 +550,40 @@ test('combines two validated local decks in authored order without collapsing du
   assert.equal(combineQuickReviewFiles(first, []), null);
   assert.equal(combineQuickReviewFiles([], second), null);
 });
+
+test('optional authored hint gate survives recall, grading and one missed-card round without changing default or swapped cards', () => {
+  const cards = [{ prompt: 'Prompt A', answer: 'Answer A', hint: 'Hint A' }, { prompt: 'Prompt B', answer: 'Answer B' }];
+  const plain = beginQuickReview(cards);
+  assert.equal(quickReviewView(revealQuickReview(plain))?.kind, 'card');
+  assert.deepEqual(quickReviewView(revealQuickReview(plain)), {
+    kind: 'card', number: 1, total: 2, prompt: 'Prompt A', answer: 'Answer A',
+  });
+  const swapped = beginQuickReview(cards, false, false, 'swapped', undefined, true);
+  assert.deepEqual(quickReviewView(revealQuickReview(swapped)), {
+    kind: 'card', number: 1, total: 2, prompt: 'Answer A', answer: 'Prompt A',
+  });
+
+  const recall = beginQuickReview(cards, true, true, 'as-written', undefined, true);
+  assert.deepEqual(quickReviewView(recall), { kind: 'recall', prompt: 'Prompt A', number: 1, total: 2 });
+  const ready = advanceQuickRecall(advanceQuickRecall(recall));
+  const guided = startQuickFeedback(ready);
+  assert.deepEqual(quickReviewView(guided), {
+    kind: 'card', number: 1, total: 2, prompt: 'Prompt A', requiresHint: true, hasHint: true,
+  });
+  assert.equal(revealQuickReview(guided), guided);
+  assert.equal(scoreQuickReview(guided, 'got'), guided);
+  const hinted = revealQuickReviewHint(guided);
+  assert.deepEqual(quickReviewView(hinted), {
+    kind: 'card', number: 1, total: 2, prompt: 'Prompt A', hasHint: true, hint: 'Hint A',
+  });
+  const direct = scoreQuickReview(revealQuickReview(hinted), 'needs-practice');
+  assert.deepEqual(quickReviewView(revealQuickReview(direct)), {
+    kind: 'card', number: 2, total: 2, prompt: 'Prompt B', answer: 'Answer B',
+  });
+  const done = scoreQuickReview(revealQuickReview(direct), 'got');
+  const retry = retryQuickReview(done);
+  assert.equal(revealQuickReview(retry), retry);
+  const retryDone = scoreQuickReview(revealQuickReview(revealQuickReviewHint(retry)), 'needs-practice');
+  assert.equal(retryQuickReview(retryDone), retryDone);
+  assert.deepEqual(JSON.parse(encodeMissedQuickReviewFile(done) ?? '').cards, [cards[0]]);
+});
