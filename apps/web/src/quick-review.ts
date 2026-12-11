@@ -330,6 +330,28 @@ export function scoreQuickReview(review: Review | null, choice: 'got' | 'needs-p
       ...hintGuide(review.hintFirst), ...(retryQueue ? { retryQueue } : {}) };
 }
 
+// One exact before/after pair, never a history or part of the graded review state.
+export function createQuickRatingUndo() {
+  let receipt: { before: Review; after: Review } | null = null;
+  return {
+    record(review: Review | null, choice: 'got' | 'needs-practice', enabled: boolean) {
+      const scored = scoreQuickReview(review, choice);
+      if (review && scored && scored !== review) receipt = enabled ? { before: review, after: scored } : null;
+      return scored;
+    },
+    appliesTo(review: Review | null) {
+      return Boolean(receipt && receipt.after === review);
+    },
+    undo(review: Review | null) {
+      if (!receipt || receipt.after !== review) return review;
+      const { before } = receipt;
+      receipt = null;
+      return before;
+    },
+    discard() { receipt = null; },
+  };
+}
+
 function missedQuickReviewCards(review: Review | null): Card[] | null {
   if (review?.kind !== 'done' || !review.retryQueue?.length || review.retryQueue.length > MAX_CARDS) return null;
   return review.retryQueue.toSorted((a, b) => a.position - b.position).map(({ card }) => card);
@@ -383,6 +405,7 @@ export function wireQuickReview() {
     if (prompt && answer && hint) structuredInputs.push({ prompt, answer, hint });
   }
   const keepMissed = form?.querySelector<HTMLInputElement>('#quick-review-keep-missed');
+  const ratingUndo = form?.querySelector<HTMLInputElement>('#quick-review-rating-undo');
   const recallFirst = form?.querySelector<HTMLInputElement>('#quick-review-recall-first');
   const hintFirst = form?.querySelector<HTMLInputElement>('#quick-review-hint-first');
   const swap = form?.querySelector<HTMLInputElement>('#quick-review-swap');
@@ -433,7 +456,7 @@ export function wireQuickReview() {
   const discardCopy = copyEditor?.querySelector<HTMLButtonElement>('#quick-review-copy-discard');
   const copyDownload = copyEditor?.querySelector<HTMLAnchorElement>('#quick-review-copy-download');
   if (!panel || !form || !input || !hints || !modeButton || !pastedEditor || !structuredEditor ||
-      structuredInputs.length !== 3 || !keepMissed || !recallFirst || !hintFirst || !swap || !shuffle || !status || !card || !prompt ||
+      structuredInputs.length !== 3 || !keepMissed || !ratingUndo || !recallFirst || !hintFirst || !swap || !shuffle || !status || !card || !prompt ||
       !recallNext || !feedback || !hint || !revealHint || !answer || !reveal || !defer || !scoring || !got ||
       !needsPractice || !clear || !retry || !missedFile || !prepareMissed || !downloadMissed || !missedStatus ||
       !files || !prepareFile || !download || !fileInput || !firstFileLabel || !startFile || !range || !rangeControls || !rangeStatus ||
@@ -500,10 +523,26 @@ export function wireQuickReview() {
   scratchToggle.addEventListener('click', event => {
     if (!event.isTrusted || scratch.closest('[hidden], [inert]') || document.hidden) {
       event.preventDefault();
-    } else if (scratch.open) scratchInput.value = '';
+    } else {
+      retireRatingUndo();
+      if (scratch.open) scratchInput.value = '';
+    }
   });
   window.addEventListener('hashchange', clearScratch);
   let scratchCard: QueuedCard | undefined;
+  const ratings = createQuickRatingUndo();
+  let allowRatingUndo = false;
+  let undoButton: HTMLButtonElement | undefined;
+  const undoNotice = ' Undo last rating is available.';
+  const retireRatingUndo = () => {
+    ratings.discard();
+    undoButton?.remove();
+    undoButton = undefined;
+    const message = status.textContent ?? '';
+    if (message.endsWith(undoNotice)) status.textContent = message.slice(0, -undoNotice.length);
+  };
+  window.addEventListener('hashchange', retireRatingUndo);
+  scratchInput.addEventListener('input', retireRatingUndo);
 
   const questionPreview = document.createElement('details');
   questionPreview.id = 'quick-review-question-preview';
@@ -741,12 +780,14 @@ export function wireQuickReview() {
       hint.value = '';
     }
     keepMissed.checked = false;
+    ratingUndo.checked = false;
     recallFirst.checked = false;
     hintFirst.checked = false;
     swap.checked = false;
     shuffle.checked = false;
   };
   const draw = (deferred = false) => {
+    if (!ratings.appliesTo(review)) retireRatingUndo();
     const view = quickReviewView(review);
     card.hidden = view?.kind !== 'card' && view?.kind !== 'recall';
     recallPrevious.hidden = !canRevisitRecall(review);
@@ -800,6 +841,7 @@ export function wireQuickReview() {
     drawFiles();
   };
   const reset = () => {
+    allowRatingUndo = false;
     review = null;
     clearEditor();
     clearFiles();
@@ -817,6 +859,7 @@ export function wireQuickReview() {
   });
 
   const start = (cards: readonly Card[], authoredOrder = false) => {
+    allowRatingUndo = ratingUndo.checked;
     review = beginQuickReview(cards, keepMissed.checked, recallFirst.checked,
       swap.checked ? 'swapped' : 'as-written', !authoredOrder && shuffle.checked ? Math.random : undefined, hintFirst.checked);
     clearEditor();
@@ -1127,6 +1170,7 @@ export function wireQuickReview() {
   files.addEventListener('toggle', () => { if (!files.open) clearFiles(); });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
+      retireRatingUndo();
       clearScratch();
       clearFiles();
       clearMissedDownload();
@@ -1223,10 +1267,26 @@ export function wireQuickReview() {
   });
   const score = (choice: 'got' | 'needs-practice') => {
     if (panel.hidden) return;
-    const next = scoreQuickReview(review, choice);
+    const next = ratings.record(review, choice, allowRatingUndo && !document.hidden);
     if (next === review) return;
     review = next;
     draw();
+    if (ratings.appliesTo(review)) {
+      undoButton?.remove();
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Undo last rating';
+      button.addEventListener('click', event => {
+        if (!event.isTrusted || undoButton !== button || !panel.contains(button) || document.hidden ||
+            button.closest('[hidden], [inert]') || !ratings.appliesTo(review)) return;
+        review = ratings.undo(review);
+        draw();
+        answer.focus();
+      });
+      undoButton = button;
+      card.after(button);
+      status.textContent += undoNotice;
+    }
     if (review?.kind === 'done') status.focus();
     else prompt.focus();
   };
@@ -1262,6 +1322,7 @@ export function wireQuickReview() {
     if (panel.hidden || retry.disabled) return;
     const next = retryQuickReview(review);
     if (next === review) return;
+    allowRatingUndo = false;
     review = next;
     draw();
     prompt.focus();

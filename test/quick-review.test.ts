@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  addQuickReviewHints, advanceQuickRecall, beginQuickReview, deferQuickReview, encodeMissedQuickReviewFile, encodeQuickReviewFile, parseQuickReview, parseQuickReviewFile,
+  addQuickReviewHints, advanceQuickRecall, beginQuickReview, createQuickRatingUndo, deferQuickReview, encodeMissedQuickReviewFile, encodeQuickReviewFile, parseQuickReview, parseQuickReviewFile,
   parseQuickReviewCsvFile, parseQuickReviewTextFile, parseStructuredQuickReview, quickReviewView, retryQuickReview, revealQuickReview, revealQuickReviewHint, scoreQuickReview,
   combineQuickReviewFiles, previousQuickRecall, quickReviewLineRange, revisitLastQuickRecall, startQuickFeedback, validateEditedQuickReview,
 } from '../apps/web/src/quick-review.ts';
@@ -610,4 +610,39 @@ test('optional authored hint gate survives recall, grading and one missed-card r
   const retryDone = scoreQuickReview(revealQuickReview(revealQuickReviewHint(retry)), 'needs-practice');
   assert.equal(retryQuickReview(retryDone), retryDone);
   assert.deepEqual(JSON.parse(encodeMissedQuickReviewFile(done) ?? '').cards, [cards[0]]);
+});
+
+test('explicit one-step rating correction restores the exact card and prior counts without keeping a history', () => {
+  const cards = [{ prompt: 'Same prompt', answer: 'First answer' }, { prompt: 'Same prompt', answer: 'Second answer' }];
+  const undo = createQuickRatingUndo();
+  const first = revealQuickReview(beginQuickReview(cards, true));
+  const defaultRating = undo.record(first, 'got', false);
+  assert.equal(undo.appliesTo(defaultRating), false);
+  assert.equal(undo.undo(defaultRating), defaultRating);
+
+  const mistake = undo.record(first, 'needs-practice', true);
+  assert.equal(undo.appliesTo(mistake), true);
+  assert.ok(mistake && mistake.kind === 'card');
+  const lookalike = { ...mistake };
+  assert.equal(undo.undo(lookalike), lookalike);
+  assert.equal(undo.appliesTo(mistake), true);
+  assert.equal(undo.undo(mistake), first);
+  assert.equal(undo.appliesTo(mistake), false);
+  assert.equal(undo.undo(mistake), mistake);
+
+  const next = undo.record(first, 'got', true);
+  const second = revealQuickReview(next);
+  assert.equal(undo.appliesTo(second), false);
+  undo.discard();
+  assert.equal(undo.appliesTo(next), false);
+  const done = undo.record(second, 'needs-practice', true);
+  assert.deepEqual(quickReviewView(done), { kind: 'done', total: 2, got: 1, needsPractice: 1, canRetry: true });
+  assert.deepEqual(parseQuickReviewFile(new TextEncoder().encode(encodeMissedQuickReviewFile(done) ?? '')), [cards[1]]);
+  assert.equal(undo.undo(done), second);
+  const corrected = undo.record(second, 'got', true);
+  assert.deepEqual(quickReviewView(corrected), { kind: 'done', total: 2, got: 2, needsPractice: 0 });
+  assert.equal(retryQuickReview(corrected), corrected);
+  assert.equal(encodeMissedQuickReviewFile(corrected), null);
+  undo.discard();
+  assert.equal(undo.undo(corrected), corrected);
 });
