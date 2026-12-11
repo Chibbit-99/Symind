@@ -313,7 +313,7 @@ export function explainManualWeekShortfalls(
   return notes;
 }
 
-export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
+export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek, findSavedBlock: (block: StudyBlock) => string) {
   const form = panel.querySelector<HTMLFormElement>('#manual-week-form');
   const fieldset = form?.querySelector('fieldset');
   const choices = form?.querySelector<HTMLElement>('#manual-week-choices');
@@ -363,6 +363,19 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
   keptStatus.setAttribute('role', 'status');
   keptStatus.hidden = true;
   results.after(keptStatus);
+  const savedList = document.createElement('ul');
+  savedList.id = 'manual-week-saved-sessions';
+  savedList.setAttribute('aria-label', 'Study sessions just saved in this browser');
+  savedList.hidden = true;
+  const savedStatus = document.createElement('p');
+  savedStatus.id = 'manual-week-saved-status';
+  savedStatus.setAttribute('role', 'status');
+  keptStatus.after(savedList, savedStatus);
+  const clearSaved = () => {
+    savedList.hidden = true;
+    savedList.replaceChildren();
+    savedStatus.textContent = '';
+  };
   const exclusionNotice = document.createElement('div');
   exclusionNotice.hidden = true;
   const exclusionText = document.createElement('p');
@@ -495,6 +508,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     updateReview();
   };
   const clearResult = (message = '') => {
+    clearSaved();
     shown = null;
     keepRows = [];
     hideExplanation();
@@ -634,6 +648,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     event.preventDefault();
     if (panel.hidden || fieldset.disabled || pending || !tasks || !hours || !blocks ||
         document.visibilityState !== 'visible') return;
+    clearSaved();
     const now = new Date();
     const liveExclusions = exclusions.filter(value => value.isCurrent(now));
     if (liveExclusions.length !== exclusions.length) {
@@ -788,6 +803,24 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
       if (pending !== token || panel.hidden || document.visibilityState !== 'visible') return;
       if (result === 'added') {
         clearResult(`Added ${sessions.length} manual study block(s) in this browser. No calendar was changed.`);
+        savedList.replaceChildren(...sessions.map(({ block }) => {
+          const row = document.createElement('li');
+          const description = `${block.title} · ${block.day} · ${block.start}–${block.end}`;
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = 'Find in Study Blocks';
+          button.setAttribute('aria-label', `Find saved session in Study Blocks: ${description}`);
+          button.setAttribute('aria-describedby', savedStatus.id);
+          button.addEventListener('click', event => {
+            if (!event.isTrusted || panel.hidden || pending || savedList.hidden ||
+                document.visibilityState !== 'visible' || !savedList.contains(button) ||
+                button.closest('[hidden], [inert]')) return;
+            savedStatus.textContent = findSavedBlock(block);
+          });
+          row.append(description, ' ', button);
+          return row;
+        }));
+        savedList.hidden = false;
       } else if (result === 'blocked') {
         closeReview();
         status.textContent = 'Finish or cancel other planner edits, then review again. Nothing was added.';
