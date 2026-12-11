@@ -36,6 +36,12 @@ export function encodeQuickReviewFile(cards: readonly Card[]): string {
     hint === undefined ? { prompt, answer } : { prompt, answer, hint }) }) + '\n';
 }
 
+export function encodeQuickReviewQuestions(cards: readonly Card[]): string | null {
+  if (!cards.length || cards.length > MAX_CARDS ||
+      cards.some(({ prompt }) => !prompt.trim() || !validReviewField(prompt))) return null;
+  return cards.map(({ prompt }, index) => `${index + 1}. ${prompt}`).join('\n') + '\n';
+}
+
 export function parseQuickReviewFile(bytes: Uint8Array): readonly Card[] | null {
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_REVIEW_FILE_BYTES) return null;
   try {
@@ -553,7 +559,21 @@ export function wireQuickReview() {
   questionList.setAttribute('aria-label', 'Selected questions in file order');
   const questionHelp = document.createElement('p');
   questionHelp.textContent = 'Uncheck any card you want to skip in this review.';
-  questionPreview.append(questionSummary, questionHelp, questionList);
+  const prepareQuestions = document.createElement('button');
+  prepareQuestions.type = 'button';
+  prepareQuestions.textContent = 'Prepare questions-only text';
+  prepareQuestions.disabled = true;
+  const downloadQuestions = document.createElement('a');
+  downloadQuestions.className = 'desk-quiet-link';
+  downloadQuestions.textContent = 'Download questions-only text';
+  downloadQuestions.download = 'symind-review-questions.txt';
+  downloadQuestions.hidden = true;
+  const sheetStatus = document.createElement('p');
+  sheetStatus.setAttribute('role', 'status');
+  const sheetControls = document.createElement('div');
+  sheetControls.className = 'draft-controls';
+  sheetControls.append(prepareQuestions, downloadQuestions);
+  questionPreview.append(questionSummary, questionHelp, questionList, sheetControls, sheetStatus);
   // Preserve the established last-card → Start file review keyboard order.
   startFile.after(questionPreview);
 
@@ -610,7 +630,31 @@ export function wireQuickReview() {
       selected.length ? `${selected.length} of ${count} cards selected.` : 'No cards selected. Keep at least one card to start.';
     if (rangeStatus.textContent !== message) rangeStatus.textContent = message;
   };
+  type QuestionSheet = { source: LocalReview; picks: { card: Card; position: number }[] };
+  let preparedQuestions: (QuestionSheet & { url: string }) | null = null;
+  const clearQuestionSheet = () => {
+    if (preparedQuestions) URL.revokeObjectURL(preparedQuestions.url);
+    preparedQuestions = null;
+    downloadQuestions.removeAttribute('href');
+    downloadQuestions.hidden = true;
+    sheetStatus.textContent = '';
+  };
+  const questionSheetSelection = (): QuestionSheet | null => {
+    const source = imported;
+    if (!source || !rangeInputs || !fileToolsAvailable() || pairing() || swap.checked ||
+        !editorClean() || editingCopy() || !files.contains(questionPreview) || !questionPreview.open ||
+        questionPreview.closest('[hidden], [inert]')) return null;
+    const range = selectedFileRange();
+    if (!range) return null;
+    const picks = range.cards.flatMap((card, index) => {
+      const position = range.first + index;
+      return skippedFileCards.has(position) ? [] : [{ card, position }];
+    });
+    return picks.length ? { source, picks } : null;
+  };
   const clearQuestionPreview = () => {
+    clearQuestionSheet();
+    prepareQuestions.disabled = true;
     questionPreview.hidden = true;
     questionPreview.open = false;
     questionList.replaceChildren();
@@ -624,6 +668,8 @@ export function wireQuickReview() {
       return;
     }
     questionPreview.hidden = false;
+    clearQuestionSheet();
+    prepareQuestions.disabled = !questionSheetSelection();
     if (!questionPreview.open) { questionList.replaceChildren(); return; }
     questionList.start = selection.first + 1;
     questionList.replaceChildren(...selection.cards.map((card, index) => {
@@ -645,6 +691,8 @@ export function wireQuickReview() {
         if (keep.checked) skippedFileCards.delete(position);
         else skippedFileCards.add(position);
         reflectFileSelection(selectedFileCards(current));
+        clearQuestionSheet();
+        prepareQuestions.disabled = !questionSheetSelection();
       });
       label.append(keep, card.prompt);
       row.append(label);
@@ -1099,6 +1147,36 @@ export function wireQuickReview() {
         !rangeInputs || !selectedFileRange()) event.preventDefault();
   });
   questionPreview.addEventListener('toggle', () => drawQuestionPreview());
+  window.addEventListener('hashchange', clearQuestionSheet);
+  prepareQuestions.addEventListener('click', event => {
+    if (!event.isTrusted || prepareQuestions.disabled) return;
+    const selection = questionSheetSelection();
+    if (!selection) return;
+    clearQuestionSheet();
+    const text = encodeQuickReviewQuestions(selection.picks.map(({ card }) => card));
+    if (text === null) return;
+    try {
+      const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+      preparedQuestions = { ...selection, url };
+      downloadQuestions.href = url;
+      downloadQuestions.hidden = false;
+      sheetStatus.textContent = 'Selected prompts only. No answer or hint fields are included. Nothing was downloaded.';
+      downloadQuestions.focus();
+    } catch {
+      clearQuestionSheet();
+      sheetStatus.textContent = 'Could not prepare the questions-only text. Nothing was downloaded.';
+    }
+  });
+  downloadQuestions.addEventListener('click', event => {
+    const current = questionSheetSelection();
+    const prepared = preparedQuestions;
+    if (event.isTrusted && current && prepared && !downloadQuestions.hidden &&
+        downloadQuestions.getAttribute('href') === prepared.url && current.source === prepared.source &&
+        current.picks.length === prepared.picks.length && current.picks.every(({ card, position }, index) =>
+          prepared.picks[index]?.card === card && prepared.picks[index]?.position === position)) return;
+    event.preventDefault();
+    clearQuestionSheet();
+  });
   swap.addEventListener('change', () => drawQuestionPreview());
   startFile.addEventListener('click', () => {
     if (!fileToolsAvailable() || !editorClean() || editingCopy() || loading || pairing() || startFile.disabled) return;
