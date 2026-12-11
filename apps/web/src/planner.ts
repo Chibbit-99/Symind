@@ -6,7 +6,8 @@ import type { ManualRestoreDestination } from './planner-store.ts';
 import type { DraftChange, DraftDetails, DraftTask, ReviewedSubjectRename, StudyBlock, StudyBlockChange, StudyHours } from './planner-store.ts';
 import type { SavedFileDeadlineScope } from './calendar.ts';
 import { MAX_FOCUS_MINUTES } from './focus-timer.ts';
-import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS } from './manual-deadline-ics.ts';
+import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS, prepareStudyBlockCalendar,
+  studyBlockCalendarTimes } from './manual-deadline-ics.ts';
 import { nextStudyAction } from './next-study-action.ts';
 import { wireDeadlinePrepPlan, wireManualStudyWeek, previewCanvasDateStudySlot, wireStudySlot } from './study-slot.ts';
 import type { CanvasDateStudyPreview, ReviewedCalendarExclusion, TemporaryCalendarConflict } from './study-slot.ts';
@@ -170,6 +171,32 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     !copyDate || !copyCount || !copySingle || !previewCopies || !weeklyCopy || !weeklyDates ||
     !confirmWeeklyCopy || !cancelCopy || !status || !content || !filter || !filterStatus) return null;
 
+  const exportReview = document.createElement('section');
+  exportReview.id = 'study-block-calendar-review';
+  exportReview.setAttribute('aria-label', 'Review the study block calendar file');
+  const exportDetails = document.createElement('p');
+  const exportHelp = document.createElement('p');
+  exportHelp.textContent = 'This file contains the title and times for one event. Nothing is sent to a calendar.';
+  const exportDownload = document.createElement('a');
+  exportDownload.id = 'study-block-calendar-download';
+  exportDownload.textContent = 'Download study block calendar file';
+  exportDownload.download = 'symind-study-block.ics';
+  const exportCancel = document.createElement('button');
+  exportCancel.type = 'button';
+  exportCancel.textContent = 'Discard study block calendar file';
+  exportReview.append(exportDetails, exportHelp, exportDownload, ' ', exportCancel);
+  exportReview.hidden = true;
+  content.before(exportReview);
+  let exporting: { block: StudyBlock; control: HTMLButtonElement; url: string;
+    times: NonNullable<ReturnType<typeof studyBlockCalendarTimes>> } | null = null;
+  const clearExport = () => {
+    if (exporting) URL.revokeObjectURL(exporting.url);
+    exporting = null;
+    exportDownload.removeAttribute('href');
+    exportDetails.textContent = '';
+    exportReview.hidden = true;
+  };
+
   const undoControl = document.createElement('button');
   undoControl.type = 'button';
   undoControl.textContent = 'Undo last study block removal';
@@ -203,6 +230,31 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   const syncFilter = () => { filter.disabled = !db || busy || restoring || editing !== null || copySource !== null; };
   const rowCurrent = (control: HTMLButtonElement) => db !== null && !restoring && !panel.hidden &&
     document.visibilityState === 'visible' && content.contains(control) && !control.closest('[hidden], [inert]');
+  const canExport = (block: StudyBlock, control: HTMLButtonElement) => !busy && !editing && !copySource &&
+    rowCurrent(control) && loaded.includes(block) && (scope === 'all' || shownDay === localDay(new Date()));
+  exportDownload.addEventListener('click', event => {
+    const current = exporting;
+    if (!event.isTrusted || !current || exportReview.hidden || exportDownload.href !== current.url ||
+        !canExport(current.block, current.control)) {
+      event.preventDefault();
+      if (event.isTrusted) clearExport();
+      return;
+    }
+    const { times } = current;
+    const currentTimes = studyBlockCalendarTimes(current.block);
+    if (currentTimes?.start !== times.start || currentTimes.end !== times.end || currentTimes.timeZone !== times.timeZone) {
+      event.preventDefault();
+      clearExport();
+      status.textContent = 'The local time zone changed. Prepare the calendar file again.';
+      if (rowCurrent(current.control)) current.control.focus();
+    }
+  });
+  exportCancel.addEventListener('click', event => {
+    const current = exporting;
+    if (!event.isTrusted || !current || exportReview.hidden || panel.hidden || document.visibilityState !== 'visible') return;
+    clearExport();
+    if (rowCurrent(current.control)) current.control.focus();
+  });
   type WeeklyCopyReview = { source: StudyBlock; days: string[]; count: string };
   let weeklyReview: WeeklyCopyReview | null = null;
   const clearWeeklyCopy = () => {
@@ -256,6 +308,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       return;
     }
     clearUndo();
+    clearExport();
     copySource = { ...block };
     copyDetails.textContent = describe(block);
     copyForm.hidden = false;
@@ -274,6 +327,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       return;
     }
     clearUndo();
+    clearExport();
     editing = block;
     editTitle.value = block.title;
     editDay.value = block.day;
@@ -289,6 +343,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     ? Number(time.slice(0, 2)) * 60 + Number(time.slice(3))
     : Number.NaN;
   const draw = (blocks: StudyBlock[]) => {
+    clearExport();
     loaded = blocks;
     displayedTitles.clear();
     const ordered = orderedStudyBlocks(blocks);
@@ -365,6 +420,33 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
         });
         controls.append(focus);
       }
+      const calendar = document.createElement('button');
+      calendar.type = 'button';
+      calendar.textContent = 'Prepare calendar file';
+      calendar.setAttribute('aria-label', `Prepare calendar file: ${detail.textContent}`);
+      calendar.addEventListener('click', event => {
+        if (!event.isTrusted || !canExport(block, calendar)) return;
+        clearExport();
+        try {
+          const prepared = prepareStudyBlockCalendar(block, new Date());
+          if (!prepared) {
+            status.textContent = 'This time cannot be exported unambiguously in the browser’s current time zone.';
+            return;
+          }
+          const { times, file } = prepared;
+          const url = URL.createObjectURL(new Blob([file], { type: 'text/calendar;charset=utf-8' }));
+          exporting = { block, control: calendar, url, times };
+          exportDetails.textContent = `${describe(block)} · ${times.timeZone}`;
+          exportDownload.href = url;
+          exportReview.hidden = false;
+          status.textContent = '';
+          exportCancel.focus();
+        } catch {
+          clearExport();
+          status.textContent = 'Could not prepare the calendar file. Nothing was downloaded.';
+        }
+      });
+      controls.append(calendar);
       row.append(controls);
       list.append(row);
     }
@@ -392,6 +474,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   const apply = async (change: StudyBlockChange, removeControl?: HTMLButtonElement) => {
     const mayWrite = change.kind === 'remove' || change.kind === 'undo-remove' ? change.mayWrite : () => true;
     if (!db || busy || restoring || panel.hidden || copySource || !mayWrite()) return;
+    clearExport();
     const wasUndoFocused = change.kind === 'undo-remove' && document.activeElement === undoControl;
     const undoFocusUnchanged = () => wasUndoFocused &&
       (document.activeElement === undoControl || document.activeElement === document.body);
@@ -594,12 +677,13 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') { refreshDateView(); return; }
     clearUndo();
+    clearExport();
     if (!copySource) return;
     closeCopy();
     if (!busy) status.textContent = 'Copy review closed when this tab was hidden. Nothing was copied.';
   });
 
-  window.addEventListener('pagehide', clearUndo);
+  window.addEventListener('pagehide', () => { clearUndo(); clearExport(); });
 
   editForm.addEventListener('submit', event => {
     event.preventDefault();
@@ -660,7 +744,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     restoreReady: () => db !== null && !fieldset.disabled && !busy && !restoring,
     dirty: blockDraftDirty,
     lockRestore(locked: boolean) {
-      if (locked) clearUndo();
+      if (locked) { clearUndo(); clearExport(); }
       restoring = locked;
       fieldset.disabled = locked || !db || busy || copySource !== null;
       syncFilter();
@@ -694,6 +778,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     },
     reset() {
       clearUndo();
+      clearExport();
       session++;
       db = null;
       busy = false;

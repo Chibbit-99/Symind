@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS, newCalendarMarkerUid } from '../apps/web/src/manual-deadline-ics.ts';
+import { execFileSync } from 'node:child_process';
+import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS, newCalendarMarkerUid, prepareStudyBlockCalendar } from '../apps/web/src/manual-deadline-ics.ts';
 import { previewCalendar } from '../packages/shared/src/calendar.ts';
 
 const now = new Date('2027-03-10T11:12:13.456+13:00');
@@ -53,4 +54,40 @@ test('bounds counts, validates real dates and text, refuses duplicate/invalid UI
   const once = fixtureIds()();
   assert.throws(() => buildManualDeadlineIcs([marker, marker], now, () => once));
   assert.match(newCalendarMarkerUid(), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+});
+
+test('one study block round trips as an exact timed event and never carries planner identity', () => {
+  const block = { title: 'Synthetic, study; 名 \\ text', id: 'private-planner-key',
+    day: '2027-03-12', start: '09:00', end: '09:30', note: 'discard this note' };
+  const prepared = prepareStudyBlockCalendar(block, now, fixtureIds());
+  assert.ok(prepared);
+  assert.match(prepared.file, /TRANSP:OPAQUE\r\n/);
+  assert.doesNotMatch(prepared.file, /private-planner-key|discard this note|DESCRIPTION|URL|ATTENDEE/);
+  const [event] = previewCalendar(encoder.encode(prepared.file)).items;
+  assert.ok(event?.explicitUtcEnd);
+  assert.equal(event.title, block.title);
+  assert.equal(event.when.value, new Date(prepared.times.start).toISOString());
+  assert.equal(event.explicitUtcEnd.value, new Date(prepared.times.end).toISOString());
+  assert.equal(prepared.times.end - prepared.times.start, 30 * 60_000);
+  assert.equal(prepareStudyBlockCalendar({ ...block, end: '08:00' }, now, fixtureIds()), null);
+  assert.equal(prepareStudyBlockCalendar(block, new Date('invalid'), fixtureIds()), null);
+  assert.equal(prepareStudyBlockCalendar(block, now, () => 'internal-id'), null);
+});
+
+test('study block export converts named device time and refuses DST folds, gaps and changing elapsed lengths', () => {
+  const script = `
+    import assert from 'node:assert/strict';
+    import { studyBlockCalendarTimes as times } from './apps/web/src/manual-deadline-ics.ts';
+    const block = { title:'Synthetic study session', day: '2027-03-12', start: '09:00', end: '09:30' };
+    const result = times(block);
+    assert.equal(result.timeZone, 'America/Los_Angeles');
+    assert.equal(new Date(result.start).toISOString(), '2027-03-12T17:00:00.000Z');
+    assert.equal(new Date(result.end).toISOString(), '2027-03-12T17:30:00.000Z');
+    assert.equal(times({ ...block, day: '2027-03-14', start: '02:10', end: '03:30' }), null);
+    assert.equal(times({ ...block, day: '2027-11-07', start: '01:10', end: '02:30' }), null);
+    assert.equal(times({ ...block, day: '2027-03-14', start: '01:10', end: '03:30' }), null);
+  `;
+  execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, TZ: 'America/Los_Angeles' }, timeout: 5000,
+  });
 });

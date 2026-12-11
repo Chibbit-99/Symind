@@ -1,4 +1,6 @@
-import { isLocalDay } from './planner-store.ts';
+import { isLocalDay, localDay, validateStudyHours } from './planner-store.ts';
+import type { StudyBlock } from './planner-store.ts';
+import { checkedInstant } from './study-slot.ts';
 
 export const MAX_DEADLINES_PER_ICS = 10;
 export type CalendarMarker = { title: string; dueDate: string };
@@ -63,4 +65,42 @@ export function buildManualDeadlineIcs(
   }
   calendar.push('END:VCALENDAR', '');
   return calendar.map(fold).join('\r\n');
+}
+
+type CalendarStudyBlock = Pick<StudyBlock, 'title' | 'day' | 'start' | 'end'>;
+type CalendarStudyTimes = Readonly<{ start: number; end: number; timeZone: string }>;
+
+export function studyBlockCalendarTimes(input: CalendarStudyBlock): CalendarStudyTimes | null {
+  try {
+    const { day } = input;
+    if (!isLocalDay(day)) return null;
+    const { start, end } = validateStudyHours(input);
+    const noon = new Date(day + 'T12:00:00');
+    if (localDay(noon) !== day) return null;
+    const offset = new Date(localDay(noon, 1) + 'T12:00:00').getTimezoneOffset();
+    const minute = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
+    const first = checkedInstant(day, minute(start), offset);
+    const last = checkedInstant(day, minute(end), offset);
+    if (first === null || last === null || last - first !== (minute(end) - minute(start)) * 60_000) return null;
+    return { start: first, end: last, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
+  } catch { return null; }
+}
+
+export function prepareStudyBlockCalendar(
+  block: CalendarStudyBlock, preparedAt: Date, makeUid: () => string = newCalendarMarkerUid,
+) {
+  const times = studyBlockCalendarTimes(block);
+  if (!times || !isCalendarMarker({ title: block.title, dueDate: block.day }) || !Number.isFinite(preparedAt.getTime())) return null;
+  const stamp = (date: Date) => date.toISOString().slice(0, 19).replace(/[-:]/g, '') + 'Z';
+  const start = new Date(times.start);
+  const end = new Date(times.end);
+  const dates = [preparedAt, start, end];
+  if (dates.some(date => date.getUTCFullYear() < 1000 || date.getUTCFullYear() > 9999)) return null;
+  const uid = makeUid();
+  if (!uidPattern.test(uid)) return null;
+  return { times, file: ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Symind//Manual study block//EN',
+    'BEGIN:VEVENT', 'UID:' + uid, 'DTSTAMP:' + stamp(preparedAt), 'DTSTART:' + stamp(start),
+    'DTEND:' + stamp(end), 'TRANSP:OPAQUE', 'SUMMARY:' + escaped(block.title),
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].map(fold).join('\r\n') };
 }
