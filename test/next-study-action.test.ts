@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { nextStudyAction } from '../apps/web/src/next-study-action.ts';
+import { execFileSync } from 'node:child_process';
+import { nextStudyAction, remainingBlockFocusMinutes } from '../apps/web/src/next-study-action.ts';
 import type { DraftTask, StudyBlock } from '../apps/web/src/planner-store.ts';
 
 const day = '2027-03-14';
@@ -64,4 +65,30 @@ test('only the next seven local dates count, with timed plans preferred over sam
     { kind: 'deadline', timing: 'upcoming', task: first });
   assert.deepEqual(nextStudyAction([beyond], [expired, outside], at('2027-03-15')),
     { kind: 'block', timing: 'upcoming', block: outside });
+});
+
+test('remaining Focus duration floors actual unelapsed time and respects the timer limits', () => {
+  const date = '2027-03-15';
+  const reviewed = block('synthetic', '09:00', '13:00', date);
+  assert.equal(remainingBlockFocusMinutes(reviewed, at(date, '08:59')), null);
+  assert.equal(remainingBlockFocusMinutes(reviewed, at(date, '10:59')), null);
+  assert.equal(remainingBlockFocusMinutes(reviewed, at(date, '11:00')), 120);
+  assert.equal(remainingBlockFocusMinutes(reviewed, new Date(date + 'T12:37:01')), 22);
+  assert.equal(remainingBlockFocusMinutes(reviewed, at(date, '12:59')), 1);
+  assert.equal(remainingBlockFocusMinutes(reviewed, new Date(date + 'T12:59:00.001')), null);
+  assert.equal(remainingBlockFocusMinutes(reviewed, at(date, '13:00')), null);
+  assert.equal(remainingBlockFocusMinutes(reviewed, new Date(NaN)), null);
+});
+
+test('focus handoff refuses repeated or missing hours rather than presenting a misleading duration', () => {
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { remainingBlockFocusMinutes } from './apps/web/src/next-study-action.ts';
+    const read = (day, start, end, at) => remainingBlockFocusMinutes(
+      { id: 'synthetic', title: 'Clock test', day, start, end }, new Date(at));
+    assert.equal(read('2027-03-14', '01:30', '03:10', '2027-03-14T09:40:00Z'), null);
+    assert.equal(read('2027-11-07', '00:30', '02:30', '2027-11-07T09:30:00Z'), null);
+    assert.equal(read('2027-11-07', '01:15', '01:45', '2027-11-07T09:30:00Z'), null);
+    assert.equal(read('2027-03-14', '03:10', '04:00', '2027-03-14T10:20:00Z'), 40);
+  `], { env: { ...process.env, TZ: 'America/Los_Angeles' }, timeout: 5000 });
 });
