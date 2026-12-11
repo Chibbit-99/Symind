@@ -65,6 +65,7 @@ async function exercise() {
   // Test-only chooser adapter. The staged archive window still owns the
   // sandbox, bundled renderer, native sender validation, IPC and storage worker.
   let owner;
+  const pickerOutcomes = [];
   const live = () => {
     assert(owner && !owner.isDestroyed());
     return owner;
@@ -79,10 +80,14 @@ async function exercise() {
         properties: ['openFile', 'dontAddToRecent'],
       });
       live();
-      if (canceled) return null;
+      if (canceled) {
+        pickerOutcomes.push('open-cancelled');
+        return null;
+      }
       assert.equal(filePaths.length, 1);
       const picked = await disposableExportSelection(source, filePaths[0]);
       assert((await lstat(picked)).isFile() && await realpath(picked) === picked);
+      pickerOutcomes.push('open-selected');
       return picked;
     },
     async saveFile({ title, detail, suggestedName, extensions }) {
@@ -94,7 +99,13 @@ async function exercise() {
         filters: [{ name: 'Symind files', extensions }], properties: ['dontAddToRecent'],
       });
       live();
-      return canceled ? null : disposableExportSelection(destination, filePath);
+      if (canceled) {
+        pickerOutcomes.push('save-cancelled');
+        return null;
+      }
+      const picked = await disposableExportSelection(destination, filePath);
+      pickerOutcomes.push('save-selected');
+      return picked;
     },
   } });
   try {
@@ -105,7 +116,15 @@ async function exercise() {
     assert(parent > 0 && (native.length === 4 || native.readUInt32LE(4) === 0));
     const run = async (marker, status) => {
       await writeFile(join(root, marker), String(parent), { flag: 'wx', mode: 0o600 });
-      await owner.webContents.executeJavaScript("document.querySelector('[data-command=restore-json]').click()");
+      const started = await owner.webContents.executeJavaScript(`
+        (() => {
+          const button = document.querySelector('[data-command=restore-json]');
+          if (button.disabled || button.hasAttribute('aria-disabled')) throw new Error('Recovery is not ready.');
+          button.click();
+          return document.querySelector('#archive-status').textContent;
+        })()
+      `);
+      assert.equal(started, 'Recovering notes…');
       for (let i = 0; i < 200; i++) {
         const current = await owner.webContents.executeJavaScript("document.querySelector('#archive-status').textContent");
         if (current === status) return;
@@ -116,12 +135,21 @@ async function exercise() {
     };
     phase = 'cancelling the parented native JSON Open dialog';
     await run('gtk-cancel-ready', 'Cancelled. No changes were made.');
+    assert.deepEqual(pickerOutcomes, ['open-cancelled']);
     assert.deepEqual(await readdir(dirname(destination)), []);
     assert.deepEqual(await readFile(currentPath), original);
     assert.deepEqual(await readFile(source), portable);
     console.log('Real GTK JSON source chooser cancelled without changing either input or writing recovery output.');
-    phase = 'opening the exact JSON and saving an exclusive new SQLite archive';
+    phase = 'opening the exact JSON and cancelling the parented native Save dialog';
+    await run('gtk-cancel-save-ready', 'Cancelled. No changes were made.');
+    assert.deepEqual(pickerOutcomes, ['open-cancelled', 'open-selected', 'save-cancelled']);
+    assert.deepEqual(await readdir(dirname(destination)), []);
+    assert.deepEqual(await readFile(currentPath), original);
+    assert.deepEqual(await readFile(source), portable);
+    console.log('Real GTK JSON destination chooser cancelled after selecting a valid source; no output or input changes.');
+    phase = 'opening the exact JSON again and saving an exclusive new SQLite archive';
     await run('gtk-open-ready', 'Recovered 1 note to a separate archive. Your current archive is unchanged.');
+    assert.deepEqual(pickerOutcomes, ['open-cancelled', 'open-selected', 'save-cancelled', 'open-selected', 'save-selected']);
     assert.deepEqual(await readdir(dirname(destination)), [basename(destination)]);
     assert((await lstat(destination)).isFile() && await realpath(destination) === destination);
     const restored = openStudyStore(destination, { readOnly: true });

@@ -187,8 +187,9 @@ def drive(root, pid, scenario):
                 raise RuntimeError("The synthetic path is unsupported by this private X11 test keyboard.")
         return path
 
-    def drive_recovery(exclude=None, expected_parent=None):
-        parent = wait_for(lambda: parent_from("gtk-open-ready"), lambda: "waiting for the trusted GTK recovery marker")
+    def drive_recovery(exclude=None, expected_parent=None, cancel_save=False):
+        marker = "gtk-cancel-save-ready" if cancel_save else "gtk-open-ready"
+        parent = wait_for(lambda: parent_from(marker), lambda: "waiting for the trusted GTK recovery marker")
         if expected_parent is not None and parent != expected_parent:
             raise RuntimeError("The GTK JSON recovery parent changed after cancellation.")
 
@@ -226,6 +227,12 @@ def drive(root, pid, scenario):
                 raise RuntimeError("The verified GTK recovery destination chooser changed before input.")
             input_to(destination, keys, modifier)
 
+        if cancel_save:
+            destination_input([b"Escape"])
+            wait_for(lambda: save_dialog() is None, lambda: "waiting for the GTK recovery destination to cancel")
+            print("Cancelled the verified GTK recovery destination dialog with Escape.", flush=True)
+            return source_window
+
         destination_input([b"n"], b"Alt_L")
         destination_input([b"a"], b"Control_L")
         destination_input(location_keys("native-recovered.sqlite"))
@@ -241,7 +248,8 @@ def drive(root, pid, scenario):
                 raise RuntimeError("The verified GTK JSON recovery source chooser changed before cancellation.")
             input_to(first, [b"Escape"])
             wait_for(lambda: chooser(parent) != first, lambda: "waiting for the verified JSON source cancellation")
-            drive_recovery(exclude=first, expected_parent=parent)
+            cancelled_source = drive_recovery(exclude=first, expected_parent=parent, cancel_save=True)
+            drive_recovery(exclude=cancelled_source, expected_parent=parent)
             return
         if scenario == "restore":
             drive_recovery()
