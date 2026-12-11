@@ -252,7 +252,8 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
 
 type ShelfStore = Pick<Awaited<ReturnType<typeof openDraftStore>>, 'readSavedSubjects' | 'changeSavedSubjects'>;
 
-export function wireSubjectShelf(panel: HTMLElement, store: () => ShelfStore | null, prepare: (name: string) => string) {
+export function wireSubjectShelf(panel: HTMLElement, store: () => ShelfStore | null, prepare: (name: string) => string,
+  loadedDeadlineNames: () => readonly string[]) {
   const section = panel.querySelector('#subjects');
   if (!section) return null;
   const button = (text: string) => {
@@ -282,22 +283,76 @@ export function wireSubjectShelf(panel: HTMLElement, store: () => ShelfStore | n
   const add = button('Save name');
   add.type = 'submit';
   form.append(label, ' ', input, ' ', add);
+  const reuse = document.createElement('div');
+  const reuseLabel = document.createElement('label');
+  const choice = document.createElement('select');
+  choice.id = 'subject-shelf-deadline-name';
+  choice.style.maxWidth = '100%';
+  reuseLabel.htmlFor = choice.id;
+  reuseLabel.textContent = 'Subject from loaded deadlines';
+  const choose = button('Fill name');
+  reuse.append(reuseLabel, ' ', choice, ' ', choose);
   const status = document.createElement('p');
   status.setAttribute('role', 'status');
   const list = document.createElement('ul');
-  shelf.append(help, form, status, list);
+  shelf.append(help, reuse, form, status, list);
   section.append(toggle, shelf);
 
   let generation = 0;
   let busy = false;
   let names: SavedSubject[] = [];
-  const visible = (control: HTMLElement) => panel.contains(control) &&
+  const visible = (control: HTMLElement) => panel.contains(control) && section.contains(control) &&
     !control.closest('[hidden], [inert]') && document.visibilityState === 'visible';
+  const canReuse = (name: string) => savedSubjectName(name) === name && !names.some(row => row.name === name);
+  const currentDeadlineNames = () => [...new Set(loadedDeadlineNames().filter(canReuse))]
+    .sort((a, b) => a.localeCompare(b) || (a === b ? 0 : a < b ? -1 : 1));
+  const clearDeadlineNames = () => {
+    reuse.hidden = true;
+    choice.replaceChildren();
+    choose.disabled = true;
+  };
+  const refreshDeadlineNames = () => {
+    if (shelf.hidden || form.hidden || !store()) return;
+    const choices = currentDeadlineNames();
+    if (choices.length === 0) { clearDeadlineNames(); return; }
+    if (choice.options.length === choices.length + 1 &&
+        choices.every((name, index) => choice.options[index + 1]?.value === name)) return;
+    const selected = choice.value;
+    const option = (value: string, label: string) => {
+      const item = document.createElement('option');
+      item.value = value;
+      item.textContent = label;
+      return item;
+    };
+    choice.replaceChildren(option('', 'Choose a name'), ...choices.map(name => option(name, name)));
+    choice.value = choices.includes(selected) ? selected : '';
+    choose.disabled = choice.value === '';
+    reuse.hidden = false;
+  };
+  choice.addEventListener('change', () => {
+    if (visible(choice)) choose.disabled = choice.value === '';
+  });
+  choose.addEventListener('click', event => {
+    if (!event.isTrusted || !visible(choose) || !visible(input) || !store() || busy || choose.disabled) return;
+    const name = choice.value;
+    if (!canReuse(name) || !loadedDeadlineNames().includes(name)) {
+      status.textContent = 'This subject is no longer available from the loaded deadlines.';
+      return;
+    }
+    if (input.value !== '' || input.validity.badInput) {
+      status.textContent = 'Clear the current name before filling it from a deadline.';
+      return;
+    }
+    input.value = name;
+    status.textContent = 'Name filled in. Use Save name to keep it in this browser.';
+    input.focus();
+  });
   const close = () => {
     generation++;
     busy = false;
     add.removeAttribute('aria-disabled');
     names = [];
+    clearDeadlineNames();
     input.value = '';
     status.textContent = '';
     list.replaceChildren();
@@ -347,6 +402,7 @@ export function wireSubjectShelf(panel: HTMLElement, store: () => ShelfStore | n
       const focusName = kind === 'forget' && document.activeElement === control;
       names = result.subjects;
       render();
+      refreshDeadlineNames();
       if (focusName) input.focus();
       if (result.kind === 'saved') {
         if (kind === 'remember' && input.value === submitted) input.value = '';
@@ -388,6 +444,7 @@ export function wireSubjectShelf(panel: HTMLElement, store: () => ShelfStore | n
       names = result;
       render();
       form.hidden = false;
+      refreshDeadlineNames();
       status.textContent = names.length ? '' : 'No subject names saved separately yet.';
     } catch {
       if (current === generation && store() === db) status.textContent = 'Saved subject names could not be read in this browser.';
@@ -395,5 +452,5 @@ export function wireSubjectShelf(panel: HTMLElement, store: () => ShelfStore | n
   });
   reset();
   window.addEventListener('pagehide', reset);
-  return { reset, show: () => { toggle.hidden = false; } };
+  return { reset, refreshDeadlineNames, show: () => { toggle.hidden = false; } };
 }

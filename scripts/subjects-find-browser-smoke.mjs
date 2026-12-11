@@ -545,18 +545,17 @@ async function witnessShelf(colorScheme) {
     assert.equal(await A.toggle.isVisible(), false);
     await ready(a);
     await ready(b, true);
-    for (const page of [a, b]) {
-      await page.evaluate(() => {
-        window.shelfWrites = [];
-        for (const method of ['put', 'delete']) {
-          const original = IDBObjectStore.prototype[method];
-          IDBObjectStore.prototype[method] = function (...args) {
-            window.shelfWrites.push([this.name, method, args[method === 'put' ? 1 : 0]]);
-            return original.apply(this, args);
-          };
-        }
-      });
-    }
+    const attachWriteLedger = page => page.evaluate(() => {
+      window.shelfWrites = [];
+      for (const method of ['put', 'delete']) {
+        const original = IDBObjectStore.prototype[method];
+        IDBObjectStore.prototype[method] = function (...args) {
+          window.shelfWrites.push([this.name, method, args[method === 'put' ? 1 : 0]]);
+          return original.apply(this, args);
+        };
+      }
+    });
+    for (const page of [a, b]) await attachWriteLedger(page);
     await context.setOffline(true);
     await a.getByText('Browser offline', { exact: true }).waitFor();
     await b.getByText('Browser offline', { exact: true }).waitFor();
@@ -644,6 +643,109 @@ async function witnessShelf(colorScheme) {
     await ready(a);
     await reveal(a, A);
     assert.deepEqual(await names(A).allTextContents(), ['<b>literal</b>', 'Café [lab]+']);
+    // The already-open shelf uses only the manual deadline snapshot this tab draws.
+    const fromDeadline = A.shelf.getByLabel('Subject from loaded deadlines', { exact: true });
+    const fillName = A.shelf.getByRole('button', { name: 'Fill name', exact: true });
+    assert.equal(await fromDeadline.isVisible(), false);
+    await context.setOffline(true);
+    await a.getByText('Browser offline', { exact: true }).waitFor();
+    const sourceName = '物理 Café <b>literal</b>';
+    const draftTitle = A.draft.getByLabel('Title', { exact: true });
+    const draftSubject = A.draft.getByLabel('Subject (optional)', { exact: true });
+    const addDraft = A.draft.getByRole('button', { name: 'Add draft', exact: true });
+    for (const [name, group] of [
+      ['First loaded source', sourceName],
+      ['Second loaded source', sourceName],
+      ['Unnamed loaded source', ''],
+      ['Named group that sounds unassigned', 'No subject assigned'],
+      ['Already kept group', 'Café [lab]+'],
+    ]) {
+      await draftTitle.fill(name);
+      await draftSubject.fill(group);
+      await A.draft.getByLabel('Due date', { exact: true }).fill('2027-03-13');
+      await addDraft.press('Enter');
+      await a.getByText('Draft saved in this browser.', { exact: true }).waitFor();
+    }
+    await fromDeadline.waitFor();
+    const available = await fromDeadline.locator('option').evaluateAll(rows => rows.map(row => row.value));
+    assert.deepEqual(available.toSorted(), ['', 'No subject assigned', sourceName].toSorted(),
+      'Only distinct loaded eligible names, including a real group named like the unassigned label');
+    assert.equal(await fillName.isDisabled(), true, 'Nothing is selected automatically');
+    assert.equal(await A.shelf.locator('b').count(), 0);
+
+    const networkBefore = requests.length;
+    // The real reload above discarded the earlier document’s test instrumentation.
+    await attachWriteLedger(a);
+    await a.evaluate(() => {
+      window.subjectReuseStorage = [];
+      for (const [target, key] of [[IDBFactory.prototype, 'open'], [IDBDatabase.prototype, 'transaction']]) {
+        const native = target[key];
+        target[key] = function (...args) {
+          window.subjectReuseStorage.push(key);
+          return native.apply(this, args);
+        };
+      }
+    });
+    const writesBefore = await writes(a);
+    assert.deepEqual(writesBefore, []);
+    const io = () => a.evaluate(() => window.subjectReuseStorage);
+    const plannerFilter = a.locator('#draft-subject-filter');
+    const filterBefore = await plannerFilter.inputValue();
+    await draftTitle.fill('Separate unsaved deadline');
+    await draftSubject.fill('Separate unsaved subject');
+    await A.name.fill('  Unfinished shelf name  ');
+    await fromDeadline.selectOption({ label: 'No subject assigned' });
+    await fillName.press('Enter');
+    await A.shelf.getByText('Clear the current name before filling it from a deadline.', { exact: true }).waitFor();
+    assert.equal(await A.name.inputValue(), '  Unfinished shelf name  ');
+    assert.equal(await fillName.evaluate(button => button === document.activeElement), true);
+    await A.name.fill('');
+
+    // Exercise the real select's keyboard then its adjacent native button.
+    await fromDeadline.press('End');
+    if (await fromDeadline.inputValue() !== sourceName) await fromDeadline.press('ArrowUp');
+    assert.equal(await fromDeadline.inputValue(), sourceName);
+    await a.keyboard.press('Tab');
+    assert.equal(await fillName.evaluate(button => button === document.activeElement), true);
+    await fillName.press('Enter');
+    await A.shelf.getByText('Name filled in. Use Save name to keep it in this browser.', { exact: true }).waitFor();
+    assert.equal(await A.name.inputValue(), sourceName);
+    assert.equal(await A.name.evaluate(input => input === document.activeElement), true);
+    assert.equal(await plannerFilter.inputValue(), filterBefore);
+    assert.equal(await draftTitle.inputValue(), 'Separate unsaved deadline');
+    assert.equal(await draftSubject.inputValue(), 'Separate unsaved subject');
+    assert.equal(await names(A).count(), 2, 'Filling is not saving');
+    assert.deepEqual(await io(), []);
+    assert.deepEqual(await writes(a), writesBefore);
+    assert.equal(requests.length, networkBefore);
+    await fromDeadline.scrollIntoViewIfNeeded();
+    assert.equal(await fromDeadline.evaluate(select => {
+      const bounds = select.getBoundingClientRect();
+      const hit = document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+      return bounds.width > 0 && bounds.left >= 0 && bounds.right <= innerWidth &&
+        (hit === select || select.contains(hit));
+    }), true);
+    await A.save.press('Enter');
+    await A.shelf.getByText('Subject name saved on this browser.', { exact: true }).waitFor();
+    assert.deepEqual((await names(A).allTextContents()).toSorted(), ['<b>literal</b>', 'Café [lab]+', sourceName].toSorted());
+    assert.deepEqual(await fromDeadline.locator('option').evaluateAll(rows => rows.map(row => row.value)),
+      ['', 'No subject assigned']);
+    assert.deepEqual(await io(), ['transaction']);
+    assert.deepEqual(await writes(a), [...writesBefore, write]);
+
+    await fromDeadline.press('End');
+    await fillName.press('Enter');
+    assert.equal(await A.name.inputValue(), 'No subject assigned');
+    const staleReuse = await fillName.elementHandle();
+    await a.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await a.getByText(/This tab is locked locally/).waitFor();
+    await staleReuse.dispatchEvent('click');
+    await staleReuse.dispose();
+    assert.equal(await a.locator('#subject-shelf-name').inputValue(), '');
+    assert.equal(await a.locator('#subject-shelf-deadline-name option').count(), 0);
+    assert.deepEqual(await io(), ['transaction']);
+    assert.deepEqual(await writes(a), [...writesBefore, write]);
+    assert.equal(requests.length, networkBefore);
     assert.deepEqual(blocked, []);
   } finally { await context.close(); }
 }
@@ -652,7 +754,7 @@ try {
   await witness('dark');
   await witnessShelf('light');
   await witnessShelf('dark');
-  console.log('Real Chromium saved subject names: offline two tabs, no lost names or stale forget, blank draft prefill only, Lock/re-auth and sign-out, 320px/200% both themes.');
+  console.log('Real Chromium saved subject names: offline two tabs, no lost names or stale forget, reuse a loaded subject without I/O before explicit Save, Lock/re-auth and sign-out, 320px/200% both themes.');
   console.log('Real offline Chromium Subjects: 320px/200% both themes, literal/active search, exact earliest urgency and tie refusal, named/unassigned focus, one explicit named deadline Add, draft/filter/old rows preserved, stale and lock refusal, zero extra HTTP/storage.');
 } finally {
   await browser.close();
