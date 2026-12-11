@@ -376,8 +376,9 @@ try {
     await revealGuidedHint.press('Enter');
     await reveal.press('Enter');
     await button('Needs practice').press('Enter');
+    await expectText(panel, 'Review complete. Got it: 0. Needs practice: 1.');
     assert.equal(await button('Retry missed cards').isVisible(), false);
-    await button('Clear review').press('Enter');
+    await button('Start over').press('Enter');
     assert.equal(await hintFirst.isChecked(), false);
 
     await fill(true);
