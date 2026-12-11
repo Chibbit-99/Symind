@@ -4960,8 +4960,11 @@ try {
         assert.equal(await weekPage.locator('#manual-week-kept-status').textContent(), '');
         await retiredSession.evaluate(button => button.click());
         await retiredSession.dispose();
-        assert.equal(await weekPage.locator('#manual-week-saved-sessions').textContent(), '');
-        assert.equal(await findFeedback.textContent(), '');
+        // The accessible region is hidden after Lock; inspect cleared raw DOM.
+        const retiredReceipt = weekPage.locator('#manual-week-saved-sessions');
+        assert.equal(await retiredReceipt.evaluate(element => element.hidden), true);
+        assert.equal(await retiredReceipt.textContent(), '');
+        assert.equal(await weekPage.locator('#manual-week-saved-status').textContent(), '');
         assert.equal(await weekPage.locator('#manual-week-minutes').inputValue(), '25');
         assert.equal(await weekPage.locator('#manual-week-skip-date').inputValue(), '');
         assert.deepEqual(requests, []);
