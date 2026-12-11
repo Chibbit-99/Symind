@@ -17,7 +17,7 @@ function label(time: CalendarTime): string {
   }
 }
 
-function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd' | 'allDayLastDate'>)[],
+function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd' | 'explicitNamedEnd' | 'allDayLastDate'>)[],
   use?: (control: HTMLButtonElement, item: ImportedItem) => void, showPreviewEnd = false,
   avoid?: (control: HTMLButtonElement, item: typeof items[number], target: 'slot' | 'week') => void): DocumentFragment {
   const rows = document.createDocumentFragment();
@@ -32,10 +32,11 @@ function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd
       summary.textContent = description;
       li.append(summary);
     } else li.textContent = description;
-    if (showPreviewEnd && item.explicitUtcEnd) {
+    const explicitEnd = item.explicitUtcEnd ?? item.explicitNamedEnd;
+    if (showPreviewEnd && explicitEnd) {
       const end = document.createElement('time');
-      end.dateTime = item.explicitUtcEnd.value;
-      end.textContent = label(item.explicitUtcEnd);
+      end.dateTime = explicitEnd.value;
+      end.textContent = label(explicitEnd);
       li.append(' · Ends ', end);
     }
     if (item.sourceUrl) {
@@ -64,8 +65,10 @@ function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd
       li.append(' · ', action);
     }
     if (avoid) {
+      const timed = temporaryCalendarConflict(item, new Date());
       const choices = allDay ? [['week', 'Avoid all-day dates in weekly preview']] as const :
-        temporaryCalendarConflict(item, new Date()) ? [['slot', 'Avoid in study slots'], ['week', 'Avoid in weekly preview']] as const : [];
+        timed && item.explicitNamedEnd ? [['week', 'Avoid in weekly preview']] as const :
+        timed ? [['slot', 'Avoid in study slots'], ['week', 'Avoid in weekly preview']] as const : [];
       for (const [target, label] of choices) {
         const action = document.createElement('button');
         action.type = 'button';
@@ -816,11 +819,11 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
         const currentSource = () => livePreviewRow(control);
         if (!currentSource()) return;
         const timing = { kind: item.kind, when: item.when,
-          ...(item.explicitUtcEnd ? { explicitUtcEnd: item.explicitUtcEnd } : {}) };
+          explicitUtcEnd: item.explicitUtcEnd, explicitNamedEnd: item.explicitNamedEnd };
         const interval = temporaryCalendarConflict(timing, new Date());
         const dates = { kind: item.kind, when: item.when, allDayLastDate: item.allDayLastDate };
         if (target === 'slot') {
-          if (!interval || !avoid(interval)) {
+          if (item.explicitNamedEnd || !interval || !avoid(interval)) {
             status.textContent = 'This time cannot be used in the study-slot finder right now. Nothing was saved.';
           }
           return;

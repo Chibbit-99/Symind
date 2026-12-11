@@ -97,6 +97,39 @@ test('only preview shows explicit multi-day all-day spans through the last inclu
   }
 });
 
+test('only unsaved preview keeps explicit same-IANA-zone ends with separately unique endpoints', () => {
+  const start = 'DTSTART;TZID=America/New_York:20270312T120000';
+  const end = 'DTEND;TZID=America/New_York:20270312T124000';
+  const unique = event('UID:unique', start, end);
+  const rows = [
+    unique,
+    event('UID:floating', start, 'DTEND:20270312T124000'),
+    event('UID:mixed', start, 'DTEND;TZID=America/Chicago:20270312T124000'),
+    event('UID:utc-end', start, 'DTEND:20270312T174000Z'),
+    event('UID:reversed', start, 'DTEND;TZID=America/New_York:20270312T110000'),
+    event('UID:duplicates', start, end, end),
+    event('UID:duration', start, end, 'DURATION:PT40M'),
+    event('UID:conflicting-revisions', start, end),
+    event('UID:conflicting-revisions', start),
+    event('UID:unknown', 'DTSTART;TZID=Unknown/Zone:20270312T120000', 'DTEND;TZID=Unknown/Zone:20270312T124000'),
+    event('UID:gap', 'DTSTART;TZID=America/New_York:20270314T013000', 'DTEND;TZID=America/New_York:20270314T023000'),
+    event('UID:fold-start', 'DTSTART;TZID=America/New_York:20271107T013000',
+      'DTEND;TZID=America/New_York:20271107T030000'),
+    event('UID:fold-end', 'DTSTART;TZID=America/New_York:20271107T003000',
+      'DTEND;TZID=America/New_York:20271107T013000'),
+  ];
+  const parsed = previewCalendar(calendar(...rows));
+  assert.deepEqual(parsed.items.filter(item => item.explicitNamedEnd).map(item => [item.uid, item.explicitNamedEnd]),
+    [['unique', { kind: 'instant', value: '2027-03-12T17:40:00.000Z', timeZone: 'America/New_York' }]]);
+  assert.equal(parsed.items.find(item => item.uid === 'fold-start')?.when.value, '2027-11-07T05:30:00.000Z');
+  const embedded = previewCalendar(calendar(unique, 'BEGIN:VTIMEZONE\r\nTZID:America/New_York\r\nEND:VTIMEZONE'));
+  assert.equal(embedded.items[0]?.explicitNamedEnd, undefined);
+  for (const profile of ['standard', 'pilot'] as const) {
+    assert.deepEqual(parseCalendarSnapshot(calendar(unique), profile),
+      parseCalendarSnapshot(calendar(event('UID:unique', start)), profile));
+  }
+});
+
 test('omits invalid or conflicting all-day ends without losing otherwise valid event starts', () => {
   const start = 'DTSTART;VALUE=DATE:20260428';
   const end = 'DTEND;VALUE=DATE:20260501';

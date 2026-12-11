@@ -449,6 +449,26 @@ test('temporary calendar conflict rejects DST gaps and either copy of a repeated
   });
 });
 
+test('weekly exclusion uses the exact named-zone instants, not the source clock on this device', () => {
+  const bytes = new TextEncoder().encode([
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:synthetic-zone',
+    'DTSTART;TZID=America/New_York:20270312T120000', 'DTEND;TZID=America/New_York:20270312T124000',
+    'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n'));
+  const item = previewCalendar(bytes).items[0];
+  assert.ok(item?.explicitNamedEnd);
+  const start = new Date(item.when.value);
+  const end = new Date(item.explicitNamedEnd.value);
+  const atClock = (d: Date) => [d.getHours(), d.getMinutes()].map(value => String(value).padStart(2, '0')).join(':');
+  const now = new Date('2027-03-12T07:00:00Z');
+  const actual = temporaryCalendarConflict(item, now);
+  const date = [start.getFullYear(), start.getMonth() + 1, start.getDate()]
+    .map(value => String(value).padStart(2, '0')).join('-');
+  assert.deepEqual(actual, { day: date, start: atClock(start), end: atClock(end) });
+  assert.equal(temporaryCalendarConflict({ ...item, explicitNamedEnd: { ...item.explicitNamedEnd, timeZone: 'UTC' } }, now), null);
+  assert.equal(temporaryCalendarConflict(item, end), null);
+});
+
 test('a weekly calendar exclusion blocks exact times without becoming a saved block or a hypothetical suggestion', () => {
   const date = '2027-03-10';
   const now = at(date, '08:00:00');

@@ -33,7 +33,9 @@ type Property = { value: string; parameters: ReadonlyMap<string, string> };
 const noParameters = new Map<string, string>();
 export type CalendarPreview = { items: CalendarItem[]; skipped: number };
 type Instant = Extract<CalendarTime, { kind: 'instant' }>;
-export type CalendarPreviewItem = CalendarItem & { explicitUtcEnd?: Instant; allDayLastDate?: string };
+export type CalendarPreviewItem = CalendarItem & {
+  explicitUtcEnd?: Instant; explicitNamedEnd?: Instant; allDayLastDate?: string;
+};
 type BrowserCalendarPreview = { items: CalendarPreviewItem[]; skipped: number };
 
 function unfold(bytes: Uint8Array, limits: Limits): string[] {
@@ -121,7 +123,7 @@ function utcFields(value: string): number | null {
 function moments(maxNamedDates?: number) {
   let namedDates = 0;
   const formatters = new Map<string, Intl.DateTimeFormat | null>();
-  return (field: Property): CalendarTime | null => {
+  return (field: Property, unique = false): CalendarTime | null => {
     const zone = field.parameters.get('TZID');
     if (zone && maxNamedDates !== undefined && ++namedDates > maxNamedDates) {
       throw new CalendarBudgetError('This calendar exceeds the named-time-zone allowance.');
@@ -162,8 +164,9 @@ function moments(maxNamedDates?: number) {
       const candidate = wall - (projected - probe);
       if (local(candidate) === wall) candidates.push(candidate);
     }
-    // Earlier occurrence wins for an ambiguous overlap. Skip gaps instead of silently moving a deadline.
-    return candidates.length ? {
+    // The imported start keeps the established earlier-occurrence fallback, but
+    // explicitly timed preview exclusions must not pick a side of a fold.
+    return candidates.length && (!unique || candidates.every(candidate => candidate === candidates[0])) ? {
       kind: 'instant', value: new Date(Math.min(...candidates)).toISOString(), timeZone: zone,
     } : null;
   };
@@ -205,11 +208,12 @@ function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitEnd = f
   const stack: string[] = [];
   const byId = new Map<string, {
     sequence: number; item: CalendarItem | null; inactive: boolean; ambiguous?: boolean;
-    explicitUtcEnd?: Instant; allDayLastDate?: string;
+    explicitUtcEnd?: Instant; explicitNamedEnd?: Instant; allDayLastDate?: string;
   }>();
   const parseMoment = moments(limits.namedDates);
   let current: { fields: Map<string, Property>; duplicate: boolean; end?: Property | null; duration?: boolean } | null = null;
   let rootSeen = false;
+  let embeddedTimeZone = false;
   let version = false;
   let examined = 0;
   let skipped = 0;
@@ -222,6 +226,7 @@ function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitEnd = f
         ((!stack.length || component === 'VCALENDAR') &&
         (rootSeen || component !== 'VCALENDAR'))) throw new Error('Choose a single iCalendar export.');
       if (!stack.length) rootSeen = true;
+      if (includeExplicitEnd && component === 'VTIMEZONE') embeddedTimeZone = true;
       stack.push(component);
       if (stack.length === 2 && (component === 'VEVENT' || component === 'VTODO')) {
         if (++examined > limits.items) throw new CalendarBudgetError(`Choose a calendar with at most ${limits.items} events or tasks.`);
@@ -254,23 +259,32 @@ function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitEnd = f
         uid, kind, when, title: title || 'Untitled', sourceUrl: sourceLink(get('URL')), sequence,
       } : null;
       const end = entry.duration ? null : entry.end;
-      // UTC timed ends and explicitly bounded all-day spans are preview-only.
+      // Timed ends and explicitly bounded all-day spans are preview-only.
       const endTime = item?.when.kind === 'instant' &&
         date?.value.endsWith('Z') && end?.value.endsWith('Z') ? parseMoment(end) : null;
       const explicitUtcEnd = endTime?.kind === 'instant' && when?.kind === 'instant' &&
         endTime.value > when.value ? endTime : undefined;
+      const zone = date?.parameters.get('TZID');
+      // Same explicitly named IANA zone at both ends. Do not interpret floating
+      // values, use embedded zone definitions, or select one occurrence of a fold.
+      const namedEnd = end && date && item?.when.kind === 'instant' && zone?.includes('/') &&
+        end.parameters.get('TZID') === zone && parseMoment(date, true)?.kind === 'instant'
+        ? parseMoment(end, true) : null;
+      const explicitNamedEnd = namedEnd?.kind === 'instant' && when?.kind === 'instant' &&
+        namedEnd.value > when.value ? namedEnd : undefined;
       const allDayLastDate = end && item?.when.kind === 'date' ? lastIncludedDay(end, item.when.value) : undefined;
 
       const id = `${kind}:${uid}`;
       const previous = byId.get(id);
       if (!previous || previous.sequence < sequence) {
         byId.set(id, { sequence, item, inactive, ...(explicitUtcEnd ? { explicitUtcEnd } : {}),
-          ...(allDayLastDate ? { allDayLastDate } : {}) });
+          ...(explicitNamedEnd ? { explicitNamedEnd } : {}), ...(allDayLastDate ? { allDayLastDate } : {}) });
       } else if (previous.sequence === sequence) {
         if (previous.inactive !== inactive ||
           (!inactive && JSON.stringify(previous.item) !== JSON.stringify(item))) previous.ambiguous = true;
         // Conflicting end fields alone invalidate the end, not the base event.
         if (previous.explicitUtcEnd?.value !== explicitUtcEnd?.value) delete previous.explicitUtcEnd;
+        if (previous.explicitNamedEnd?.value !== explicitNamedEnd?.value) delete previous.explicitNamedEnd;
         if (previous.allDayLastDate !== allDayLastDate) delete previous.allDayLastDate;
       }
     } else if (!stack.length) {
@@ -292,6 +306,7 @@ function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitEnd = f
   for (const row of byId.values()) {
     if (!row.item || row.ambiguous) skipped++;
     else if (row.explicitUtcEnd) items.push({ ...row.item, explicitUtcEnd: row.explicitUtcEnd });
+    else if (row.explicitNamedEnd && !embeddedTimeZone) items.push({ ...row.item, explicitNamedEnd: row.explicitNamedEnd });
     else if (row.allDayLastDate) items.push({ ...row.item, allDayLastDate: row.allDayLastDate });
     else items.push(row.item);
   }
