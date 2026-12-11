@@ -8,8 +8,8 @@ import type { SavedFileDeadlineScope } from './calendar.ts';
 import { MAX_FOCUS_MINUTES } from './focus-timer.ts';
 import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS } from './manual-deadline-ics.ts';
 import { nextStudyAction } from './next-study-action.ts';
-import { wireDeadlinePrepPlan, wireManualStudyWeek, wireStudySlot } from './study-slot.ts';
-import type { ReviewedCalendarExclusion, TemporaryCalendarConflict } from './study-slot.ts';
+import { wireDeadlinePrepPlan, wireManualStudyWeek, previewCanvasDateStudySlot, wireStudySlot } from './study-slot.ts';
+import type { CanvasDateStudyPreview, ReviewedCalendarExclusion, TemporaryCalendarConflict } from './study-slot.ts';
 import { summarizeManualSubjects, wireSubjectShelf, wireSubjectsSummary } from './subjects-summary.ts';
 import { manualAgendaForWeek, wireWeeklyAgenda } from './weekly-agenda.ts';
 import type { AgendaHours } from './weekly-agenda.ts';
@@ -1671,6 +1671,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     return {
       show: (_visible: boolean) => {},
       prepareCalendarDeadline: (): 'unavailable' => 'unavailable',
+      previewCanvasDate: (): CanvasDateStudyPreview => ({ kind: 'unavailable' }),
       avoidCalendarEvent: (_interval: TemporaryCalendarConflict) => false,
       avoidWeeklyCalendarEvent: (_exclusion: ReviewedCalendarExclusion) => false,
       clearCalendarConflict: () => {},
@@ -1837,6 +1838,8 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   let agendaTasksReady = false;
   let agendaBlocks: StudyBlock[] | null = null;
   let agendaHours: AgendaHours = 'reading';
+  let canvasBlocksReady = false;
+  const notifyStudyInputs = () => document.dispatchEvent(new Event('symind-local-study-inputs'));
   const setCapacity = (element: HTMLElement, text: string) => {
     if (element.textContent !== text) element.textContent = text;
   };
@@ -1866,12 +1869,14 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   });
   const studyHours = wireStudyHours(panel, value => {
     agendaHours = value;
+    notifyStudyInputs();
     slot?.setHours(value);
     prep?.setHours(value);
     manualWeek?.setHours(value);
     drawWeek();
   }, () => {
     agendaHours = 'unavailable';
+    notifyStudyInputs();
     slot?.unavailable();
     prep?.unavailable();
     manualWeek?.unavailable();
@@ -1879,6 +1884,8 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   });
   const studyBlocks = wireStudyBlocks(panel, blocks => {
     agendaBlocks = blocks;
+    canvasBlocksReady = true;
+    notifyStudyInputs();
     const full = blocks.length >= MAX_STUDY_BLOCKS ? ' Remove a block to make room.' : '';
     setCapacity(blockCapacity, `Manual study blocks in this browser: ${blocks.length} of ${MAX_STUDY_BLOCKS} saved. Last loaded count.${full}`);
     slot?.setBlocks(blocks);
@@ -1886,6 +1893,8 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     manualWeek?.setBlocks(blocks);
     drawAgenda();
   }, () => {
+    canvasBlocksReady = false;
+    notifyStudyInputs();
     setCapacity(blockCapacity, 'Manual study block count unavailable.');
     agenda?.unavailable();
     nextAction?.clear('Your local plan could not be read.');
@@ -2833,6 +2842,8 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     agendaTasksReady = false;
     agendaBlocks = null;
     agendaHours = 'reading';
+    canvasBlocksReady = false;
+    notifyStudyInputs();
     agenda?.showSavedFileDeadlineCounts('hidden');
     agenda?.clear();
     subjectsSummary?.clear(visible ? 'Reading manual deadlines from this browser…' : '');
@@ -2876,6 +2887,11 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   return {
     show,
     prepareCalendarDeadline,
+    previewCanvasDate(due: string, now: Date): CanvasDateStudyPreview {
+      if (panel.hidden || opening || busy || !store || !agendaHours ||
+          typeof agendaHours !== 'object' || !agendaBlocks || !canvasBlocksReady) return { kind: 'unavailable' };
+      return previewCanvasDateStudySlot(agendaHours, agendaBlocks, due, now);
+    },
     avoidCalendarEvent(interval: TemporaryCalendarConflict) { return slot?.avoidCalendarEvent(interval) ?? false; },
     avoidWeeklyCalendarEvent(exclusion: ReviewedCalendarExclusion) { return manualWeek?.avoidCalendarEvent(exclusion) ?? false; },
     clearCalendarConflict() {
