@@ -7649,6 +7649,134 @@ try {
     });
     console.log('Browser selected backup data: true downloaded input, two-page deadline review/late duplicate and paged exact block draft at 320px, only explicit local writes, stale/Lock refusal, other records and source bytes retained.');
 
+    await withRestoreTarget(async ({ targetContext, target, form }) => {
+      await target.setViewportSize({ width: 320, height: 780 });
+      const existing = 'Synthetic already saved deadline';
+      const draft = form.getByLabel('Title', { exact: true });
+      await draft.fill(existing);
+      await form.getByLabel('Due date', { exact: true }).fill('2027-03-11');
+      await form.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
+      await target.getByRole('button', { name: 'Mark done: ' + existing, exact: true }).waitFor();
+      await draft.fill('Unsubmitted single deadline stays intact');
+      const area = target.locator('#deadline-paste');
+      const summary = area.locator('summary');
+      const input = area.getByRole('textbox', { name: 'Deadline rows with header', exact: true });
+      const preview = area.getByRole('button', { name: 'Review pasted deadlines', exact: true });
+      const review = area.getByRole('region', { name: 'Review pasted deadlines', exact: true });
+      const confirm = review.getByRole('button', { name: 'Add reviewed deadlines in this browser', exact: true });
+      const cancel = review.getByRole('button', { name: 'Cancel pasted deadline review', exact: true });
+      const pasteStatus = area.getByRole('status');
+      const headers = 'title\tdue_date\tsubject\n';
+      const title = 'Synthetic <literal> café';
+      const batch = headers + title + '\t2027-03-12\tScience\nSynthetic independent note\t2027-03-13\t';
+      await targetContext.setOffline(true);
+      await target.getByText('Browser offline', { exact: true }).waitFor();
+      const calls = [];
+      target.on('request', request => calls.push(request.method()));
+      const trace = await target.evaluateHandle(() => {
+        const open = IDBFactory.prototype.open;
+        const transaction = IDBDatabase.prototype.transaction;
+        const put = IDBObjectStore.prototype.put;
+        const operations = [];
+        IDBFactory.prototype.open = function (...args) { operations.push('open'); return open.apply(this, args); };
+        IDBDatabase.prototype.transaction = function (...args) {
+          operations.push(args[1] ?? 'readonly'); return transaction.apply(this, args);
+        };
+        IDBObjectStore.prototype.put = function (...args) { operations.push('put'); return put.apply(this, args); };
+        return {
+          operations: () => operations.slice(),
+          clear: () => { operations.length = 0; },
+          restore: () => {
+            IDBFactory.prototype.open = open;
+            IDBDatabase.prototype.transaction = transaction;
+            IDBObjectStore.prototype.put = put;
+          },
+          saved: () => new Promise((resolve, reject) => {
+            const opening = open.call(indexedDB, 'symind-browser-drafts', 1);
+            opening.onerror = () => reject(new Error('Synthetic paste planner could not be read.'));
+            opening.onsuccess = () => {
+              const db = opening.result;
+              const tx = transaction.call(db, 'planner', 'readonly');
+              const rows = tx.objectStore('planner').get('drafts');
+              tx.oncomplete = () => { db.close(); resolve(rows.result); };
+              tx.onabort = () => { db.close(); reject(new Error('Synthetic paste planner read failed.')); };
+            };
+          }),
+        };
+      });
+      const operations = () => trace.evaluate(log => log.operations());
+      const saved = () => trace.evaluate(log => log.saved());
+      try {
+        const before = await saved();
+        await summary.press('Enter');
+        await input.fill(headers + 'Synthetic invalid\t03/12/2027\tScience');
+        await preview.press('Enter');
+        await pasteStatus.getByText(/Check line 2/).waitFor();
+        assert.equal(await review.isVisible(), false);
+        assert.equal(await input.evaluate(node => node === document.activeElement), true);
+        await input.fill(batch);
+        await preview.press('Enter');
+        await assertNarrowOwnerReflow(target, [area, review, confirm]);
+        await assertFocused(cancel);
+        assert.deepEqual(await review.getByRole('listitem').allTextContents(), [
+          title + ' · Due 2027-03-12 · Science', 'Synthetic independent note · Due 2027-03-13 · No subject',
+        ]);
+        assert.equal(await review.locator('literal').count(), 0);
+        await cancel.press('Enter');
+        await assertFocused(preview);
+        assert.equal(await input.inputValue(), batch);
+        await preview.press('Enter');
+        await input.evaluate(field => { field.value += '\nSynthetic unreviewed addition\t2027-03-14\t'; });
+        await confirm.press('Enter');
+        await pasteStatus.getByText('The pasted text changed. Review it again. Nothing was added.', { exact: true }).waitFor();
+        assert.deepEqual(await operations(), []);
+        assert.deepEqual(await saved(), before);
+
+        await input.fill(headers + 'Synthetic rejected new row\t2027-03-12\t\n' + existing + '\t2027-03-11\t');
+        await preview.press('Enter');
+        await confirm.press('Enter');
+        await pasteStatus.getByText(/A matching deadline is already saved/).waitFor();
+        assert.deepEqual(await operations(), ['readwrite']);
+        assert.deepEqual(await saved(), before, 'A duplicate rejects the entire batch.');
+        await trace.evaluate(log => log.clear());
+        await input.fill(batch);
+        await preview.press('Enter');
+        await confirm.press('Enter');
+        await pasteStatus.getByText('2 new manual deadline(s) added in this browser.', { exact: true }).waitFor();
+        assert.equal(await input.inputValue(), '');
+        const after = await saved();
+        assert.deepEqual(after.slice(0, 1), before);
+        assert.deepEqual(after.slice(1).map(({ id: newID, ...row }) => {
+          assert.match(newID, /^[0-9a-f-]{36}$/);
+          return row;
+        }), [
+          { title, subject: 'Science', dueDate: '2027-03-12', completed: false, snoozedUntil: null },
+          { title: 'Synthetic independent note', subject: '', dueDate: '2027-03-13', completed: false, snoozedUntil: null },
+        ]);
+        assert.equal(await draft.inputValue(), 'Unsubmitted single deadline stays intact');
+        assert.deepEqual(await operations(), ['readwrite', 'put']);
+
+        await input.fill(batch);
+        await preview.press('Enter');
+        const staleConfirm = await confirm.elementHandle();
+        assert.ok(staleConfirm);
+        await target.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+        await staleConfirm.evaluate(button => button.click());
+        await staleConfirm.dispose();
+        assert.equal(await area.evaluate(node => node.open), false);
+        assert.equal(await target.locator('#deadline-paste-input').inputValue(), '');
+        assert.equal(await target.locator('#deadline-paste-rows').textContent(), '');
+        assert.deepEqual(await operations(), ['readwrite', 'put']);
+        assert.deepEqual(await saved(), after);
+        assert.deepEqual(calls, []);
+      } finally {
+        await trace.evaluate(log => log.restore());
+        await trace.dispose();
+      }
+    });
+    console.log('Browser pasted manual deadlines: exact local review, atomic duplicate refusal, one explicit write, retained draft and Lock with no requests.');
+
+
   } finally {
     await copyContext.close();
   }
