@@ -245,7 +245,6 @@ function invalidateDay() {
   if (refocus) (search && !searchInDay.checked ? query : noteDay).focus();
 }
 
-// Wait for pending work before reopening.
 async function run(input, current = () => true) {
   let result;
   try { result = await bridge.run(input); }
@@ -416,20 +415,28 @@ on(get('note-create'), 'submit', event => {
   });
 });
 
-const closeReader = () => {
+function cancelRemoval() {
+  if (pending || !removal || removeReview.hidden) return;
+  clearRemoval();
+  say('Removal canceled. No note was removed.');
+  remove.focus();
+  return true;
+}
+function closeReader() {
   if (pending || editing() || close.hidden || !readingNote()) return;
-  const returnFocus = noteOpener?.isConnected && results.contains(noteOpener) && !noteOpener.disabled ? noteOpener : recent;
+  const focus = noteOpener?.isConnected && results.contains(noteOpener) && !noteOpener.disabled ? noteOpener : recent;
   clearReader();
   say('Trial note closed.');
-  returnFocus.focus();
-};
+  focus.focus();
+  return true;
+}
 click(close, closeReader);
-on(detail, 'keydown', event => {
-  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat ||
-    event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !detail.contains(document.activeElement) ||
-    pending || editing() || removal || !findForm.hidden || close.hidden || !readingNote()) return;
-  event.preventDefault();
-  closeReader();
+on(detail, 'keydown', e => {
+  if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || e.repeat ||
+    e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const focus = document.activeElement;
+  if (removal ? removeReview.contains(focus) && !editing() && readingNote() && cancelRemoval()
+    : detail.contains(focus) && findForm.hidden && closeReader()) e.preventDefault();
 });
 
 click(edit, () => {
@@ -452,12 +459,7 @@ click(remove, () => {
   removeCancel.focus();
 });
 
-click(removeCancel, () => {
-  if (pending || !removal || removeReview.hidden) return;
-  clearRemoval();
-  say('Removal canceled. No note was removed.');
-  remove.focus();
-});
+click(removeCancel, cancelRemoval);
 
 click(removeConfirm, () => {
   if (pending || editing() || !selected || detail.hidden || !removal || removeReview.hidden ||
