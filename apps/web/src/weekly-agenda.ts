@@ -160,30 +160,70 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
   jump.textContent = 'Jump to today';
   jump.setAttribute('aria-controls', content.id);
   jump.hidden = true;
-  content.before(jump);
+  const dateJump = document.createElement('div');
+  dateJump.hidden = true;
+  const dateControls = document.createElement('div');
+  dateControls.className = 'draft-controls';
+  const dateLabelControl = document.createElement('label');
+  const dateChoice = document.createElement('select');
+  dateChoice.id = 'weekly-agenda-jump-date';
+  dateChoice.setAttribute('aria-controls', content.id);
+  dateLabelControl.htmlFor = dateChoice.id;
+  dateLabelControl.textContent = 'Agenda date';
+  const goDate = document.createElement('button');
+  goDate.type = 'button';
+  goDate.textContent = 'Jump to date';
+  goDate.setAttribute('aria-controls', content.id);
+  goDate.disabled = true;
+  dateControls.append(dateLabelControl, dateChoice, goDate);
+  dateJump.append(dateControls);
+  content.before(jump, dateJump);
   const refreshEstimatesLabel = 'Refresh preferred time estimates';
   const staleDay = () => loaded?.hours ? 'The local date changed. Switch away and back to refresh the agenda.' :
     'The local date changed. Refresh agenda dates to update this view.';
-  let todayHeading: HTMLHeadingElement | undefined;
+  const dateHeadings = new Map<string, HTMLHeadingElement>();
   let fileScope: SavedFileDeadlineScope = 'hidden';
   let loaded: AgendaSnapshot | undefined;
-  jump.addEventListener('click', () => {
-    if (!loaded || !panel.contains(jump) || jump.closest('[hidden], [inert]') || document.visibilityState !== 'visible') return;
+  const focusDate = (date: string, control: HTMLButtonElement) => {
+    if (!loaded || control.disabled || !panel.contains(control) || control.closest('[hidden], [inert]') ||
+        document.visibilityState !== 'visible') return;
     if (localDay(loaded.now) !== localDay(new Date())) {
       navigationStatus.textContent = staleDay();
       return;
     }
-    const heading = todayHeading;
+    const heading = dateHeadings.get(date);
     const section = heading?.parentElement;
     if (!heading || !section || !content.contains(heading)) return;
     if (dayFilter.focusFilterForHiddenDay(section)) {
-      navigationStatus.textContent = 'Today is hidden by the empty-days filter. Clear it to show today.';
+      navigationStatus.textContent = control === jump
+        ? 'Today is hidden by the empty-days filter. Clear it to show today.'
+        : 'That date is hidden by the empty-days filter. Clear it to show that date.';
       return;
     }
     if (heading.closest('[hidden], [inert]')) return;
     navigationStatus.textContent = '';
     heading.focus();
+  };
+  jump.addEventListener('click', () => {
+    if (loaded) focusDate(localDay(loaded.now), jump);
   });
+  dateChoice.addEventListener('change', () => { goDate.disabled = !dateHeadings.has(dateChoice.value); });
+  goDate.addEventListener('click', () => focusDate(dateChoice.value, goDate));
+  const setDateChoices = () => {
+    const current = dateChoice.value;
+    const empty = document.createElement('option');
+    empty.value = '';
+    empty.textContent = 'Choose a date';
+    dateChoice.replaceChildren(empty, ...Array.from(dateHeadings, ([date, heading]) => {
+      const option = document.createElement('option');
+      option.value = date;
+      option.textContent = heading.textContent;
+      return option;
+    }));
+    dateChoice.value = dateHeadings.has(current) ? current : '';
+    goDate.disabled = !dateChoice.value;
+    dateJump.hidden = dateHeadings.size === 0;
+  };
   const showCount = (row: HTMLElement) => {
     const day = row.dataset.savedFileDay ?? '';
     row.hidden = typeof fileScope !== 'object';
@@ -209,7 +249,8 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
 
   const clearChoices = () => {
     loaded = undefined;
-    todayHeading = undefined;
+    dateHeadings.clear();
+    setDateChoices();
     jump.hidden = true;
     dayFilter.clear();
     setChoices([]);
@@ -220,7 +261,7 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
   const render = (snapshot: AgendaSnapshot) => {
     const { days, hours, now } = snapshot;
     const today = localDay(now);
-    todayHeading = undefined;
+    dateHeadings.clear();
     navigationStatus.textContent = '';
     const key = subject.value || 'all';
     let matches = 0;
@@ -233,10 +274,8 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
       time.dateTime = day.date;
       time.textContent = dateLabel.format(new Date(`${day.date}T12:00:00`));
       heading.append(time);
-      if (day.date === today) {
-        heading.tabIndex = -1;
-        todayHeading = heading;
-      }
+      heading.tabIndex = -1;
+      dateHeadings.set(day.date, heading);
       const plan = document.createElement('button');
       plan.type = 'button';
       plan.textContent = 'Plan a study block';
@@ -314,7 +353,8 @@ export function wireWeeklyAgenda(panel: HTMLElement, findManualDeadline: (draft:
     }
     content.replaceChildren(nodes);
     dayFilter.updateRows(sections);
-    jump.hidden = todayHeading === undefined;
+    jump.hidden = !dateHeadings.has(today);
+    setDateChoices();
     subjectStatus.textContent = key === 'all' ? '' :
       `Showing ${matches} matching manual deadline${matches === 1 ? '' : 's'} in the next 7 days.`;
   };
