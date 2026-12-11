@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   addQuickReviewHints, advanceQuickRecall, beginQuickReview, deferQuickReview, encodeMissedQuickReviewFile, encodeQuickReviewFile, parseQuickReview, parseQuickReviewFile,
-  parseQuickReviewTextFile, parseStructuredQuickReview, quickReviewView, retryQuickReview, revealQuickReview, revealQuickReviewHint, scoreQuickReview,
+  parseQuickReviewCsvFile, parseQuickReviewTextFile, parseStructuredQuickReview, quickReviewView, retryQuickReview, revealQuickReview, revealQuickReviewHint, scoreQuickReview,
   combineQuickReviewFiles, previousQuickRecall, quickReviewLineRange, revisitLastQuickRecall, startQuickFeedback, validateEditedQuickReview,
 } from '../apps/web/src/quick-review.ts';
 
@@ -46,6 +46,30 @@ test('local review text accepts only bounded UTF-8 cards under the existing past
     Uint8Array.of(0xff, 0xfe, 0x41, 0), Uint8Array.of(65, 9, 0xe2, 0x82),
     encode(encodeQuickReviewFile([{ prompt: 'Some JSON prompt', answer: 'Some JSON answer' }])),
   ]) assert.equal(parseQuickReviewTextFile(input), null);
+});
+
+
+test('reads bounded UTF-8 review CSV with literal commas, quotes, hints and duplicate prompts', () => {
+  const bytes = (input: string) => new TextEncoder().encode(input);
+  const cards = [
+    { prompt: 'Same, "quoted" prompt', answer: ' =literal <em>答え</em> ', hint: 'A, hint' },
+    { prompt: 'Same, "quoted" prompt', answer: 'another' },
+  ];
+  const original = '\ufeff"prompt",answer,hint\r\n"Same, ""quoted"" prompt"," =literal <em>答え</em> ","A, hint"\r\n' +
+    '"Same, ""quoted"" prompt",another,\r\n';
+  assert.deepEqual(parseQuickReviewCsvFile(bytes(original)), cards);
+  assert.deepEqual(parseQuickReviewCsvFile(bytes('prompt,answer\none,two')), [{ prompt: 'one', answer: 'two' }]);
+  assert.deepEqual(parseQuickReviewFile(bytes(encodeQuickReviewFile(cards))), cards);
+  assert.equal(parseQuickReviewCsvFile(bytes('prompt,answer\n' + Array(10).fill('A,B').join('\n')))?.length, 10);
+  for (const bad of [
+    'answer,prompt\nA,B', 'prompt,answer,tags\nA,B,C', 'prompt,answer,hint,\nA,B,C,',
+    'prompt,answer\nA,B,', 'prompt,answer,hint\nA,B', 'prompt,answer\nA, ', 'prompt,answer\nA,' + 'x'.repeat(241),
+    'prompt,answer\nA,"B\nC"', 'prompt,answer\nA,"Unclosed', 'prompt,answer\nA,"B"surplus',
+    'prompt,answer\nA,B"bad', 'prompt,answer\nA,B\n\nC,D', 'prompt,answer,hint\nA,B, ',
+    'prompt,answer\nA,\u0000B', 'prompt,answer\n', 'prompt,answer\n' + Array(11).fill('A,B').join('\n'),
+  ]) assert.equal(parseQuickReviewCsvFile(bytes(bad)), null, JSON.stringify(bad));
+  assert.equal(parseQuickReviewCsvFile(Uint8Array.from([0xff, 0xfe])), null);
+  assert.equal(parseQuickReviewCsvFile(new Uint8Array(32 * 1024 + 1)), null);
 });
 
 test('rejects excessive, empty, malformed and overlong inputs without echoing private text', () => {

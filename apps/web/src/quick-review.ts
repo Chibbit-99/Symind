@@ -145,6 +145,74 @@ export function parseQuickReviewTextFile(bytes: Uint8Array): readonly Card[] | n
   } catch { return null; }
 }
 
+// A deliberately bounded spreadsheet subset: one physical line per card,
+// double-quoted cells for literal commas, and doubled quotes inside them.
+function quickReviewCsvRow(line: string): string[] | null {
+  const fields: string[] = [];
+  let index = 0;
+  while (fields.length < 3) {
+    let value = '';
+    if (line[index] === '"') {
+      index++;
+      for (;;) {
+        const quote = line.indexOf('"', index);
+        if (quote === -1) return null;
+        value += line.slice(index, quote);
+        index = quote + 1;
+        if (line[index] !== '"') break;
+        value += '"';
+        index++;
+      }
+    } else {
+      const comma = line.indexOf(',', index);
+      const end = comma < 0 ? line.length : comma;
+      value = line.slice(index, end);
+      if (value.includes('"')) return null;
+      index = end;
+    }
+    fields.push(value);
+    if (index === line.length) return fields;
+    if (line[index++] !== ',') return null;
+  }
+  return null;
+}
+
+export function parseQuickReviewCsvFile(bytes: Uint8Array): readonly Card[] | null {
+  if (!bytes.byteLength || bytes.byteLength > MAX_REVIEW_FILE_BYTES) return null;
+  try {
+    const lines = new TextDecoder('utf-8', { fatal: true }).decode(bytes).split(/\r?\n/u);
+    if (lines.at(-1) === '') lines.pop();
+    const header = quickReviewCsvRow(lines[0] ?? '');
+    if (!header || header[0] !== 'prompt' || header[1] !== 'answer' ||
+        (header.length === 3 && header[2] !== 'hint') || lines.length < 2 || lines.length > MAX_CARDS + 1) return null;
+    const rows: StructuredRow[] = [];
+    for (const line of lines.slice(1)) {
+      const fields = quickReviewCsvRow(line);
+      if (!fields || fields.length !== header.length) return null;
+      const [prompt, answer, hint = ''] = fields;
+      if (prompt === undefined || answer === undefined) return null;
+      rows.push({ prompt, answer, hint });
+    }
+    const parsed = validateEditedQuickReview(rows);
+    return parsed.ok ? parsed.cards : null;
+  } catch { return null; }
+}
+
+function reviewFileParser(name: string) {
+  if (/\.csv$/i.test(name)) return {
+    parse: parseQuickReviewCsvFile, maxBytes: MAX_REVIEW_FILE_BYTES,
+    error: 'Choose a UTF-8 CSV with prompt,answer or prompt,answer,hint headers and 1–10 cards, up to 32 KiB.',
+  };
+  if (/\.(?:txt|tsv)$/i.test(name)) return {
+    parse: parseQuickReviewTextFile, maxBytes: MAX_TEXT_FILE_BYTES,
+    error: 'Choose a valid UTF-8 review text file: up to 5000 characters, 1–10 pairs, 240 characters per field.',
+  };
+  return {
+    parse: parseQuickReviewFile, maxBytes: MAX_REVIEW_FILE_BYTES,
+    error: 'Choose a valid Symind review JSON file: up to 32 KiB, 1–10 cards, 240 characters per field.',
+  };
+}
+
 // Separate positional input: the existing prompt/answer grammar is unchanged.
 export function addQuickReviewHints(cards: readonly Card[], text: string): HintResult {
   if (text.length > MAX_HINT_TEXT) return { ok: false, code: 'too-long' };
@@ -888,14 +956,10 @@ export function wireQuickReview() {
       if (fileToolsAvailable()) fileStatus.textContent = 'Clear authored fields before opening a file. Nothing was changed.';
       return;
     }
-    const textFile = /\.(?:txt|tsv)$/i.test(file.name);
-    const maxBytes = textFile ? MAX_TEXT_FILE_BYTES : MAX_REVIEW_FILE_BYTES;
-    const fileError = textFile
-      ? 'Choose a valid UTF-8 review text file: up to 5000 characters, 1–10 pairs, 240 characters per field.'
-      : 'Choose a valid Symind review JSON file: up to 32 KiB, 1–10 cards, 240 characters per field.';
+    const { parse, maxBytes, error } = reviewFileParser(file.name);
     const rejectFile = () => {
       clearImported();
-      fileStatus.textContent = fileError;
+      fileStatus.textContent = error;
     };
     if (file.size === 0 || file.size > maxBytes) { rejectFile(); return; }
     loading = true;
@@ -908,7 +972,7 @@ export function wireQuickReview() {
         clearImported();
         return;
       }
-      const cards = textFile ? parseQuickReviewTextFile(bytes) : parseQuickReviewFile(bytes);
+      const cards = parse(bytes);
       if (!cards) { rejectFile(); return; }
       imported = { file, cards };
       loading = false;
@@ -940,14 +1004,14 @@ export function wireQuickReview() {
     secondLoading = true;
     clearQuestionPreview();
     drawFiles();
-    const textFile = /\.(?:txt|tsv)$/i.test(file.name);
+    const { parse, maxBytes } = reviewFileParser(file.name);
     const safe = () => attempt === secondEpoch && imported === source && secondInput.files?.[0] === file && canPair();
     const rejectSecond = (message: string) => {
       resetSecond(message);
       drawFiles();
     };
     const invalid = 'The second file is not a valid review file. Your first preview is unchanged.';
-    if (file.size === 0 || file.size > (textFile ? MAX_TEXT_FILE_BYTES : MAX_REVIEW_FILE_BYTES)) {
+    if (file.size === 0 || file.size > maxBytes) {
       rejectSecond(invalid);
       return;
     }
@@ -955,7 +1019,7 @@ export function wireQuickReview() {
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (!safe()) return;
-      const cards = textFile ? parseQuickReviewTextFile(bytes) : parseQuickReviewFile(bytes);
+      const cards = parse(bytes);
       if (!cards) { rejectSecond(invalid); return; }
       if (!combineQuickReviewFiles(source.cards, cards)) {
         rejectSecond('Both files together must contain at most 10 cards. Your first preview is unchanged.');
