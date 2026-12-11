@@ -658,6 +658,58 @@ async function runSmoke() {
       assert.deepEqual(await inNotes(`[
         document.activeElement.id, document.querySelector('#note-close').getAttribute('aria-keyshortcuts'),
       ]`), ['note-detail', 'Escape']);
+      // A separate deliberate Escape can decline removal, but another event
+      // from holding that key must not close the reader after focus returns.
+      await enterOn('#note-remove');
+      await expectNotesStatus('Review the saved trial note before removing it.');
+      const removalState = () => inNotes(`[
+        document.querySelector('#note-remove-review').hidden,
+        document.activeElement.id,
+        document.querySelector('#note-detail').hidden,
+        document.querySelector('#note-detail-body').textContent,
+        document.querySelector('#note-title').value,
+        document.querySelector('#note-day').value,
+        document.querySelector('#note-remove-cancel').getAttribute('aria-keyshortcuts'),
+      ]`);
+      const openReview = [false, 'note-remove-cancel', false, 'Outside the date.', unsavedCreate, '2027-03-15', 'Escape'];
+      assert.deepEqual(await removalState(), openReview);
+      await pressEscape(8);
+      assert.deepEqual(await removalState(), openReview);
+      assert.equal(await inNotes(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape', bubbles: true, cancelable: true, isComposing: true,
+      }))`), true);
+      assert.deepEqual(await removalState(), openReview);
+      await inNotes("document.querySelector('#note-remove').focus(); undefined;");
+      await pressEscape();
+      assert.deepEqual(await removalState(), [false, 'note-remove', ...openReview.slice(2)]);
+
+      await inNotes(`(() => {
+        const detail = document.querySelector('#note-detail');
+        const button = document.querySelector('#note-remove-confirm');
+        window.__removalEscapeEvents = [];
+        const record = event => {
+          if (event.key !== 'Escape') return;
+          window.__removalEscapeEvents.push([event.isTrusted, event.repeat, event.target.id]);
+          if (window.__removalEscapeEvents.length === 2) detail.removeEventListener('keydown', record, true);
+        };
+        detail.addEventListener('keydown', record, true);
+        button.focus();
+      })()`);
+      const escape = { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 };
+      await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...escape, type: 'keyDown' });
+      try {
+        await expectNotesStatus('Removal canceled. No note was removed.');
+        await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...escape, type: 'keyDown', autoRepeat: true });
+      } finally {
+        await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...escape, type: 'keyUp' });
+      }
+      assert.deepEqual(await inNotes("window.__removalEscapeEvents.splice(0)"),
+        [[true, false, 'note-remove-confirm'], [true, true, 'note-remove']]);
+      assert.deepEqual(await removalState(), [true, 'note-remove', ...openReview.slice(2)]);
+      assert.deepEqual(await visibleTitles(), ['Synthetic note after selected date']);
+      assert.equal(bridgeInvocations, beforeClosingDated, 'Declining removal uses no bridge call.');
+      assert.deepEqual(await readFile(archivePath), archiveBefore);
+      await inNotes("document.querySelector('#note-detail').focus(); undefined;");
       await pressEscape(8); // Chromium's Shift modifier.
       assert.equal(await inNotes("document.querySelector('#note-detail').hidden"), false);
       assert.equal(await inNotes(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {

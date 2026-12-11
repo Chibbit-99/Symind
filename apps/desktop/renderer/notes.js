@@ -416,6 +416,13 @@ on(get('note-create'), 'submit', event => {
   });
 });
 
+const cancelRemoval = () => {
+  if (pending || !removal || removeReview.hidden) return;
+  clearRemoval();
+  say('Removal canceled. No note was removed.');
+  remove.focus();
+};
+
 const closeReader = () => {
   if (pending || editing() || close.hidden || !readingNote()) return;
   const returnFocus = noteOpener?.isConnected && results.contains(noteOpener) && !noteOpener.disabled ? noteOpener : recent;
@@ -427,7 +434,14 @@ click(close, closeReader);
 on(detail, 'keydown', event => {
   if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat ||
     event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !detail.contains(document.activeElement) ||
-    pending || editing() || removal || !findForm.hidden || close.hidden || !readingNote()) return;
+    pending || editing() || !readingNote()) return;
+  if (removal) {
+    if (removeReview.hidden || !removeReview.contains(document.activeElement)) return;
+    event.preventDefault();
+    cancelRemoval();
+    return;
+  }
+  if (!findForm.hidden || close.hidden) return;
   event.preventDefault();
   closeReader();
 });
@@ -452,12 +466,7 @@ click(remove, () => {
   removeCancel.focus();
 });
 
-click(removeCancel, () => {
-  if (pending || !removal || removeReview.hidden) return;
-  clearRemoval();
-  say('Removal canceled. No note was removed.');
-  remove.focus();
-});
+click(removeCancel, cancelRemoval);
 
 click(removeConfirm, () => {
   if (pending || editing() || !selected || detail.hidden || !removal || removeReview.hidden ||
