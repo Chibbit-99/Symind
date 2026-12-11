@@ -23,6 +23,13 @@ export function wireCanvasActivity() {
   if (!section || !refresh || !status || !items || !filter || !dates || !dateTools || !results) {
     return (_signedIn: boolean) => {};
   }
+  const resetFilters = document.createElement('button');
+  resetFilters.id = 'activity-reset-filters';
+  resetFilters.type = 'button';
+  resetFilters.textContent = 'Clear scheduled check filters';
+  resetFilters.setAttribute('aria-controls', items.id);
+  resetFilters.hidden = true;
+  dateTools.after(resetFilters);
   const format = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   const dayFormat = new Intl.DateTimeFormat('en', {
     timeZone: format.resolvedOptions().timeZone, calendar: 'iso8601', numberingSystem: 'latn',
@@ -109,6 +116,7 @@ export function wireCanvasActivity() {
   const draw = () => {
     if (!signedIn || section.hidden || loaded === null) return;
     const selectedDay = dates.value;
+    resetFilters.hidden = !selectedDay && filter.value === 'all';
     const scoped = selectedDay ? loaded.filter(entry => scheduledDay(entry) === selectedDay) : loaded;
     const entries = filter.value === 'updated' ? scoped.filter(entry => entry.outcome === 'updated') :
       filter.value === 'problems' ? scoped.filter(entry => problemOutcomes.has(entry.outcome)) : scoped;
@@ -130,6 +138,7 @@ export function wireCanvasActivity() {
     drawDateOptions('');
     filter.value = 'all';
     filter.disabled = true;
+    resetFilters.hidden = true;
     results.textContent = '';
     items.replaceChildren();
     drawDesk('');
@@ -188,6 +197,15 @@ export function wireCanvasActivity() {
 
   filter.addEventListener('change', draw);
   dates.addEventListener('change', draw);
+  resetFilters.addEventListener('click', () => {
+    if (!signedIn || loaded === null || document.hidden || resetFilters.closest('[hidden], [inert]') ||
+        !section.contains(resetFilters)) return;
+    filter.value = 'all';
+    drawDateOptions('');
+    // Return focus to the filter before draw hides the reset control.
+    filter.focus();
+    draw();
+  });
   refresh.addEventListener('click', () => { void load(); });
   return (enabled: boolean) => {
     signedIn = enabled;

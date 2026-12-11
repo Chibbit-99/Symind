@@ -96,8 +96,18 @@ async function checkBrowser(seeded) {
       const dateOptions = () => date.locator('option').evaluateAll(options => options.map(option => option.value));
       const refresh = page.getByRole('button', { name: 'Refresh activity', exact: true });
       const rows = page.locator('#activity-items > li');
+      const reset = page.locator('#activity-reset-filters');
+      const assertReset = async expectedRows => {
+        await reset.press('Enter');
+        assert.equal(await filter.inputValue(), 'all');
+        assert.equal(await date.inputValue(), '');
+        assert.equal(await filter.evaluate(element => element === document.activeElement), true);
+        assert.equal(await reset.isVisible(), false);
+        assert.equal(await rows.count(), expectedRows);
+      };
       assert.equal(await summary.isVisible(), false);
       assert.equal(await date.isVisible(), false);
+      assert.equal(await reset.isVisible(), false);
       assert.equal(await sample.textContent(), '');
       const signIn = async () => {
         const auth = Promise.all(['/api/owner/connections/canvas', '/api/owner/goals/school-day', '/api/owner/inbox',
@@ -186,6 +196,7 @@ async function checkBrowser(seeded) {
         await refreshTo('actual', 200);
         await sample.getByText(fresh).waitFor();
         assert.equal(await date.inputValue(), sharedDay);
+        assert.equal(await rows.count(), 2);
         await date.selectOption('');
       }
       assert.equal(await snapshot(), loaded);
@@ -239,7 +250,14 @@ async function checkBrowser(seeded) {
         assert.deepEqual(await rows.locator('time').evaluateAll(times => times.map(time => time.dateTime)),
           [new Date(scheduled(19)).toISOString(), new Date(scheduled(19) + 60000).toISOString()]);
         assert.equal(await dateStatus.textContent(), 'Showing 1 of 20 last-loaded checks scheduled on ' + sharedDay + '.');
-        await filter.press('Home');
+        await page.keyboard.press('Tab');
+        assert.equal(await reset.evaluate(element => {
+          const rect = element.getBoundingClientRect();
+          return element === document.activeElement && element.matches(':focus-visible') &&
+            rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth && document.documentElement.scrollWidth === innerWidth;
+        }), true);
+        await assertReset(20);
+        await date.selectOption(sharedDay);
         assert.equal(await date.inputValue(), sharedDay);
         assert.equal(await rows.count(), 2);
         assert.deepEqual(await rows.locator('time:first-of-type').evaluateAll(times => times.map(time => time.dateTime)),
@@ -251,6 +269,20 @@ async function checkBrowser(seeded) {
       assert.deepEqual(await page.evaluate(() => globalThis.canvasHistoryIO), []);
 
       await context.setOffline(false);
+      let readsBeforeExpiry = expectedReads;
+      if (seeded) {
+        // A separate rollout keeps the recovery assertion above intact.
+        // The stale option is still selected until the owner explicitly clears it.
+        await refreshTo('without-selected-day', 200);
+        readsBeforeExpiry++;
+        await dateStatus.getByText('No matching last-loaded checks scheduled on ' + sharedDay + '.', { exact: true }).waitFor();
+        assert.equal(await date.inputValue(), sharedDay);
+        assert.equal(await rows.count(), 0);
+        await assertReset(18);
+        assert(!(await dateOptions()).includes(sharedDay));
+        assert.deepEqual(requests, Array(readsBeforeExpiry).fill(`GET ${activityPath}`));
+        assert.deepEqual(await page.evaluate(() => globalThis.canvasHistoryIO), []);
+      }
       await context.clearCookies();
       await refreshTo('actual', 401);
       await page.getByText('Sign in again to see calendar checks.', { exact: true }).waitFor();
@@ -258,8 +290,9 @@ async function checkBrowser(seeded) {
       assert.deepEqual(await Promise.all([sample.textContent(), outcomes.textContent(), problem.textContent()]), ['', '', '']);
       assert.equal(await draft.inputValue(), 'Synthetic unsent deadline');
       assert.equal(await date.isVisible(), false);
+      assert.equal(await reset.isVisible(), false);
       assert.deepEqual(await dateOptions(), ['']);
-      assert.deepEqual(requests, Array(expectedReads + 1).fill(`GET ${activityPath}`));
+      assert.deepEqual(requests, Array(readsBeforeExpiry + 1).fill(`GET ${activityPath}`));
       assert.deepEqual(await page.evaluate(() => globalThis.canvasHistoryIO), []);
 
       // Leave the authorized renderer only through its real Lock action. A
@@ -270,6 +303,8 @@ async function checkBrowser(seeded) {
       await sample.getByText(fresh, { exact: !seeded }).waitFor();
       await draft.fill('Synthetic draft cleared on Lock');
       if (seeded) await date.selectOption(sharedDay);
+      const oldReset = await reset.elementHandle();
+      assert(oldReset);
       const seen = new Promise(resolve => { notice = resolve; });
       const done = new Promise(resolve => { settled = resolve; });
       responseMode = 'late';
@@ -279,6 +314,8 @@ async function checkBrowser(seeded) {
       try { await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter'); }
       finally { release(); }
       await done;
+      await oldReset.dispatchEvent('click');
+      assert.equal(await reset.isVisible(), false);
       assert.equal(requests.length, atLock);
       assert.equal(await summary.isVisible(), false);
       assert.deepEqual(await Promise.all([sample.textContent(), outcomes.textContent(), problem.textContent()]), ['', '', '']);
@@ -289,7 +326,7 @@ async function checkBrowser(seeded) {
       assert.deepEqual(errors, []);
       await context.close();
     }
-    console.log(`Exact local Canvas history (${seeded ? 'bounded sample' : 'empty'}): native 320px/200% light and dark, scheduled-date/outcome intersection, draft unchanged, 503/stale/recovery, 401 and late Lock. No additional requests or browser storage.`);
+    console.log(`Exact local Canvas history (${seeded ? 'bounded sample' : 'empty'}): native 320px/200% light and dark, scheduled-date/outcome intersection and keyboard reset, draft unchanged, 503/stale/recovery, 401 and late Lock. No additional requests or browser storage.`);
   } finally {
     await browser.close();
   }
