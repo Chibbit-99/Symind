@@ -84,8 +84,10 @@ try {
     const status = week.locator('#manual-week-status');
     const activity = page.getByRole('region', { name: 'Manual planner activity in this tab', exact: true });
     const activityRows = page.locator('#manual-deadline-activity-items > li');
+    const deadlineReceipts = ['Add deadline', 'Add deadline'];
+    const setupBlockReceipt = 'Add study block';
     const earlierActivity = await activityRows.allTextContents();
-    assert.deepEqual(earlierActivity, ['Add deadline', 'Add deadline']);
+    assert.deepEqual(earlierActivity, [...deadlineReceipts, setupBlockReceipt]);
     const slots = week.getByRole('list', { name: 'Manual weekly suggestions', exact: true });
     const shown = (title, times) => slots.getByRole('listitem').filter({ hasText: title }).getByText(times, { exact: false });
     const io = () => page.evaluate(() => globalThis.availabilityIO);
@@ -506,13 +508,16 @@ try {
     const activityFilter = activity.getByLabel('Filter local planner activity', { exact: true });
     await activityFilter.press('End');
     await activityFilter.press('ArrowUp');
+    assert.equal(await activityFilter.inputValue(), 'study-blocks');
+    assert.deepEqual(await activity.getByRole('listitem').allTextContents(), [weeklyReceipt, setupBlockReceipt]);
+    await activityFilter.press('ArrowUp');
     assert.equal(await activityFilter.inputValue(), 'add-week');
     assert.deepEqual(await activity.getByRole('listitem').allTextContents(), [weeklyReceipt]);
     await activityFilter.press('Home');
     assert.equal(await activityFilter.inputValue(), 'all');
     await activityFilter.press('ArrowDown');
     assert.equal(await activityFilter.inputValue(), 'add');
-    assert.deepEqual(await activity.getByRole('listitem').allTextContents(), earlierActivity);
+    assert.deepEqual(await activity.getByRole('listitem').allTextContents(), deadlineReceipts);
     await nav.getByRole('link', { name: 'Today', exact: true }).press('Enter');
 
     await calendarFile.setInputFiles(allDayFile('weekly-all-day-before-lock.ics'));
