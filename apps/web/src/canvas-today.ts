@@ -248,6 +248,29 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
         actions.append(button, receipt);
         item.append(actions);
       }
+      if (sourceHref && reviewableSnapshot === snapshot) {
+        const href = sourceHref;
+        const actions = document.createElement('div');
+        actions.className = 'draft-controls';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = 'Find in Inbox';
+        button.setAttribute('aria-label', `Find in Inbox: ${entry.title}`);
+        button.dataset.canvasInbox = '';
+        const feedback = document.createElement('span');
+        feedback.dataset.canvasInboxStatus = '';
+        feedback.setAttribute('role', 'status');
+        button.addEventListener('click', () => {
+          if (!signedIn || panel.hidden || document.hidden || button.disabled ||
+              reviewableSnapshot !== snapshot || !list.contains(button)) return;
+          feedback.textContent = '';
+          if (!findVisibleUpdate(href)) {
+            feedback.textContent = 'No unique visible Inbox update for this exact source link. Inbox filters were not changed.';
+          }
+        });
+        actions.append(button, feedback);
+        item.append(actions);
+      }
       if (!timed && date && isLocalDay(date) && sourceHref && reviewableSnapshot === snapshot) {
         const href = sourceHref;
         const actions = document.createElement('div');
@@ -279,29 +302,6 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
           feedback.textContent = `${found}${scope} Nothing was saved.`;
           const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
           dayTimer = window.setTimeout(clearStudyPreview, Math.max(1, midnight.getTime() - now.getTime()));
-        });
-        actions.append(button, feedback);
-        item.append(actions);
-      }
-      if (sourceHref && reviewableSnapshot === snapshot) {
-        const href = sourceHref;
-        const actions = document.createElement('div');
-        actions.className = 'draft-controls';
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.textContent = 'Find in Inbox';
-        button.setAttribute('aria-label', `Find in Inbox: ${entry.title}`);
-        button.dataset.canvasInbox = '';
-        const feedback = document.createElement('span');
-        feedback.dataset.canvasInboxStatus = '';
-        feedback.setAttribute('role', 'status');
-        button.addEventListener('click', () => {
-          if (!signedIn || panel.hidden || document.hidden || button.disabled ||
-              reviewableSnapshot !== snapshot || !list.contains(button)) return;
-          feedback.textContent = '';
-          if (!findVisibleUpdate(href)) {
-            feedback.textContent = 'No unique visible Inbox update for this exact source link. Inbox filters were not changed.';
-          }
         });
         actions.append(button, feedback);
         item.append(actions);
