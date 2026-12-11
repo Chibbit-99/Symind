@@ -1,5 +1,5 @@
 import type { CanvasToday } from '../../../packages/shared/src/contracts.ts';
-import type { PrepareCalendarDeadline } from './planner.ts';
+import type { PrepareCalendarDeadline, PrepareCanvasStudyBlock } from './planner.ts';
 import type { CanvasStudyPreview } from './study-slot.ts';
 import { isLocalDay, localDay } from './planner-store.ts';
 
@@ -26,7 +26,7 @@ export function canvasTimedDraftDate(instant: string, timeZone: string): string 
 }
 
 export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisibleUpdate: (sourceHref: string) => boolean,
-  previewStudyTime: (due: string | number, now: Date) => CanvasStudyPreview) {
+  previewStudyTime: (due: string | number, now: Date) => CanvasStudyPreview, prepareStudyBlock: PrepareCanvasStudyBlock) {
   const panel = document.getElementById('canvas-today');
   const status = document.getElementById('today-canvas-status');
   const metadata = document.getElementById('today-canvas-freshness');
@@ -43,12 +43,16 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
   let reviewableSnapshot: CanvasToday | null = null;
   const sourceHrefByRow = new WeakMap<Element, string>();
   let studyFeedback: HTMLElement | null = null;
+  let studyCopy: { button: HTMLButtonElement; status: HTMLElement } | null = null;
   let studyDay = '';
   let previewExpiresAt = Infinity;
   let previewTimer: number | undefined;
   const clearStudyPreview = () => {
     if (studyFeedback) studyFeedback.textContent = '';
     studyFeedback = null;
+    studyCopy?.button.remove();
+    studyCopy?.status.remove();
+    studyCopy = null;
     studyDay = '';
     previewExpiresAt = Infinity;
     window.clearTimeout(previewTimer);
@@ -289,10 +293,11 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
         const feedback = document.createElement('span');
         feedback.dataset.canvasStudyStatus = '';
         feedback.setAttribute('role', 'status');
+        const canPreview = () => signedIn && !panel.hidden && document.visibilityState === 'visible' &&
+          !button.disabled && reviewableSnapshot === snapshot && list.contains(button) &&
+          sourceHrefByRow.get(item) === href && !button.closest('[hidden], [inert]');
         button.addEventListener('click', event => {
-          if (!event.isTrusted || !signedIn || panel.hidden || document.visibilityState !== 'visible' ||
-              button.disabled || reviewableSnapshot !== snapshot || !list.contains(button) ||
-              sourceHrefByRow.get(item) !== href || button.closest('[hidden], [inert]')) return;
+          if (!event.isTrusted || !canPreview()) return;
           clearStudyPreview();
           const now = new Date();
           const result = previewStudyTime(deadline, now);
@@ -310,6 +315,43 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
           const pendingDue = typeof deadline === 'number' && deadline > now.getTime() ? deadline : Infinity;
           previewExpiresAt = Math.min(midnight.getTime(), pendingDue);
           previewTimer = window.setTimeout(clearStudyPreview, Math.max(1, previewExpiresAt - now.getTime()));
+          if (result.kind !== 'slot') return;
+          const copy = document.createElement('button');
+          copy.type = 'button';
+          copy.textContent = 'Copy title and time to block draft';
+          const copyStatus = document.createElement('span');
+          copyStatus.setAttribute('role', 'status');
+          studyCopy = { button: copy, status: copyStatus };
+          button.after(copy, copyStatus);
+          const finish = (message: string, returnFocus = false) => {
+            clearStudyPreview();
+            if (returnFocus && canPreview()) button.focus();
+            studyFeedback = feedback;
+            feedback.textContent = message;
+          };
+          copy.addEventListener('click', copyEvent => {
+            if (!copyEvent.isTrusted || studyCopy?.button !== copy || !canPreview() ||
+                copy.parentElement !== actions || copy.closest('[hidden], [inert]')) return;
+            const at = new Date();
+            if (studyDay !== localDay(at) || at.getTime() >= previewExpiresAt) {
+              clearStudyPreview();
+              return;
+            }
+            const current = previewStudyTime(deadline, at);
+            if (current.kind !== 'slot' || current.day !== result.day || current.start !== result.start ||
+                current.end !== result.end) {
+              finish('The study time changed. Preview again before copying. Nothing was copied.', true);
+              return;
+            }
+            const outcome = prepareStudyBlock(current, entry.title);
+            if (outcome === 'prepared') {
+              finish('Title and time copied to the blank study block form. Nothing was added.');
+            } else {
+              copyStatus.textContent = outcome === 'dirty'
+                ? 'Finish or clear your current study block draft before copying. Nothing was changed.'
+                : 'The study block form is not ready in this tab. Nothing was changed.';
+            }
+          });
         });
         actions.append(button, feedback);
         item.append(actions);
