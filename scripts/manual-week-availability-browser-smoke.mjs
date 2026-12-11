@@ -162,6 +162,62 @@ try {
       await shown('Synthetic Friday prep', '2027-03-12 · 10:15–10:45').waitFor();
       await shown('Synthetic next prep', '2027-03-13 · 09:00–09:30').waitFor();
     }
+    // Reset the selected deadlines and old review in one step, not the rest of the plan.
+    const search = week.getByRole('searchbox', { name: 'Find a deadline to plan', exact: true });
+    const clearFilter = week.getByRole('button', { name: 'Clear deadline filter', exact: true });
+    const clearSelected = week.getByRole('button', { name: 'Clear selected deadlines', exact: true });
+    const skip = week.getByLabel('Skip a date', { exact: true });
+    await disclosures.press('Enter');
+    await firstDate.selectOption('2027-03-12');
+    await firstStart.fill('10:00');
+    await firstEnd.fill('11:00');
+    await skip.selectOption('2027-03-18');
+    await week.getByRole('spinbutton', { name: /^Minutes for Synthetic Friday prep/ }).fill('35');
+    await search.fill('Friday');
+    assert.equal(await week.getByRole('checkbox', { name: /^Synthetic next prep · Due/ }).isChecked(), true);
+    await preview.press('Enter');
+    await review.press('Enter');
+    await confirm.waitFor();
+    const oldConfirm = await confirm.elementHandle();
+    assert.ok(oldConfirm);
+    await clearSelected.dispatchEvent('click');
+    assert.equal(await confirm.isVisible(), true);
+    await clearFilter.focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await clearSelected.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return el === document.activeElement && el.matches(':focus-visible') && box.width > 0 &&
+        box.left >= 0 && box.right <= innerWidth && document.documentElement.scrollWidth === innerWidth;
+    }), true);
+    await page.keyboard.press('Enter');
+    await status.getByText('Deadline selection and its optional minutes cleared.', { exact: false }).waitFor();
+    assert.equal(await clearSelected.isDisabled(), true);
+    assert.equal(await search.evaluate(el => el === document.activeElement), true);
+    assert.equal(await confirm.isVisible(), false);
+    await oldConfirm.dispatchEvent('click');
+    await oldConfirm.dispose();
+    assert.equal(await slots.getByRole('listitem').count(), 0);
+    assert.equal(await week.locator('#manual-week-choices input:checked').count(), 0);
+    assert.equal(await week.locator('#manual-week-effort input').count(), 0);
+    assert.equal(await search.inputValue(), 'Friday');
+    assert.equal(await minutes.inputValue(), '30');
+    assert.equal(await skip.inputValue(), '2027-03-18');
+    assert.deepEqual(await Promise.all([firstDate.inputValue(), firstStart.inputValue(), firstEnd.inputValue()]),
+      ['2027-03-12', '10:00', '11:00']);
+    assert.equal(await availability.evaluate(el => el.open), true);
+    assert.equal(await exclusion.isVisible(), true);
+    assert.deepEqual(await io(), []);
+    assert.deepEqual(requests, []);
+    await clearFilter.press('Enter');
+    for (const name of ['Synthetic Friday prep', 'Synthetic next prep']) {
+      await week.getByRole('checkbox', { name: new RegExp('^' + name + ' · Due') }).press('Space');
+    }
+    assert.deepEqual(await week.locator('#manual-week-effort input').evaluateAll(inputs => inputs.map(input => input.value)), ['', '']);
+    await firstDate.selectOption('');
+    await firstStart.fill('');
+    await firstEnd.fill('');
+    await skip.selectOption('');
+    await disclosures.press('Enter');
     await secondEvent.press('Enter');
     await selectEvent.press('Enter'); // Duplicate selection is a no-op, not a third exclusion.
     await thirdEvent.press('Enter');

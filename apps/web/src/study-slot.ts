@@ -347,6 +347,13 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
       !duration || !skipDate || !effortGroup || !effortList || !availabilityDetails || availabilityFields.length !== 3 || !status || !results ||
       !explain || !explanation || !explanationHeading || !explanationRows || !openReview || !reviewPanel || !reviewScope || !reviewRows || !cancel || !confirm) return null;
 
+  const clearSelected = document.createElement('button');
+  clearSelected.type = 'button';
+  clearSelected.textContent = 'Clear selected deadlines';
+  clearSelected.setAttribute('aria-controls', `${choices.id} ${results.id}`);
+  clearSelected.disabled = true;
+  clearSearch.after(' ', clearSelected);
+
   let tasks: DraftTask[] | undefined;
   let hours: StudyHours | null | undefined;
   let blocks: StudyBlock[] | undefined;
@@ -464,6 +471,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     explanationRows.replaceChildren();
   };
   const updateReview = () => {
+    clearSelected.disabled = !canFilter() || pending !== null || selection().length === 0;
     explain.hidden = !shown?.plan.some(row => row.slot === null);
     explain.disabled = explain.hidden || reviewed !== null || pending !== null;
     openReview.hidden = !shown?.plan.some(row => row.slot !== null);
@@ -492,6 +500,15 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek) {
     results.replaceChildren();
     status.textContent = message;
   };
+  clearSelected.addEventListener('click', event => {
+    if (!event.isTrusted || clearSelected.disabled || !canFilter() || pending ||
+        !panel.contains(clearSelected) || clearSelected.closest('[hidden], [inert]')) return;
+    for (const { input } of choiceRows) input.checked = false;
+    filterChoices();
+    drawEffort();
+    clearResult('Deadline selection and its optional minutes cleared. Other preview settings are unchanged. Nothing was saved.');
+    search.focus();
+  });
   const updateExclusions = (next: readonly ReviewedCalendarExclusion[], message = '') => {
     const active = document.activeElement;
     const restoreFocus = exclusionButtons.contains(active) || active === openReview || reviewPanel.contains(active);
