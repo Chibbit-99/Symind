@@ -79,12 +79,15 @@ try {
       await page.goto(origin.href);
       const nav = page.getByRole('navigation', { name: 'Study desk' });
       const owner = page.getByRole('link', { name: 'Owner access', exact: true });
+      const skip = page.getByRole('link', { name: 'Skip to study workspace', exact: true });
+      const planner = page.locator('#planner');
       const appearance = page.getByRole('button', { name: 'Appearance', exact: true });
       const status = page.locator('#service-status');
       const retry = page.getByRole('button', { name: 'Recheck Worker status', exact: true });
       await page.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
       assert.equal(await nav.isVisible(), false);
       assert.equal(await owner.isVisible(), false);
+      assert.equal(await skip.count(), 0, 'Signed-out users cannot tab into private workspace navigation.');
       const requestsReady = Promise.all(ownerReads.map(path => page.waitForResponse(origin.origin + path)));
       await page.getByLabel('Owner access token').evaluate((input, secret) => { input.value = secret; }, token);
       await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
@@ -118,6 +121,45 @@ try {
         }, [size, font]);
         return metrics(page);
       };
+      const skipIntoWorkspace = async () => {
+        await owner.press('Enter');
+        await page.waitForURL(url => url.hash === '#owner-heading');
+        await owner.focus();
+        await page.keyboard.press('Shift+Tab');
+        assert.equal(await focused(skip), true);
+        const box = await skip.evaluate(node => {
+          const r = node.getBoundingClientRect(), style = getComputedStyle(node);
+          const luminance = text => {
+            const values = text.match(/\d+/g).slice(0, 3).map(v => Number(v) / 255)
+              .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+            return values[0] * 0.2126 + values[1] * 0.7152 + values[2] * 0.0722;
+          };
+          const ink = luminance(style.color), fill = luminance(style.backgroundColor);
+          return {
+            visible: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight &&
+              node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)),
+            contrast: (Math.max(ink, fill) + 0.05) / (Math.min(ink, fill) + 0.05),
+            viewportFits: document.documentElement.scrollWidth <= innerWidth,
+          };
+        });
+        assert.ok(box.visible && box.viewportFits && box.contrast >= 4.5, JSON.stringify(box));
+        await page.keyboard.press('Enter');
+        await page.waitForURL(url => url.hash === '#planner');
+        assert.equal(await planner.evaluate(node => node === document.activeElement), true);
+        assert.equal(await planner.evaluate(node => {
+          const heading = node.querySelector('#planner-heading').getBoundingClientRect();
+          const header = document.querySelector('.desk-topbar');
+          const sticky = getComputedStyle(header).position === 'sticky' ? header.getBoundingClientRect().bottom : 0;
+          return heading.top >= sticky && heading.bottom <= innerHeight;
+        }), true, 'The workspace heading must not land behind header chrome.');
+        await page.keyboard.press('Tab');
+        assert.equal(await planner.evaluate(node => {
+          const active = document.activeElement;
+          return node.contains(active) && active !== node &&
+            active.matches('a[href],button,input,select,textarea,summary,[tabindex]') && active.matches(':focus-visible');
+        }), true, 'After bypassing navigation, Tab reaches an actual workspace control.');
+        assert.equal(await title.inputValue(), 'Synthetic unsaved mobile navigation draft');
+      };
       for (const font of ['', 'DejaVu Sans']) {
         for (const width of [320, 375, 390, 430]) {
           const m = await layoutAt(width, 100, font);
@@ -129,6 +171,7 @@ try {
         const m = await layoutAt(320, 200, font);
         assert.ok(m.width === 320 && m.distinctStatus && m.hits && m.fits && m.statusContrast >= 4.5,
           JSON.stringify({ colorScheme, font, m }));
+        await skipIntoWorkspace();
         await owner.focus();
         await page.keyboard.press('Tab');
         assert.equal(await focused(appearance), true);
@@ -160,6 +203,7 @@ try {
       for (const [width, rail] of [[851, 192], [1360, 234]]) {
         const m = await layoutAt(width, 100, '');
         assert.deepEqual([m.width, m.header, m.railWidth, m.navRows, m.headingY, m.navInset], [width, 67, rail, 7, 150, 15]);
+        if (width === 851) await skipIntoWorkspace();
       }
       await layoutAt(320, 200, 'DejaVu Sans');
       await context.setOffline(true);
@@ -196,6 +240,7 @@ try {
       await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
       assert.equal(await nav.isVisible(), false);
       assert.equal(await owner.isVisible(), false);
+      assert.equal(await skip.count(), 0, 'Lock removes the skip link from the accessible owner shell.');
       assert.equal(await appearance.isVisible(), true);
       assert.equal(await title.inputValue(), '');
       assert.deepEqual(requestHistory, ['GET /api/health', 'GET /api/health'], 'Lock is still local.');

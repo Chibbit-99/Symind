@@ -28,6 +28,14 @@
 body { margin: 0; background: var(--bg); color: var(--text); }
 main { max-width: 65rem; margin: auto; padding: 1.25rem clamp(.8rem, 4vw, 2.5rem) 3rem; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.desk-skip-workspace { display: none; }
+body:has(#desk-nav:not([hidden])) .desk-skip-workspace {
+  display: block; position: fixed; inset-block-start: 8px; inset-inline-start: 12px;
+  z-index: 10; max-inline-size: calc(100% - 24px); padding: 6px 10px;
+  border-radius: var(--desk-radius-md); background: var(--accent); color: var(--on-accent);
+  font-weight: 700; overflow-wrap: anywhere;
+}
+.desk-skip-workspace:not(:focus) { clip-path: inset(50%); }
 header, .section-heading { display: flex; flex-wrap: wrap; gap: .65rem 1rem; align-items: center; justify-content: space-between; }
 header { padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
 .brand { display: flex; align-items: center; gap: .7rem; font-weight: 800; font-size: 1.15rem; line-height: 1.15; }
