@@ -283,6 +283,64 @@ test('study block removal requires the exact reviewed row and live approval', as
   }
 });
 
+test('undo restores one exact removed study block only while authorized and absent', async () => {
+  const factory = new IDBFactory();
+  const first = await openDraftStore(factory);
+  const second = await openDraftStore(factory);
+  const removed = { id: 'removed', title: 'Synthetic study time', day: '2027-03-10', start: '14:00', end: '15:00' };
+  const kept = { ...removed, id: 'kept', title: 'Unrelated block', start: '11:00', end: '12:00' };
+  const undo = (reviewed = removed, mayWrite = () => true) =>
+    first.updateStudyBlocks({ kind: 'undo-remove', reviewed, mayWrite });
+  const remove = (reviewed: typeof removed) =>
+    second.updateStudyBlocks({ kind: 'remove', reviewed, mayWrite: () => true });
+  try {
+    await first.updateStudyBlocks({ kind: 'add', block: removed });
+    await first.updateStudyBlocks({ kind: 'add', block: kept });
+    await first.update(make('unrelated-deadline'));
+    await first.writeStudyHours({ start: '10:00', end: '14:00' }, null, () => true);
+    await remove(removed);
+
+    let live = true;
+    const invalidated = undo(removed, () => live);
+    live = false;
+    await assert.rejects(invalidated, /undo is no longer current/);
+    await assert.rejects(undo({ ...removed, title: ' Synthetic study time ' }), /cannot be restored exactly/);
+    assert.deepEqual(await second.readStudyBlocks(), [kept]);
+
+    const reviewed = { ...removed };
+    const pending = undo(reviewed);
+    reviewed.title = 'Mutation after review';
+    assert.deepEqual(await pending, [kept, removed]);
+    await assert.rejects(undo(), /already present/);
+    assert.deepEqual(await second.readStudyBlocks(), [kept, removed]);
+    await remove(removed);
+
+    const sameId = { ...removed, title: 'New block using that identity' };
+    await second.updateStudyBlocks({ kind: 'add', block: sameId });
+    await assert.rejects(undo(), /already present/);
+    assert.deepEqual(await second.readStudyBlocks(), [kept, sameId]);
+    await remove(sameId);
+
+    const sameDetails = { ...removed, id: 'different-id' };
+    await second.updateStudyBlocks({ kind: 'add', block: sameDetails });
+    await assert.rejects(undo(), /already present/);
+    assert.deepEqual(await second.readStudyBlocks(), [kept, sameDetails]);
+    await remove(sameDetails);
+
+    for (let i = 1; i < MAX_STUDY_BLOCKS; i++) {
+      await second.updateStudyBlocks({ kind: 'add', block: { ...kept, id: `capacity-${i}` } });
+    }
+    const full = await second.readStudyBlocks();
+    await assert.rejects(undo(), /list is full/);
+    assert.deepEqual(await second.readStudyBlocks(), full);
+    assert.deepEqual((await second.read()).map(task => task.id), ['unrelated-deadline']);
+    assert.deepEqual(await second.readStudyHours(), { start: '10:00', end: '14:00' });
+  } finally {
+    second.close();
+    first.close();
+  }
+});
+
 test('reviewed subject rename changes only the exact bounded named bucket in place', async () => {
   const factory = new IDBFactory();
   const first = await openDraftStore(factory);

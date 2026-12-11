@@ -170,6 +170,25 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     !copyDate || !copyCount || !copySingle || !previewCopies || !weeklyCopy || !weeklyDates ||
     !confirmWeeklyCopy || !cancelCopy || !status || !content || !filter || !filterStatus) return null;
 
+  const undoControl = document.createElement('button');
+  undoControl.type = 'button';
+  undoControl.textContent = 'Undo last study block removal';
+  const undoNote = document.createElement('small');
+  undoNote.id = 'study-block-undo-note';
+  undoNote.textContent = 'Only in this tab. Switching away or another study block action clears it.';
+  undoControl.setAttribute('aria-describedby', 'study-block-status study-block-undo-note');
+  const undoAction = document.createElement('div');
+  undoAction.append(undoControl, ' ', undoNote);
+  undoAction.hidden = undoControl.disabled = true;
+  status.after(undoAction);
+  let removed: StudyBlock | null = null;
+  let undoGeneration = 0;
+  const clearUndo = () => {
+    undoGeneration++;
+    removed = null;
+    undoAction.hidden = undoControl.disabled = true;
+  };
+
   let db: PlannerStore | null = null;
   let busy = false;
   let session = 0;
@@ -235,6 +254,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       editTitle.focus();
       return;
     }
+    clearUndo();
     copySource = { ...block };
     copyDetails.textContent = describe(block);
     copyForm.hidden = false;
@@ -252,6 +272,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       editTitle.focus();
       return;
     }
+    clearUndo();
     editing = block;
     editTitle.value = block.title;
     editDay.value = block.day;
@@ -312,7 +333,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
         if (busy || !mayWrite()) return;
         const reviewed = { ...block };
         if (window.confirm(`Remove this saved study block from this browser?\n\n${describe(reviewed)} local time`) && mayWrite()) {
-          void apply({ kind: 'remove', reviewed, mayWrite });
+          void apply({ kind: 'remove', reviewed, mayWrite }, remove);
         }
       });
       const edit = document.createElement('button');
@@ -367,18 +388,28 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     draw(loaded);
   });
 
-  const apply = async (change: StudyBlockChange) => {
-    if (!db || busy || restoring || panel.hidden || copySource || (change.kind === 'remove' && !change.mayWrite())) return;
+  const apply = async (change: StudyBlockChange, removeControl?: HTMLButtonElement) => {
+    const mayWrite = change.kind === 'remove' || change.kind === 'undo-remove' ? change.mayWrite : () => true;
+    if (!db || busy || restoring || panel.hidden || copySource || !mayWrite()) return;
+    const wasUndoFocused = change.kind === 'undo-remove' && document.activeElement === undoControl;
+    const undoFocusUnchanged = () => wasUndoFocused &&
+      (document.activeElement === undoControl || document.activeElement === document.body);
+    if (change.kind === 'undo-remove') undoControl.disabled = true;
+    else clearUndo();
     const attempt = session;
+    const recovery = undoGeneration;
     busy = true;
     syncFilter();
     fieldset.disabled = true;
     editFields.disabled = true;
     status.textContent = '';
     let focusUpdated: string | undefined;
+    let focusAdd = false;
     try {
       const blocks = await db.updateStudyBlocks(change);
-      if (attempt !== session || (change.kind === 'remove' && !change.mayWrite())) return;
+      if (attempt !== session || !mayWrite()) return;
+      const offerUndoFocus = removeControl && document.activeElement === removeControl;
+      const restoreFocus = undoFocusUnchanged();
       draw(blocks);
       receive(blocks);
       if (change.kind === 'add') {
@@ -396,11 +427,29 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
           ? 'Study block updated with an overlap.'
           : 'Study block updated in this browser.';
         focusUpdated = change.id;
+      } else if (change.kind === 'undo-remove') {
+        clearUndo();
+        status.textContent = overlappingStudyBlocks(change.reviewed, blocks).length
+          ? 'Study block restored with an overlap.'
+          : 'Study block restored in this browser.';
+        if (restoreFocus) focusUpdated = change.reviewed.id;
       } else {
         status.textContent = 'Study block removed from this browser.';
+        if (recovery === undoGeneration && document.visibilityState === 'visible') {
+          removed = { ...change.reviewed };
+          undoAction.hidden = undoControl.disabled = false;
+          if (offerUndoFocus) undoControl.focus();
+        }
       }
     } catch (error) {
-      if (attempt === session) status.textContent = error instanceof Error ? error.message : 'Could not save the study block.';
+      if (change.kind === 'undo-remove' && recovery !== undoGeneration) return;
+      if (attempt === session) {
+        if (change.kind === 'undo-remove') {
+          focusAdd = undoFocusUnchanged();
+          clearUndo();
+        }
+        status.textContent = error instanceof Error ? error.message : 'Could not save the study block.';
+      }
     } finally {
       if (attempt === session) {
         busy = false;
@@ -408,9 +457,22 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
         editFields.disabled = editForm.hidden;
         syncFilter();
         if (focusUpdated !== undefined) focusEditButton(focusUpdated);
+        else if (focusAdd) title.focus();
       }
     }
   };
+
+  undoControl.addEventListener('click', event => {
+    const reviewed = removed;
+    const attempt = session;
+    const recovery = undoGeneration;
+    const mayWrite = () => reviewed !== null && removed === reviewed && attempt === session &&
+      recovery === undoGeneration && db !== null && !editing && !copySource && !restoring &&
+      !panel.hidden && document.visibilityState === 'visible' && undoControl.isConnected &&
+      !undoControl.closest('[hidden], [inert]');
+    if (!event.isTrusted || !reviewed || undoControl.disabled || !mayWrite()) return;
+    void apply({ kind: 'undo-remove', reviewed, mayWrite });
+  });
 
   const copyAvailable = () => !busy && !restoring && !panel.hidden && !copyForm.hidden &&
     document.visibilityState === 'visible';
@@ -519,10 +581,13 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') { refreshDateView(); return; }
+    clearUndo();
     if (!copySource) return;
     closeCopy();
     if (!busy) status.textContent = 'Copy review closed when this tab was hidden. Nothing was copied.';
   });
+
+  window.addEventListener('pagehide', clearUndo);
 
   editForm.addEventListener('submit', event => {
     event.preventDefault();
@@ -572,11 +637,12 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     restoreReady: () => db !== null && !fieldset.disabled && !busy && !restoring,
     dirty: blockDraftDirty,
     lockRestore(locked: boolean) {
+      if (locked) clearUndo();
       restoring = locked;
       fieldset.disabled = locked || !db || busy || copySource !== null;
       syncFilter();
     },
-    acceptSavedBlocks(blocks: StudyBlock[]) { draw(blocks); receive(blocks); },
+    acceptSavedBlocks(blocks: StudyBlock[]) { clearUndo(); draw(blocks); receive(blocks); },
     prepareDay(date: string) {
       if (!db || busy || restoring || panel.hidden || fieldset.disabled || !isLocalDay(date)) {
         return 'The manual study block form is unavailable. Nothing was changed.';
@@ -604,6 +670,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       return 'prepared';
     },
     reset() {
+      clearUndo();
       session++;
       db = null;
       busy = false;
@@ -623,6 +690,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       status.textContent = '';
     },
     async show(store: PlannerStore) {
+      clearUndo();
       const attempt = ++session;
       try {
         const blocks = await store.readStudyBlocks();

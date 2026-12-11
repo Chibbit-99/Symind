@@ -3419,6 +3419,7 @@ try {
     const form = target.getByRole('form', { name: 'Add a study block', exact: true });
     const title = form.getByLabel('Block title', { exact: true });
     const starts = form.getByLabel('Block start', { exact: true });
+    const undo = target.getByRole('button', { name: 'Undo last study block removal', exact: true });
     const original = 'Synthetic reviewed study block';
     const edited = 'Synthetic changed study block';
     const unrelated = 'Synthetic unrelated study block';
@@ -3498,6 +3499,7 @@ try {
     const targetTrace = await trace(target);
     try {
       await ask(target, stale, original, '14:00–15:00', false);
+      assert.equal(await undo.isVisible(), false);
       assert.deepEqual(await targetTrace.evaluate(log => log.calls()), []);
       assert.deepEqual(await read(), before);
 
@@ -3565,12 +3567,77 @@ try {
       assert.deepEqual(await read(), before.filter(row => row.title === unrelated));
       assert.deepEqual(await currentTrace.evaluate(log => log.calls()), [{ mode: 'readwrite', keys: ['study-blocks'] }]);
       assert.deepEqual(finalCalls, []);
+      await undo.waitFor();
+      for (const colorScheme of ['light', 'dark']) {
+        await target.emulateMedia({ colorScheme });
+        await target.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+        await assertNarrowOwnerReflow(target, [target.locator('#study-blocks'), undo]);
+      }
+      assert.deepEqual(await currentTrace.evaluate(log => log.calls()), [{ mode: 'readwrite', keys: ['study-blocks'] }]);
+
+      const removed = before.find(row => row.title === original);
+      const expected = { ...removed, title: edited, end: '15:30' };
+      await undo.press('Enter');
+      await target.getByText('Study block restored in this browser.', { exact: true }).waitFor();
+      await assertFocused(button(target, 'Edit', edited, '14:00–15:30'));
+      const retained = before.filter(row => row.title === unrelated);
+      assert.deepEqual(await read(), [...retained, expected]);
+      assert.equal(await undo.isVisible(), false);
+      assert.equal(await title.inputValue(), 'Synthetic unsubmitted after reload');
+      assert.equal(await starts.inputValue(), '09:45');
+
+      await ask(target, fresh, edited, '14:00–15:30', true);
+      await undo.waitFor();
+      // One explicit synthetic same-device write in the peer tab witnesses
+      // a new identity with equal details. The active Undo tab stays visible.
+      const peer = { ...expected, id: 'synthetic-peer-study-block' };
+      await other.evaluate(block => new Promise((resolve, reject) => {
+        const request = indexedDB.open('symind-browser-drafts', 1);
+        request.onerror = () => reject(new Error('Synthetic study block store unavailable.'));
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction('planner', 'readwrite');
+          const store = tx.objectStore('planner');
+          const current = store.get('study-blocks');
+          current.onsuccess = () => store.put([...current.result, block], 'study-blocks');
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onabort = () => { db.close(); reject(new Error('Synthetic peer replacement aborted.')); };
+        };
+      }), peer);
+      await undo.press('Enter');
+      await target.getByText('This study block is already present or cannot be restored exactly. Nothing was restored.',
+        { exact: true }).waitFor();
+      assert.deepEqual(await read(), [...retained, peer]);
+      assert.equal(await undo.isVisible(), false);
+      assert.equal(await title.inputValue(), 'Synthetic unsubmitted after reload');
+      assert.equal(await starts.inputValue(), '09:45');
+
+      await ask(target, button(target, 'Remove', unrelated, '11:00–12:00'), unrelated, '11:00–12:00', true);
+      await undo.waitFor();
+      const staleUndo = await undo.elementHandle();
+      try {
+        await target.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+        await assertOwnerPresentationCleared(target);
+        await staleUndo.evaluate(control => control.click());
+        assert.equal(await undo.isVisible(), false);
+        assert.deepEqual(await read(), [peer]);
+        assert.deepEqual(await currentTrace.evaluate(log => log.calls()), [
+          { mode: 'readwrite', keys: ['study-blocks'] },
+          { mode: 'readwrite', keys: ['study-blocks'] },
+          { mode: 'readwrite', keys: ['study-blocks'] },
+          { mode: 'readwrite', keys: [] },
+          { mode: 'readwrite', keys: ['study-blocks'] },
+        ]);
+        assert.deepEqual(finalCalls, []);
+      } finally {
+        await staleUndo.dispose();
+      }
     } finally {
       target.off('request', observeFinal);
       await currentTrace.evaluate(log => log.restore());
       await currentTrace.dispose();
     }
-    console.log('Browser study block removal: native exact review, Cancel and locked stale row quiet, changed row safely refused and one fresh offline removal.');
+    console.log('Browser study block removal: native exact review, Cancel and locked stale row quiet, changed row safely refused and exact offline Undo, peer duplicate refused, and locked Undo cleared.');
   } finally {
     await removeBlockContext.close();
   }
