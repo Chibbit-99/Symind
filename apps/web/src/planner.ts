@@ -884,24 +884,30 @@ function wireManualDeadlineCalendar(panel: HTMLElement) {
   const reviewed = panel.querySelector<HTMLElement>('#manual-deadline-ics-reviewed');
   const summary = panel.querySelector<HTMLElement>('#manual-deadline-ics-summary');
   const download = panel.querySelector<HTMLAnchorElement>('#manual-deadline-ics-download');
+  const changeSelection = panel.querySelector<HTMLButtonElement>('#manual-deadline-ics-change');
   const cancel = panel.querySelector<HTMLButtonElement>('#manual-deadline-ics-cancel');
   const status = panel.querySelector<HTMLElement>('#manual-deadline-ics-status');
   if (!open || !section || !choices || !list || !review || !reviewed || !summary ||
-    !download || !cancel || !status) return (_tasks: readonly DraftTask[] | null) => {};
+    !download || !changeSelection || !cancel || !status) return (_tasks: readonly DraftTask[] | null) => {};
 
   let tasks: readonly DraftTask[] | null = null;
   let objectUrl: string | null = null;
-  const clear = () => {
+  let selection: { source: readonly DraftTask[]; indices: ReadonlySet<number> } | null = null;
+  const clearPrepared = () => {
     if (objectUrl) URL.revokeObjectURL(objectUrl);
     objectUrl = null;
+    selection = null;
     download.removeAttribute('href');
+    reviewed.hidden = true;
+    summary.replaceChildren();
+  };
+  const clear = () => {
+    clearPrepared();
     section.hidden = true;
     choices.hidden = false;
     choices.disabled = false;
-    reviewed.hidden = true;
     review.disabled = true;
     list.replaceChildren();
-    summary.replaceChildren();
     status.textContent = '';
     open.disabled = !tasks?.some(isCalendarMarker);
   };
@@ -916,22 +922,27 @@ function wireManualDeadlineCalendar(panel: HTMLElement) {
     status.textContent = `${count} of ${MAX_DEADLINES_PER_ICS} possible deadlines selected.`;
   };
 
-  open.addEventListener('click', () => {
-    if (panel.hidden || !tasks || open.disabled) return;
-    clear();
-    for (const [index, task] of tasks.entries()) {
+  const drawChoices = (source: readonly DraftTask[], indices?: ReadonlySet<number>) => {
+    for (const [index, task] of source.entries()) {
       if (!isCalendarMarker(task)) continue;
       const row = document.createElement('li');
       const label = document.createElement('label');
       const input = document.createElement('input');
       input.type = 'checkbox';
       input.value = String(index);
+      input.checked = indices?.has(index) ?? false;
       label.append(input, ` ${task.title} · ${task.dueDate}`);
       row.append(label);
       list.append(row);
     }
-    section.hidden = false;
     updateSelection();
+  };
+
+  open.addEventListener('click', () => {
+    if (panel.hidden || !tasks || open.disabled) return;
+    clear();
+    section.hidden = false;
+    drawChoices(tasks);
     rows()[0]?.focus();
   });
   list.addEventListener('change', () => { if (canSelect()) updateSelection(); });
@@ -940,8 +951,9 @@ function wireManualDeadlineCalendar(panel: HTMLElement) {
     const selected = checked();
     if (selected.length < 1 || selected.length > MAX_DEADLINES_PER_ICS) return;
     const source = tasks;
-    const markers = selected.flatMap(box => {
-      const task = source[Number(box.value)];
+    const indices = new Set(selected.map(box => Number(box.value)));
+    const markers = [...indices].flatMap(index => {
+      const task = source[index];
       return task ? [{ title: task.title, dueDate: task.dueDate }] : [];
     });
     if (markers.length !== selected.length) return;
@@ -957,6 +969,7 @@ function wireManualDeadlineCalendar(panel: HTMLElement) {
       item.textContent = `${marker.title} · ${marker.dueDate}`;
       summary.append(item);
     }
+    selection = { source, indices };
     choices.hidden = true;
     list.replaceChildren();
     download.href = objectUrl;
@@ -964,8 +977,18 @@ function wireManualDeadlineCalendar(panel: HTMLElement) {
     status.textContent = 'Review the selected titles and dates before downloading.';
     cancel.focus();
   });
+  changeSelection.addEventListener('click', event => {
+    const current = selection;
+    if (!event.isTrusted || !current || current.source !== tasks || !objectUrl ||
+        panel.hidden || section.hidden || reviewed.hidden || document.visibilityState !== 'visible') return;
+    clearPrepared();
+    choices.hidden = false;
+    drawChoices(current.source, current.indices);
+    checked()[0]?.focus();
+  });
   download.addEventListener('click', event => {
-    if (!objectUrl || panel.hidden || section.hidden || reviewed.hidden || !tasks) event.preventDefault();
+    if (!objectUrl || panel.hidden || section.hidden || reviewed.hidden || !selection ||
+        selection.source !== tasks) event.preventDefault();
   });
   cancel.addEventListener('click', () => {
     if (panel.hidden || section.hidden) return;

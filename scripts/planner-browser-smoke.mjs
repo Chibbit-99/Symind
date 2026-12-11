@@ -5755,12 +5755,15 @@ try {
     const selected = '合🧪'.repeat(32) + ', selected; <literal> \\';
     const omitted = 'Synthetic unchecked manual deadline';
     const date = '2027-03-11';
-    for (const title of [selected, omitted]) {
+    const otherDate = '2027-03-13';
+    for (const [title, due] of [[selected, date], [omitted, date], [omitted, otherDate]]) {
       await form.getByLabel('Title', { exact: true }).fill(title);
       await form.getByLabel('Subject (optional)', { exact: true }).fill('Synthetic private subject');
-      await form.locator('input[name=due]').fill(date);
+      await form.locator('input[name=due]').fill(due);
       await form.getByRole('button', { name: 'Add draft', exact: true }).click();
-      await icsPage.getByRole('button', { name: 'Edit: ' + title, exact: true }).waitFor();
+      const saved = icsPage.getByRole('button', { name: 'Edit: ' + title, exact: true });
+      if (due === otherDate) await icsPage.waitForFunction(() => document.querySelectorAll('#draft-groups button[data-edit-draft]').length === 3);
+      else await saved.waitFor();
     }
     const calendar = icsPage.locator('#calendar-preview');
     await calendar.getByLabel('Choose a calendar export').setInputFiles({
@@ -5776,6 +5779,7 @@ try {
     const checkbox = exportPanel.getByRole('checkbox', { name: selected + ' · ' + date, exact: true });
     const review = exportPanel.getByRole('button', { name: 'Review selected deadlines', exact: true });
     const cancel = exportPanel.getByRole('button', { name: 'Discard calendar export', exact: true });
+    const changeSelection = exportPanel.getByRole('button', { name: 'Change selected deadlines', exact: true });
     const link = exportPanel.locator('#manual-deadline-ics-download');
     const requests = [];
     let downloads = 0;
@@ -5798,7 +5802,7 @@ try {
     const preview = async () => {
       await open.press('Enter');
       const boxes = exportPanel.getByRole('checkbox');
-      assert.equal(await boxes.count(), 2);
+      assert.equal(await boxes.count(), 3);
       await assertFocused(boxes.first());
       assert.equal(await checkbox.isChecked(), false);
       assert.equal(await review.isDisabled(), true);
@@ -5835,6 +5839,49 @@ try {
     assert.equal(await form.getByLabel('Title', { exact: true }).inputValue(), 'Synthetic unsaved input');
     await icsPage.evaluate(() => dispatchEvent(new Event('pagehide')));
     assert.equal(await link.getAttribute('href'), null);
+
+    const duplicateFirst = exportPanel.getByRole('checkbox', { name: omitted + ' · ' + date, exact: true });
+    const duplicateOther = exportPanel.getByRole('checkbox', { name: omitted + ' · ' + otherDate, exact: true });
+    const summary = exportPanel.locator('#manual-deadline-ics-summary li');
+    await open.press('Enter');
+    await checkbox.press('Space');
+    await duplicateFirst.press('Space');
+    await review.press('Enter');
+    assert.deepEqual(await summary.allTextContents(), [selected + ' · ' + date, omitted + ' · ' + date]);
+    const supersededUrl = await link.getAttribute('href');
+    assert.ok(supersededUrl?.startsWith('blob:'));
+    await changeSelection.press('Enter');
+    assert.equal(await link.getAttribute('href'), null, 'Changing choices removes the prepared download.');
+    assert.equal(await icsPage.evaluate(url => window.manualDeadlineIcsRevoked.includes(url), supersededUrl), true);
+    assert.equal(await icsPage.evaluate(async url => {
+      try { await fetch(url); return false; }
+      catch { return true; }
+    }, supersededUrl), true, 'The old Blob is no longer readable in its originating tab.');
+    assert.deepEqual(await summary.allTextContents(), []);
+    assert.equal(await checkbox.isChecked(), true);
+    assert.equal(await duplicateFirst.isChecked(), true);
+    assert.equal(await duplicateOther.isChecked(), false);
+    await assertFocused(checkbox);
+    assert.equal(downloads, 1);
+    assert.deepEqual(await icsPage.evaluate(() => window.manualDeadlineIcsIdb), []);
+    assert.deepEqual(requests, []);
+    await duplicateFirst.press('Space');
+    await duplicateOther.press('Space');
+    assert.equal(await link.getAttribute('href'), null);
+    await review.press('Enter');
+    assert.deepEqual(await summary.allTextContents(), [selected + ' · ' + date, omitted + ' · ' + otherDate]);
+    const revisedUrl = await link.getAttribute('href');
+    assert.ok(revisedUrl?.startsWith('blob:') && revisedUrl !== supersededUrl);
+    assert.equal(downloads, 1);
+    const [revised] = await Promise.all([icsPage.waitForEvent('download'), link.press('Enter')]);
+    assert.equal(await revised.failure(), null);
+    const revisedText = (await readFile(await revised.path(), 'utf8')).replaceAll('\r\n ', '');
+    assert.deepEqual(revisedText.match(/^DTSTART;VALUE=DATE:\d+$/gm), [
+      'DTSTART;VALUE=DATE:20270311', 'DTSTART;VALUE=DATE:20270313',
+    ]);
+    assert.equal(revisedText.split('SUMMARY:' + omitted).length, 2);
+    assert.doesNotMatch(revisedText, /Synthetic imported|Synthetic private subject|Synthetic unsaved/);
+    assert.equal(await form.getByLabel('Title', { exact: true }).inputValue(), 'Synthetic unsaved input');
     await preview();
     const lockedUrl = await link.getAttribute('href');
     await icsPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
@@ -5845,8 +5892,8 @@ try {
     assert.equal(await icsPage.evaluate(url => window.manualDeadlineIcsRevoked.includes(url), lockedUrl), true);
     assert.deepEqual(await icsPage.evaluate(() => window.manualDeadlineIcsIdb), []);
     assert.deepEqual(requests, []);
-    assert.equal(downloads, 1);
-    console.log('Browser local manual deadline calendar export: empty selection, reviewed file, original date, 320px, cancel/pagehide/lock and zero IDB/HTTP.');
+    assert.equal(downloads, 2);
+    console.log('Browser local manual deadline calendar export: reviewed and revised files, exact dates, 320px, cancel/pagehide/lock and zero IDB/HTTP.');
   } finally {
     await icsContext.close();
   }
