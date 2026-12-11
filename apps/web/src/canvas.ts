@@ -14,7 +14,9 @@ export function wireCanvasConnection() {
   const retry = document.createElement('button');
   retry.id = 'canvas-settings-retry';
   retry.type = 'button';
-  retry.textContent = 'Retry loading Canvas settings';
+  const retryLabel = 'Retry loading Canvas settings';
+  const checkLabel = 'Check saved Canvas settings';
+  retry.textContent = retryLabel;
   retry.setAttribute('aria-describedby', status.id);
   retry.hidden = true;
   status.tabIndex = -1;
@@ -22,10 +24,29 @@ export function wireCanvasConnection() {
   const sessionEnded = new Error('Your session has ended. Reload and sign in to see Canvas settings.');
   let cycle = 0;
   let reading: AbortController | null = null;
+  let confirmedReceipt: string | null = null;
   const setBusy = (busy: boolean) => { remove.disabled = busy; save.disabled = busy; };
+  const hideSettings = () => {
+    form.hidden = true;
+    remove.hidden = true;
+    disconnectHelp.hidden = true;
+    goalNext.hidden = true;
+  };
+  const showReadFailure = (error: unknown) => {
+    if (error === sessionEnded) {
+      status.textContent = confirmedReceipt ? confirmedReceipt + ' ' + sessionEnded.message : sessionEnded.message;
+      return false;
+    }
+    status.textContent = confirmedReceipt
+      ? confirmedReceipt + ' Current settings are unavailable. Check saved settings before making another change.'
+      : 'Canvas settings unavailable.';
+    retry.textContent = confirmedReceipt ? checkLabel : retryLabel;
+    retry.hidden = false;
+    return true;
+  };
   const refresh = async (attempt: number, message?: string, signal?: AbortSignal) => {
     const response = await fetch(path, { cache: 'no-store', signal });
-    if (response.status === 401 && signal) throw sessionEnded;
+    if (response.status === 401) throw sessionEnded;
     if (!response.ok) throw new Error('Canvas settings unavailable.');
     const state: { available: boolean; saved: boolean; ready: boolean } = await response.json();
     if (cycle !== attempt) return;
@@ -52,17 +73,12 @@ export function wireCanvasConnection() {
     try {
       await refresh(attempt, undefined, task.signal);
       if (reading !== task) return;
+      confirmedReceipt = null;
       setBusy(false);
       hideRetry();
     } catch (error) {
       if (reading !== task) return;
-      if (error === sessionEnded) {
-        status.textContent = sessionEnded.message;
-        hideRetry();
-      } else {
-        status.textContent = 'Canvas settings unavailable.';
-        retry.hidden = false;
-      }
+      if (!showReadFailure(error)) hideRetry();
     } finally {
       if (reading === task) {
         reading = null;
@@ -81,6 +97,7 @@ export function wireCanvasConnection() {
     setBusy(true);
     goalNext.hidden = true;
     status.textContent = 'Updating Canvas settings…';
+    let acknowledged = false;
     try {
       const response = await fetch(path, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value),
@@ -89,19 +106,29 @@ export function wireCanvasConnection() {
       if (!response.ok) throw new Error(response.status === 400 ?
         'Use the HTTPS calendar feed link from this deployment’s approved Canvas school.' :
         'Canvas settings could not be updated. Sign in again if your session expired.');
+      const receipt: unknown = await response.json().catch(() => null);
+      if (cycle !== attempt) return;
+      acknowledged = response.status === 200 && receipt !== null && typeof receipt === 'object' &&
+        'saved' in receipt && receipt.saved === (value.action === 'save');
       document.dispatchEvent(new Event('symind-canvas-settings'));
       await refresh(attempt, value.action === 'save' ?
         'Private feed saved. Manage automatic checks in Goals.' :
         'Canvas disconnected. Synced deadlines were cleared from Today. Previous Inbox notices are kept. ' +
         'The saved link was removed, any active Canvas schedule was paused, and recent Activity remains.');
     } catch (error) {
-      if (cycle === attempt) status.textContent = error instanceof Error ? error.message : 'Canvas settings unavailable.';
+      if (cycle !== attempt) return;
+      if (acknowledged) {
+        confirmedReceipt = value.action === 'save' ? 'Symind confirmed the feed save.' : 'Symind confirmed the disconnect.';
+        hideSettings();
+        showReadFailure(error);
+      } else status.textContent = error instanceof Error ? error.message : 'Canvas settings unavailable.';
     } finally {
-      if (cycle === attempt) setBusy(false);
+      if (cycle === attempt && !confirmedReceipt) setBusy(false);
     }
   };
   form.addEventListener('submit', event => {
     event.preventDefault();
+    if (panel.hidden || form.hidden || save.disabled) return;
     const url = input.value.trim();
     input.value = '';
     void update({ action: 'save', url });
@@ -118,14 +145,13 @@ export function wireCanvasConnection() {
     ++cycle;
     reading?.abort();
     reading = null;
+    confirmedReceipt = null;
+    retry.textContent = retryLabel;
     retry.hidden = true;
     retry.removeAttribute('aria-disabled');
     panel.hidden = !visible;
     status.textContent = visible ? 'Checking Canvas settings…' : '';
-    form.hidden = true;
-    remove.hidden = true;
-    disconnectHelp.hidden = true;
-    goalNext.hidden = true;
+    hideSettings();
     input.value = '';
     setBusy(true);
     if (visible) void load();
