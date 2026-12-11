@@ -197,6 +197,14 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
           button.setAttribute('aria-controls', region.id);
           item.append(region);
           const stillCurrent = () => timedReview === review && canReview() && item.contains(region);
+          region.addEventListener('keydown', event => {
+            if (!event.isTrusted || event.key !== 'Escape' || event.defaultPrevented || event.isComposing ||
+                event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || !stillCurrent() ||
+                !region.contains(document.activeElement)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            closeTimedReview(true);
+          });
           cancel.addEventListener('click', () => { if (stillCurrent()) closeTimedReview(true); });
           confirm.addEventListener('click', () => {
             if (stillCurrent() && copyDraft(feedback)) closeTimedReview();
