@@ -59,6 +59,12 @@ export function parseQuickReviewFile(bytes: Uint8Array): readonly Card[] | null 
   } catch { return null; }
 }
 
+// Both files have already passed the existing per-file parser. Keep exact positions,
+// including duplicate prompts, and never create a larger queue than one file can hold.
+export function combineQuickReviewFiles(first: readonly Card[], second: readonly Card[]): readonly Card[] | null {
+  return first.length && second.length && first.length + second.length <= MAX_CARDS ? [...first, ...second] : null;
+}
+
 type StructuredRow = { prompt: string; answer: string; hint: string };
 type StructuredReview =
   { ok: true; cards: readonly Card[] } |
@@ -325,7 +331,14 @@ export function wireQuickReview() {
   const prepareFile = files?.querySelector<HTMLButtonElement>('#quick-review-file-prepare');
   const download = files?.querySelector<HTMLAnchorElement>('#quick-review-file-download');
   const fileInput = files?.querySelector<HTMLInputElement>('#quick-review-file-input');
+  const firstFileLabel = files?.querySelector<HTMLLabelElement>('label[for="quick-review-file-input"]');
   const startFile = files?.querySelector<HTMLButtonElement>('#quick-review-file-start');
+  const twoFiles = files?.querySelector<HTMLElement>('#quick-review-two-files');
+  const chooseSecond = twoFiles?.querySelector<HTMLButtonElement>('#quick-review-second-choose');
+  const secondInput = twoFiles?.querySelector<HTMLInputElement>('#quick-review-second-input');
+  const twoStatus = twoFiles?.querySelector<HTMLElement>('#quick-review-two-files-status');
+  const startTwo = twoFiles?.querySelector<HTMLButtonElement>('#quick-review-two-files-start');
+  const clearSecond = twoFiles?.querySelector<HTMLButtonElement>('#quick-review-second-clear');
   const range = files?.querySelector<HTMLFieldSetElement>('#quick-review-file-range');
   const rangeControls = range?.querySelector<HTMLElement>('#quick-review-file-range-controls');
   const rangeStatus = range?.querySelector<HTMLElement>('#quick-review-file-range-status');
@@ -344,9 +357,10 @@ export function wireQuickReview() {
       structuredInputs.length !== 3 || !keepMissed || !recallFirst || !swap || !shuffle || !status || !card || !prompt ||
       !recallNext || !feedback || !hint || !revealHint || !answer || !reveal || !defer || !scoring || !got ||
       !needsPractice || !clear || !retry || !missedFile || !prepareMissed || !downloadMissed || !missedStatus ||
-      !files || !prepareFile || !download || !fileInput || !startFile || !range || !rangeControls || !rangeStatus ||
+      !files || !prepareFile || !download || !fileInput || !firstFileLabel || !startFile || !range || !rangeControls || !rangeStatus ||
       !cancelFile || !fileStatus || !editFile || !editSelected || !selectedCopyWarning || !copyEditor || !copyFields ||
-      !practiceCopy || !prepareCopy || !discardCopy || !copyDownload) return (_visible: boolean) => {};
+      !practiceCopy || !prepareCopy || !discardCopy || !copyDownload || !twoFiles || !chooseSecond || !secondInput ||
+      !twoStatus || !startTwo || !clearSecond) return (_visible: boolean) => {};
 
   const recallPrevious = document.createElement('button');
   recallPrevious.type = 'button';
@@ -429,7 +443,12 @@ export function wireQuickReview() {
   let useFields = false;
   let fileEpoch = 0;
   let loading = false;
-  let imported: { file: File; cards: readonly Card[] } | null = null;
+  type LocalReview = { file: File; cards: readonly Card[] };
+  let imported: LocalReview | null = null;
+  let second: LocalReview | null = null;
+  let secondEpoch = 0;
+  let secondLoading = false;
+  const pairing = () => secondLoading || second !== null;
   let rangeInputs: { first: HTMLSelectElement; last: HTMLSelectElement } | null = null;
   const skippedFileCards = new Set<number>();
   let downloadUrl: string | null = null;
@@ -482,7 +501,7 @@ export function wireQuickReview() {
     const source = imported;
     const epoch = fileEpoch;
     // In swapped mode the original questions would be the answers.
-    if (!rangeInputs || !selection || !source || swap.checked || !fileToolsAvailable()) {
+    if (!rangeInputs || !selection || !source || pairing() || swap.checked || !fileToolsAvailable()) {
       clearQuestionPreview();
       return;
     }
@@ -500,7 +519,7 @@ export function wireQuickReview() {
       keep.addEventListener('click', event => {
         const current = selectedFileRange();
         if (!event.isTrusted || fileEpoch !== epoch || imported !== source || !current ||
-            !fileToolsAvailable() || questionPreview.hidden || !questionPreview.open || swap.checked ||
+            !fileToolsAvailable() || pairing() || questionPreview.hidden || !questionPreview.open || swap.checked ||
             !questionList.contains(keep) || current.cards[position - current.first] !== card) {
           event.preventDefault();
           return;
@@ -545,9 +564,16 @@ export function wireQuickReview() {
     const editing = editingCopy();
     form.hidden = active || editing;
     files.hidden = active;
-    fileInput.disabled = active || editing || !editorClean();
+    fileInput.disabled = active || editing || !editorClean() || pairing();
+    fileInput.hidden = firstFileLabel.hidden = pairing();
     prepareFile.disabled = active || editing || loading || imported !== null;
-    startFile.hidden = imported === null || editing;
+    startFile.hidden = imported === null || editing || pairing();
+    twoFiles.hidden = active || editing || !imported || imported.cards.length >= MAX_CARDS;
+    chooseSecond.disabled = twoFiles.hidden || !editorClean() || secondLoading;
+    startTwo.hidden = twoFiles.hidden || !second || secondLoading;
+    startTwo.disabled = startTwo.hidden || !editorClean();
+    clearSecond.hidden = twoFiles.hidden || !pairing();
+    shuffle.disabled = pairing();
     const selection = selectedFileRange();
     const count = imported?.cards.length ?? 0;
     range.hidden = startFile.hidden || active || count < 2;
@@ -571,7 +597,15 @@ export function wireQuickReview() {
       link.hidden = true;
     }
   };
+  const resetSecond = (message = '') => {
+    secondEpoch++;
+    secondLoading = false;
+    second = null;
+    secondInput.value = '';
+    twoStatus.textContent = message;
+  };
   const clearImported = () => {
+    resetSecond();
     fileEpoch++;
     imported = null;
     loading = false;
@@ -700,9 +734,9 @@ export function wireQuickReview() {
     (useFields ? structuredInputs[0]?.prompt : input)?.focus();
   });
 
-  const start = (cards: readonly Card[]) => {
+  const start = (cards: readonly Card[], authoredOrder = false) => {
     review = beginQuickReview(cards, keepMissed.checked, recallFirst.checked,
-      swap.checked ? 'swapped' : 'as-written', shuffle.checked ? Math.random : undefined);
+      swap.checked ? 'swapped' : 'as-written', !authoredOrder && shuffle.checked ? Math.random : undefined);
     clearEditor();
     clearFiles();
     files.open = false;
@@ -831,6 +865,7 @@ export function wireQuickReview() {
     if (!file) { clearImported(); fileStatus.textContent = ''; return; }
     clearDownload();
     const attempt = ++fileEpoch;
+    resetSecond();
     imported = null;
     loading = false;
     clearFileRange();
@@ -870,6 +905,68 @@ export function wireQuickReview() {
       if (attempt === fileEpoch && fileToolsAvailable()) rejectFile();
     }
   });
+  const canPair = () => fileToolsAvailable() && editorClean() && !editingCopy() && !loading &&
+    files.contains(twoFiles) && !twoFiles.closest('[hidden], [inert]') && imported !== null &&
+    imported.file === fileInput.files?.[0] && imported.cards.length < MAX_CARDS;
+  chooseSecond.addEventListener('click', event => {
+    // A visible, trusted button opens the real chooser without rendering a second
+    // native filename. Paired review hides the first native chooser as well.
+    if (event.isTrusted && canPair() && !chooseSecond.disabled) secondInput.click();
+  });
+  secondInput.addEventListener('change', async () => {
+    const source = imported;
+    const file = secondInput.files?.[0];
+    if (!source || !file || !canPair()) {
+      resetSecond();
+      drawFiles();
+      return;
+    }
+    const attempt = ++secondEpoch;
+    second = null;
+    secondLoading = true;
+    clearQuestionPreview();
+    drawFiles();
+    const textFile = /\.(?:txt|tsv)$/i.test(file.name);
+    const safe = () => attempt === secondEpoch && imported === source && secondInput.files?.[0] === file && canPair();
+    const rejectSecond = (message: string) => {
+      resetSecond(message);
+      drawFiles();
+    };
+    const invalid = 'The second file is not a valid review file. Your first preview is unchanged.';
+    if (file.size === 0 || file.size > (textFile ? MAX_TEXT_FILE_BYTES : MAX_REVIEW_FILE_BYTES)) {
+      rejectSecond(invalid);
+      return;
+    }
+    twoStatus.textContent = 'Reading the second file on this device…';
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (!safe()) return;
+      const cards = textFile ? parseQuickReviewTextFile(bytes) : parseQuickReviewFile(bytes);
+      if (!cards) { rejectSecond(invalid); return; }
+      if (!combineQuickReviewFiles(source.cards, cards)) {
+        rejectSecond('Both files together must contain at most 10 cards. Your first preview is unchanged.');
+        return;
+      }
+      second = { file, cards };
+      secondLoading = false;
+      twoStatus.textContent = `First file: ${source.cards.length}. Second file: ${cards.length}. ${source.cards.length + cards.length} cards ready. No review started.`;
+      drawFiles();
+    } catch {
+      if (safe()) rejectSecond(invalid);
+    }
+  });
+  clearSecond.addEventListener('click', event => {
+    if (!event.isTrusted || !canPair() || !pairing() || clearSecond.hidden) return;
+    resetSecond('Second file cleared. Your first preview is unchanged.');
+    drawFiles();
+    chooseSecond.focus();
+  });
+  startTwo.addEventListener('click', event => {
+    if (!event.isTrusted || !canPair() || startTwo.disabled || startTwo.hidden || secondLoading || !imported ||
+        !second || secondInput.files?.[0] !== second.file) return;
+    const cards = combineQuickReviewFiles(imported.cards, second.cards);
+    if (cards) start(cards, true);
+  });
   rangeControls.addEventListener('change', event => {
     if (!fileToolsAvailable() || range.disabled || !rangeInputs ||
         (event.target !== rangeInputs.first && event.target !== rangeInputs.last)) return;
@@ -877,13 +974,13 @@ export function wireQuickReview() {
   });
   questionSummary.addEventListener('click', event => {
     // Prevent the native disclosure default before the asynchronous toggle event.
-    if (questionPreview.hidden || !fileToolsAvailable() || swap.checked ||
+    if (questionPreview.hidden || pairing() || !fileToolsAvailable() || swap.checked ||
         !rangeInputs || !selectedFileRange()) event.preventDefault();
   });
   questionPreview.addEventListener('toggle', () => drawQuestionPreview());
   swap.addEventListener('change', () => drawQuestionPreview());
   startFile.addEventListener('click', () => {
-    if (!fileToolsAvailable() || !editorClean() || editingCopy() || loading || startFile.disabled) return;
+    if (!fileToolsAvailable() || !editorClean() || editingCopy() || loading || pairing() || startFile.disabled) return;
     const selected = selectedFileCards();
     if (selected?.length) start(selected);
     else drawFiles();
@@ -920,14 +1017,14 @@ export function wireQuickReview() {
     copyInputs[0]?.prompt.focus();
   };
   editFile.addEventListener('click', () => {
-    if (!fileToolsAvailable() || !editorClean() || editingCopy() || loading || !imported) return;
+    if (!fileToolsAvailable() || !editorClean() || editingCopy() || loading || pairing() || !imported) return;
     openCopyEditor(imported.cards);
   });
   editSelected.addEventListener('click', event => {
     const source = imported;
     if (!event.isTrusted || editSelected.disabled || !files.contains(editSelected) ||
         editSelected.closest('[hidden], [inert]') || !fileToolsAvailable() || !editorClean() ||
-        editingCopy() || loading || !source) return;
+        editingCopy() || loading || pairing() || !source) return;
     const cards = selectedFileCards();
     if (!cards?.length || cards.length >= source.cards.length) { drawFiles(); return; }
     openCopyEditor(cards, true);

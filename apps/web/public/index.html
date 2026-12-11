@@ -377,6 +377,14 @@
             </div>
             <button id="quick-review-file-cancel" type="button" hidden>Clear file preview</button>
             <p id="quick-review-file-status" role="status"></p>
+            <div id="quick-review-two-files" hidden>
+              <p id="quick-review-two-files-help">Add one more file to review all cards from both in first-file then second-file order, up to 10 cards total. A two-file round does not shuffle.</p>
+              <button id="quick-review-second-choose" type="button" aria-describedby="quick-review-two-files-help">Choose second file</button>
+              <input id="quick-review-second-input" type="file" accept=".json,.txt,.tsv,application/json,text/plain,text/tab-separated-values" hidden>
+              <p id="quick-review-two-files-status" role="status"></p>
+              <button id="quick-review-two-files-start" type="button" aria-describedby="quick-review-two-files-status" hidden disabled>Start two-file review</button>
+              <button id="quick-review-second-clear" type="button" hidden>Use first file only</button>
+            </div>
           </details>
           <p id="quick-review-status" role="status" tabindex="-1"></p>
           <div id="quick-review-card" hidden>

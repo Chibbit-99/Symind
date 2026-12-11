@@ -54,7 +54,14 @@ try {
     globalThis.questionPreviewFileReads = [];
     File.prototype.arrayBuffer = function () {
       globalThis.questionPreviewFileReads.push(this.name);
-      return read.call(this);
+      const bytes = read.call(this);
+      if (this.name !== 'delayed-pair.tsv') return bytes;
+      let release;
+      const hold = new Promise(resolve => { release = resolve; });
+      globalThis.pairedReadStarted = bytes.then(value => {
+        globalThis.releasePairedRead = () => release(value);
+      });
+      return hold;
     };
   });
   const reads = () => page.evaluate(() => globalThis.questionPreviewFileReads);
@@ -340,6 +347,93 @@ try {
     document.documentElement.style.fontSize = '';
   });
 
+  const twoFiles = tools.locator('#quick-review-two-files');
+  const secondButton = twoFiles.getByRole('button', { name: 'Choose second file', exact: true });
+  const startTwo = twoFiles.getByRole('button', { name: 'Start two-file review', exact: true });
+  const firstOnly = twoFiles.getByRole('button', { name: 'Use first file only', exact: true });
+  const pair = async (text, name = 'second-private-fixture.tsv') => {
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), secondButton.press('Enter')]);
+    await chooser.setFiles({ name, mimeType: 'text/tab-separated-values', buffer: Buffer.from(text) });
+  };
+  const pairedCards = [
+    { prompt: authored[0].prompt, answer: 'Second file has the same prompt' },
+    { prompt: 'Comparison round 終', answer: 'Last test-only answer' },
+  ];
+  const pairText = pairedCards.map(card => card.prompt + '\t' + card.answer).join('\n');
+  const validPair = 'First file: 4. Second file: 2. 6 cards ready. No review started.';
+  const removedPair = 'Second file cleared. Your first preview is unchanged.';
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+  for (const [round, scheme] of ['light', 'dark'].entries()) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await openTools.press('Enter');
+    await chooseOriginal();
+    await first.selectOption('2');
+    await last.selectOption('3');
+    await range.getByText('2 of 4 cards selected.', { exact: true }).waitFor();
+    await shuffle.press('Space');
+    if (round === 0) {
+      await pair('Not a prompt or answer');
+      await twoFiles.getByText('The second file is not a valid review file. Your first preview is unchanged.', { exact: true }).waitFor();
+      await range.getByText('2 of 4 cards selected.', { exact: true }).waitFor();
+      await pair(Array.from({ length: 7 }, (_, index) => 'Prompt ' + index + '\tAnswer').join('\n'));
+      await twoFiles.getByText('Both files together must contain at most 10 cards. Your first preview is unchanged.', { exact: true }).waitFor();
+      await range.getByText('2 of 4 cards selected.', { exact: true }).waitFor();
+      await pair(pairText, 'delayed-pair.tsv');
+      await page.evaluate(() => globalThis.pairedReadStarted);
+      assert.equal(await page.evaluate(() => typeof globalThis.releasePairedRead), 'function');
+      assert.equal(await startTwo.isVisible(), false);
+      await firstOnly.press('Enter');
+      await twoFiles.getByText(removedPair, { exact: true }).waitFor();
+      await range.getByText('2 of 4 cards selected.', { exact: true }).waitFor();
+      assert.equal(await secondButton.evaluate(button => button === document.activeElement), true);
+    }
+    await pair(pairText);
+    await twoFiles.getByText(validPair, { exact: true }).waitFor();
+    if (round === 0) {
+      await page.evaluate(async () => {
+        globalThis.releasePairedRead();
+        await new Promise(resolve => {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = () => { port1.close(); port2.close(); resolve(); };
+          port2.postMessage(null);
+        });
+      });
+      await twoFiles.getByText(validPair, { exact: true }).waitFor();
+      await firstOnly.press('Enter');
+      await range.getByText('2 of 4 cards selected.', { exact: true }).waitFor();
+      assert.equal(await first.inputValue(), '2');
+      assert.equal(await last.inputValue(), '3');
+      assert.equal(await shuffle.isEnabled(), true);
+      assert.equal(await shuffle.isChecked(), true);
+      await pair(pairText);
+      await twoFiles.getByText(validPair, { exact: true }).waitFor();
+    }
+    assert.equal(await tools.locator('#quick-review-file-input').isVisible(), false,
+      'Paired review hides the original native filename control');
+    assert.equal(await twoFiles.locator('input[type=file]').isVisible(), false);
+    assert.equal(await start.isVisible(), false);
+    assert.equal(await shuffle.isDisabled(), true);
+    assert.equal(await range.isVisible(), false);
+    await empty({ hidden: true });
+    assert.doesNotMatch(await tools.innerHTML(), /Question A\d|Answer A\d|Hint A\d|second-private-fixture|Last test-only answer/);
+    assert.equal(await prompt.textContent(), '');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await secondButton.focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await startTwo.evaluate(button => button === document.activeElement), true);
+    await startTwo.press('Enter');
+    for (const card of [...authored, ...pairedCards]) {
+      assert.equal(await prompt.textContent(), card.prompt);
+      assert.equal(await answer.textContent(), '');
+      await panel.getByRole('button', { name: 'Reveal answer', exact: true }).press('Enter');
+      assert.equal(await answer.textContent(), card.answer);
+      await panel.getByRole('button', { name: 'Got it', exact: true }).press('Enter');
+    }
+    await panel.getByText('Review complete. Got it: 6. Needs practice: 0.', { exact: true }).waitFor();
+    await panel.getByRole('button', { name: 'Start over', exact: true }).press('Enter');
+  }
+  await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+
   await shuffle.press('Space');
   assert.equal(await shuffle.isChecked(), true);
   await openTools.press('Enter');
@@ -348,9 +442,15 @@ try {
   await show(1);
   await rows.first().getByRole('checkbox').press('Space');
   await range.getByText('3 of 4 cards selected.', { exact: true }).waitFor();
+  await pair(pairText);
+  await twoFiles.getByText(validPair, { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
   await page.getByText(/This tab is locked locally/).waitFor();
   assert.equal(await shuffle.count(), 0);
+  assert.equal(await twoFiles.isVisible(), false);
+  assert.equal(await twoFiles.locator('input[type=file]').evaluate(input => input.files.length), 0);
+  await twoFiles.locator('#quick-review-two-files-start').evaluate(button => button.click());
+  assert.equal(await prompt.textContent(), '');
   assert.equal(await page.locator('#quick-review-shuffle').isChecked(), false);
   const lockedDisclosure = await preview.evaluate(async details => {
     const summary = details.querySelector('summary');
@@ -382,13 +482,16 @@ try {
   assert.equal(await subsetControl.isDisabled(), true);
   assert.deepEqual(await reads(), [
     'original.json', 'replacement.tsv', 'replacement.tsv', 'original.json',
-    'original.json', 'replacement.tsv', 'original.json', 'original.json', 'original.json', 'original.json',
+    'original.json', 'replacement.tsv', 'original.json', 'original.json', 'original.json',
+    'original.json', 'second-private-fixture.tsv', 'second-private-fixture.tsv', 'delayed-pair.tsv',
+    'second-private-fixture.tsv', 'second-private-fixture.tsv', 'original.json', 'second-private-fixture.tsv',
+    'original.json', 'second-private-fixture.tsv',
   ]);
   assert.deepEqual(await page.evaluate(() => globalThis.questionPreviewStorageCalls), []);
   assert.deepEqual(requests, []);
   assert.deepEqual(blocked, []);
   assert.deepEqual(errors, []);
-  console.log('Offline Chromium selected Quick Review questions: literal numbered prompts, optional non-adjacent card choice, no answers/hints, keyboard/pointer disclosure, explicit one-round shuffle, authored-order retry, invalid/swap/replace/close/start/lock guards with same-task closed-state proof and no extra file/network/storage calls.');
+  console.log('Offline Chromium selected Quick Review questions: literal numbered prompts, optional non-adjacent card choice, no answers/hints, keyboard/pointer disclosure, explicit one-round shuffle, authored-order retry and two-file preview, invalid/swap/replace/close/start/lock guards with same-task closed-state proof and no extra file/network/storage calls.');
 } finally {
   await browser.close();
 }
