@@ -6,6 +6,7 @@ type ProposedSlot = { kind: 'slot'; day: string; start: string; end: string };
 type PrepareSlot = (slot: ProposedSlot) => 'prepared' | 'dirty' | 'unavailable';
 type SlotFailure = { kind: 'no-fit' | 'invalid-date' | 'invalid-duration' | 'invalid-range' };
 type SlotResult = ProposedSlot | SlotFailure;
+export type CanvasDateStudyPreview = SlotResult | { kind: 'unavailable' };
 type SlotChoices = { kind: 'choices'; slots: ProposedSlot[] } | SlotFailure;
 
 const minutesOf = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
@@ -141,6 +142,18 @@ function scanStudySlots(
     if (fillGap(day, cursor, closes, nextDayOffset)) return { kind: 'choices', slots };
   }
   return slots.length ? { kind: 'choices', slots } : { kind: 'no-fit' };
+}
+
+// A date-only source says nothing about availability on its due day.
+export function previewCanvasDateStudySlot(
+  hours: StudyHours, blocks: readonly StudyBlock[], due: string, now: Date,
+): SlotResult {
+  if (!isLocalDay(due) || !Number.isFinite(now.getTime())) return { kind: 'invalid-date' };
+  if (due > localDay(now, 7)) return { kind: 'invalid-range' };
+  const last = Array.from({ length: 7 }, (_, index) => localDay(now, index)).findLast(day => day < due);
+  if (!last) return { kind: 'no-fit' };
+  const result = scanStudySlots(hours, blocks, 25, last, now, '', '', 1);
+  return result.kind === 'choices' ? result.slots[0] ?? { kind: 'no-fit' } : result;
 }
 
 export function findStudySlot(

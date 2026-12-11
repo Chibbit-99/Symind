@@ -10952,6 +10952,7 @@ try {
   try {
     const todayPage = await canvasTodayContext.newPage();
     todayPage.setDefaultTimeout(8_000);
+    await todayPage.clock.install({ time: new Date('2027-03-12T08:00:00Z') });
     await todayPage.addInitScript(path => {
       const open = IDBFactory.prototype.open;
       const transaction = IDBDatabase.prototype.transaction;
@@ -11049,6 +11050,81 @@ try {
       { exact: true }).waitFor();
     await todayPage.locator('#study-hours-form fieldset:enabled').waitFor();
     const getStorage = () => todayPage.evaluate(() => window.canvasTodayFixture.storage);
+    const duplicate = 'Synthetic Canvas study planning';
+    const syntheticSource = 'https://example.invalid/canvas-synthetic-slot';
+    const studyRows = { status: 200, json: { ...empty, deadlines: [
+      { title: duplicate, due: { kind: 'date', value: '2027-03-12' }, sourceUrl: `${syntheticSource}-first` },
+      { title: duplicate, due: { kind: 'date', value: '2027-03-13' }, sourceUrl: `${syntheticSource}-second` },
+      { title: 'Synthetic timed source', due: { kind: 'instant', value: '2027-03-13T00:10:00Z' }, sourceUrl: syntheticSource },
+      { title: 'Synthetic date without source', due: { kind: 'date', value: '2027-03-13' }, sourceUrl: null },
+    ] } };
+    await read(studyRows, 'Deadlines from the last successful Canvas sync.');
+    const firstPreview = list.getByRole('button', { name: `Preview study time: ${duplicate} · Due 2027-03-12`, exact: true });
+    const secondPreview = list.getByRole('button', { name: `Preview study time: ${duplicate} · Due 2027-03-13`, exact: true });
+    const firstRow = list.locator('li').filter({ has: firstPreview });
+    const secondRow = list.locator('li').filter({ has: secondPreview });
+    const firstResult = firstRow.locator('[data-canvas-study-status]');
+    const secondResult = secondRow.locator('[data-canvas-study-status]');
+    assert.equal(await list.locator('[data-canvas-study-preview]').count(), 2);
+    assert.equal(await firstRow.getByRole('link', { name: 'Open in Canvas' }).getAttribute('href'), `${syntheticSource}-first`);
+    assert.equal(await secondRow.getByRole('link', { name: 'Open in Canvas' }).getAttribute('href'), `${syntheticSource}-second`);
+    const beforeUnavailable = await getStorage();
+    const beforeUnavailableRequests = requests.length;
+    await secondPreview.press('Enter');
+    assert.match(await secondResult.textContent(), /^Load saved study hours and manual blocks/);
+    assert.equal(await getStorage(), beforeUnavailable);
+    assert.equal(requests.length, beforeUnavailableRequests);
+
+    const hours = todayPage.getByRole('form', { name: 'Preferred study hours', exact: true });
+    const from = hours.getByLabel('Start time', { exact: true });
+    const to = hours.getByLabel('End time', { exact: true });
+    const saveHours = hours.getByRole('button', { name: 'Save study hours', exact: true });
+    await from.fill('09:00');
+    await to.fill('11:00');
+    await saveHours.press('Enter');
+    await todayPage.getByText('Preferred study hours saved in this browser.', { exact: true }).waitFor();
+    assert.equal(await secondResult.textContent(), '', 'A new local hours snapshot clears any old estimate.');
+    const blocks = todayPage.getByRole('form', { name: 'Add a study block', exact: true });
+    await blocks.getByLabel('Block title', { exact: true }).fill('Synthetic busy time for Canvas');
+    await blocks.getByLabel('Block date', { exact: true }).fill('2027-03-12');
+    await blocks.getByLabel('Block start', { exact: true }).fill('09:00');
+    await blocks.getByLabel('Block end', { exact: true }).fill('09:15');
+    await blocks.getByRole('button', { name: 'Add study block', exact: true }).press('Enter');
+    await todayPage.locator('#study-block-status').getByText('Study block saved in this browser.', { exact: true }).waitFor();
+    const draft = todayPage.locator('#draft-form input[name="title"]');
+    await draft.fill('Synthetic manual draft stays untouched');
+    const beforePreviewStorage = await getStorage();
+    const beforePreviewRequests = requests.length;
+    await canvasTodayContext.setOffline(true);
+    await todayPage.getByText('Browser offline', { exact: true }).waitFor();
+    await secondPreview.press('Enter');
+    await assertFocused(secondPreview);
+    assert.match(await secondResult.textContent(), /2027-03-12 · 09:15–09:40 local time, before Canvas due date 2027-03-13/);
+    assert.match(await secondResult.textContent(), /Other calendars are not checked\. Nothing was saved\./);
+    assert.equal(await firstResult.textContent(), '');
+    await firstPreview.press('Enter');
+    assert.match(await firstResult.textContent(), /^No 25-minute study time fits/);
+    assert.equal(await secondResult.textContent(), '');
+    await secondPreview.press('Enter');
+    await todayPage.clock.setSystemTime(new Date('2027-03-13T00:00:02Z'));
+    await firstPreview.focus();
+    assert.equal(await secondResult.textContent(), '', 'A local calendar-day change clears the old preview.');
+    await secondPreview.press('Enter');
+    assert.match(await secondResult.textContent(), /^No 25-minute study time fits/);
+    assert.equal(await draft.inputValue(), 'Synthetic manual draft stays untouched');
+    assert.equal(await todayPage.locator('#study-block-list li').count(), 1);
+    await assertNarrowOwnerReflow(todayPage, [region, secondRow]);
+    assert.equal(await getStorage(), beforePreviewStorage);
+    assert.equal(requests.length, beforePreviewRequests);
+    await draft.fill('');
+    await canvasTodayContext.setOffline(false);
+    await todayPage.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
+    assert.equal(requests.length, beforePreviewRequests);
+    const retiredPreview = await secondPreview.elementHandle();
+    assert.ok(retiredPreview);
+    await read({ status: 503, json: {} }, staleRows);
+    assert.equal(await secondPreview.isDisabled(), true);
+    assert.equal(await secondResult.textContent(), '');
     const storage = await getStorage();
     const unavailable = { status: 503, json: {} };
     const syncedWithoutDeadlines = { status: 200, json: empty };
@@ -11161,6 +11237,9 @@ try {
     await todayPage.evaluate(() => window.canvasTodayFixture.release());
     await todayPage.waitForFunction(() => window.canvasTodayFixture.released);
     await assertOwnerPresentationCleared(todayPage);
+    await retiredPreview.evaluate(button => button.click());
+    await retiredPreview.dispose();
+    assert.equal(await todayPage.locator('[data-canvas-study-status]').count(), 0);
     assert.equal(await todayPage.locator('#today-canvas-status').textContent(), '');
     assert.equal(await freshness.textContent(), '');
     assert.deepEqual(requests.slice(beforeLock), []);

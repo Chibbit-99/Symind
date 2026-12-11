@@ -1,6 +1,7 @@
 import type { CanvasToday } from '../../../packages/shared/src/contracts.ts';
 import type { PrepareCalendarDeadline } from './planner.ts';
-import { isLocalDay } from './planner-store.ts';
+import type { CanvasDateStudyPreview } from './study-slot.ts';
+import { isLocalDay, localDay } from './planner-store.ts';
 
 const path = '/api/owner/today/canvas';
 const dayFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
@@ -24,7 +25,8 @@ export function canvasTimedDraftDate(instant: string, timeZone: string): string 
   }
 }
 
-export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisibleUpdate: (sourceHref: string) => boolean) {
+export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisibleUpdate: (sourceHref: string) => boolean,
+  previewStudyDate: (due: string, now: Date) => CanvasDateStudyPreview) {
   const panel = document.getElementById('canvas-today');
   const status = document.getElementById('today-canvas-status');
   const metadata = document.getElementById('today-canvas-freshness');
@@ -40,6 +42,22 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
   let hasDisplayedSync = false;
   let reviewableSnapshot: CanvasToday | null = null;
   const sourceHrefByRow = new WeakMap<Element, string>();
+  let studyFeedback: HTMLElement | null = null;
+  let studyDay = '';
+  let dayTimer: number | undefined;
+  const clearStudyPreview = () => {
+    if (studyFeedback) studyFeedback.textContent = '';
+    studyFeedback = null;
+    studyDay = '';
+    window.clearTimeout(dayTimer);
+    dayTimer = undefined;
+  };
+  document.addEventListener('symind-local-study-inputs', clearStudyPreview);
+  document.addEventListener('visibilitychange', clearStudyPreview);
+  window.addEventListener('pagehide', clearStudyPreview);
+  document.addEventListener('focusin', () => {
+    if (studyDay && studyDay !== localDay(new Date())) clearStudyPreview();
+  });
   const findVisibleDeadline = (sourceHref: string) => {
     if (!signedIn || panel.hidden || document.hidden || !reviewableSnapshot) return false;
     const linked = Array.from(list.children).filter(row => sourceHrefByRow.get(row) === sourceHref);
@@ -61,9 +79,10 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
     if (restore && list.contains(trigger)) trigger.focus();
   };
   const invalidateDraftActions = () => {
+    clearStudyPreview();
     closeTimedReview();
     reviewableSnapshot = null;
-    for (const button of list.querySelectorAll<HTMLButtonElement>('[data-canvas-draft], [data-canvas-inbox]')) button.disabled = true;
+    for (const button of list.querySelectorAll<HTMLButtonElement>('[data-canvas-draft], [data-canvas-inbox], [data-canvas-study-preview]')) button.disabled = true;
     for (const receipt of list.querySelectorAll('[data-canvas-draft-status], [data-canvas-inbox-status]')) receipt.textContent = '';
   };
   const showLinks = (visible: boolean) => {
@@ -75,6 +94,7 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
     if (!signedIn || panel.hidden || links.hidden) event.preventDefault();
   });
   const clearDisplay = () => {
+    clearStudyPreview();
     showLinks(false);
     closeTimedReview();
     reviewableSnapshot = null;
@@ -226,6 +246,41 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
           cancel.focus();
         });
         actions.append(button, receipt);
+        item.append(actions);
+      }
+      if (!timed && date && isLocalDay(date) && sourceHref && reviewableSnapshot === snapshot) {
+        const href = sourceHref;
+        const actions = document.createElement('div');
+        actions.className = 'draft-controls';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = 'Preview study time';
+        button.setAttribute('aria-label', `Preview study time: ${entry.title} · Due ${date}`);
+        button.dataset.canvasStudyPreview = '';
+        const feedback = document.createElement('span');
+        feedback.dataset.canvasStudyStatus = '';
+        feedback.setAttribute('role', 'status');
+        button.addEventListener('click', event => {
+          if (!event.isTrusted || !signedIn || panel.hidden || document.visibilityState !== 'visible' ||
+              button.disabled || reviewableSnapshot !== snapshot || !list.contains(button) ||
+              sourceHrefByRow.get(item) !== href || button.closest('[hidden], [inert]')) return;
+          clearStudyPreview();
+          const now = new Date();
+          const result = previewStudyDate(date, now);
+          studyFeedback = feedback;
+          studyDay = localDay(now);
+          const found = result.kind === 'slot' ?
+            `Suggested 25 minutes: ${result.day} · ${result.start}–${result.end} local time, before Canvas due date ${date}.` :
+            result.kind === 'unavailable' ? 'Load saved study hours and manual blocks in this tab to preview study time.' :
+              result.kind === 'invalid-range' ? 'This Canvas due date is beyond the next seven local days.' :
+                `No 25-minute study time fits in the next seven local days before Canvas due date ${date}.`;
+          const scope = result.kind === 'slot' || result.kind === 'no-fit' ?
+            ` Checked ${studyDay} using last-loaded saved study hours and manual blocks. Other calendars are not checked.` : '';
+          feedback.textContent = `${found}${scope} Nothing was saved.`;
+          const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+          dayTimer = window.setTimeout(clearStudyPreview, Math.max(1, midnight.getTime() - now.getTime()));
+        });
+        actions.append(button, feedback);
         item.append(actions);
       }
       if (sourceHref && reviewableSnapshot === snapshot) {
