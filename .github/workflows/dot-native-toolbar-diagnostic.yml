@@ -1,0 +1,50 @@
+name: Symind native Chrome toolbar (diagnostic only)
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/dot-native-toolbar-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'Chibbit-99/Symind' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'dot/symind-native-toolbar-diagnostic'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    env:
+      EXACT_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 6
+          persist-credentials: false
+      - name: Require exact test-only branch
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXACT_HEAD"
+          test "$(git rev-parse HEAD^)" = '4737161a364809bb12d21bd4bc7bc65be8ff834c'
+          test "$(git rev-parse HEAD~2)" = '57ddbb674dd34e1b429f41aef5f4ec9bc3e22525'
+          test "$(git rev-parse HEAD~3)" = '506371141dc6bff573f9a7efabd7b7eb9a9fdb7c'
+          test "$(git rev-parse HEAD~4)" = 'b95c47cca0d02ae19d56a82c08e6efdc7374dc56'
+          test "$(git rev-parse HEAD~5)" = 'c555194ab9a7e8fc4083370dcc05085f7af38deb'
+          test "$(git diff --name-only HEAD~5 HEAD)" = "$(printf '%s\n' '.github/workflows/dot-native-toolbar-diagnostic.yml' 'scripts/extension-toolbar-hosted-proof.mjs' 'scripts/extension-toolbar-hosted-proof.py')"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Prepare isolated native test libraries
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends at-spi2-core dbus-x11 libatk-bridge2.0-0 libasound2 libgbm1 libgtk-3-0 libnss3 libxss1 libxtst6 unzip x11-utils xauth xvfb
+          npm ci
+          node scripts/extension-toolbar-hosted-proof.mjs --preflight
+      - name: Require real native toolbar, popup and isolated temporary tab access
+        shell: bash
+        run: |
+          umask 077
+          temp="$(mktemp -d "$RUNNER_TEMP/toolbar.XXXXXX")"
+          trap 'rm -rf -- "$temp"' EXIT
+          touch "$temp/Xauthority"
+          curl --fail --silent --show-error --max-time 100 --proto '=https' -o "$temp/chrome.zip" 'https://storage.googleapis.com/chrome-for-testing-public/160.0.8195.19/linux64/chrome-linux64.zip'
+          printf '%s  %s\n' 'ba295919382ff9695960754ef033405f1143183b7e2801aeafa73371850e7e88' "$temp/chrome.zip" | sha256sum --strict --check
+          xvfb-run -a -f "$temp/Xauthority" -s '-screen 0 1280x900x24 -nolisten tcp' dbus-run-session -- timeout -k 5s 150s node scripts/extension-toolbar-hosted-proof.mjs --native "$temp/chrome.zip"
