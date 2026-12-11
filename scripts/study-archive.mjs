@@ -9,6 +9,7 @@ const usage = `Symind local archive tools (Node.js 24)
   node scripts/study-archive.mjs verify-backup <detached-backup.sqlite>
   node scripts/study-archive.mjs verify-json <notes.json>
   node scripts/study-archive.mjs compare-json <older-notes.json> <newer-notes.json>
+  node scripts/study-archive.mjs verify-recovery-json <original-notes.json> <recovered-notes.json>
   node scripts/study-archive.mjs export <archive.sqlite> <new-notes.json>
   node scripts/study-archive.mjs restore-sqlite <backup.sqlite> <new-archive.sqlite>
   node scripts/study-archive.mjs restore-json <notes.json> <new-archive.sqlite>
@@ -70,13 +71,24 @@ function main(args) {
     console.log('Portable Symind notes export verified. No restore was performed.');
     return;
   }
-  if (command === 'compare-json') {
+  if (command === 'compare-json' || command === 'verify-recovery-json') {
+    const checkingRecovery = command === 'verify-recovery-json';
     let counts;
     try {
       if (args.length !== 3 || !localPortablePath(input) || !localPortablePath(output)) throw new Error();
       counts = comparePortableNotes(input, output);
     } catch {
-      throw new Error('Could not compare portable Symind notes exports.');
+      throw new Error(checkingRecovery ? 'Could not verify portable Symind recovery exports.' :
+        'Could not compare portable Symind notes exports.');
+    }
+    if (checkingRecovery) {
+      if (counts.added || counts.removed || counts.changed) {
+        console.error('Symind archive: Recovered note records differ. Use compare-json for counts.');
+        process.exitCode = 2;
+      } else {
+        console.log(`Recovered note records match. Verified ${counts.unchanged} note(s). No files changed.`);
+      }
+      return;
     }
     console.log(`Portable notes compared. Added: ${counts.added}; removed: ${counts.removed}; changed: ${counts.changed}; unchanged: ${counts.unchanged}. No files changed.`);
     return;
