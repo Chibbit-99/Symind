@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  addQuickReviewHints, advanceQuickRecall, beginQuickReview, createQuickRatingUndo, deferQuickReview, encodeMissedQuickReviewFile, encodeQuickReviewFile, parseQuickReview, parseQuickReviewFile,
+  addQuickReviewHints, advanceQuickRecall, beginQuickReview, createQuickRatingUndo, deferQuickReview, encodeMissedQuickReviewFile, encodeQuickReviewFile, encodeQuickReviewQuestions, parseQuickReview, parseQuickReviewFile,
   parseQuickReviewCsvFile, parseQuickReviewTextFile, parseStructuredQuickReview, quickReviewView, retryQuickReview, revealQuickReview, revealQuickReviewHint, scoreQuickReview,
   combineQuickReviewFiles, previousQuickRecall, quickReviewLineRange, revisitLastQuickRecall, startQuickFeedback, validateEditedQuickReview,
 } from '../apps/web/src/quick-review.ts';
@@ -645,4 +645,15 @@ test('explicit one-step rating correction restores the exact card and prior coun
   assert.equal(encodeMissedQuickReviewFile(corrected), null);
   undo.discard();
   assert.equal(undo.undo(corrected), corrected);
+});
+
+test('questions-only text keeps selected prompt order and literal text without answers, hints or other metadata', () => {
+  const a = { prompt: 'Question A?', answer: 'Private first answer', hint: 'Private first hint' };
+  const b = { prompt: '<img alt="literal"> Japanese スタディ?', answer: 'Private second answer' };
+  assert.equal(encodeQuickReviewQuestions([b, a, b]), '1. <img alt="literal"> Japanese スタディ?\n2. Question A?\n3. <img alt="literal"> Japanese スタディ?\n');
+  assert.equal(encodeQuickReviewQuestions([]), null);
+  assert.equal(encodeQuickReviewQuestions(Array(11).fill(a)), null);
+  for (const prompt of ['', ' ', 'Embedded\nline', 'Embedded\u0000control', 'q'.repeat(241)]) {
+    assert.equal(encodeQuickReviewQuestions([{ ...a, prompt }]), null);
+  }
 });
