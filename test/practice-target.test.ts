@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { changePracticeTargetCount, parsePracticeTarget, stepPracticeTarget } from '../apps/web/src/practice-target.ts';
+import { changePracticeTargetCount, completedPracticeRounds, parsePracticeTarget, repeatPracticeTarget, stepPracticeTarget } from '../apps/web/src/practice-target.ts';
 
 test('manual practice targets are bounded and retain literal activity text', () => {
   assert.deepEqual(parsePracticeTarget('  <Algebra> 📘  ', '30'), {
-    title: '<Algebra> 📘', target: 30, completed: 0,
+    title: '<Algebra> 📘', target: 30, completed: 0, earlierRounds: 0,
   });
   for (const count of ['', '0', '31', '10.5', 'Infinity', '1e1', ' 2', '01']) {
     assert.equal(parsePracticeTarget('Practice', count), null);
@@ -30,7 +30,7 @@ test('progress is reversible, bounded and does not change earlier state', () => 
 });
 
 test('adjusting a target does not edit or add repetitions, even when equality completes it', () => {
-  const current = { title: 'Literal <practice> 📘', target: 5, completed: 2 };
+  const current = { title: 'Literal <practice> 📘', target: 5, completed: 2, earlierRounds: 0 };
   for (const count of ['', '0', '1', '31', '02', '3.2', ' 2', '2e0']) {
     assert.equal(changePracticeTargetCount(current, count), null);
   }
@@ -41,5 +41,35 @@ test('adjusting a target does not edit or add repetitions, even when equality co
   assert.equal(stepPracticeTarget(equal, 1), equal);
   const increased = changePracticeTargetCount(equal, '8');
   assert.deepEqual(increased, { ...current, target: 8 });
-  assert.deepEqual(current, { title: 'Literal <practice> 📘', target: 5, completed: 2 });
+  assert.deepEqual(current, { title: 'Literal <practice> 📘', target: 5, completed: 2, earlierRounds: 0 });
+});
+
+test('practice counts only actual completions, keeps earlier rounds on Repeat, and changes only the current round on Undo', () => {
+  const start = parsePracticeTarget('Synthetic practice', '1');
+  assert(start);
+  assert.equal(completedPracticeRounds(start), 0);
+  assert.equal(repeatPracticeTarget(start), null);
+  const first = stepPracticeTarget(start, 1);
+  assert.equal(completedPracticeRounds(first), 1);
+  assert.equal(completedPracticeRounds(stepPracticeTarget(first, -1)), 0);
+  const prefaced = repeatPracticeTarget(first);
+  assert(prefaced);
+  assert.equal(prefaced.completed, 0);
+  assert.equal(completedPracticeRounds(prefaced), 1);
+  assert.equal(repeatPracticeTarget(prefaced), null);
+  const second = stepPracticeTarget(prefaced, 1);
+  assert.equal(completedPracticeRounds(second), 2);
+  assert.equal(completedPracticeRounds(stepPracticeTarget(second, -1)), 1);
+  const extended = changePracticeTargetCount(second, '2');
+  assert(extended);
+  assert.equal(completedPracticeRounds(extended), 1);
+  const completedByAdjustment = changePracticeTargetCount(extended, '1');
+  assert(completedByAdjustment);
+  assert.equal(completedPracticeRounds(completedByAdjustment), 2);
+  const third = repeatPracticeTarget(completedByAdjustment);
+  assert(third);
+  assert.equal(completedPracticeRounds(third), 2);
+  const restarted = parsePracticeTarget('New target', '1');
+  assert(restarted);
+  assert.equal(completedPracticeRounds(restarted), 0);
 });
