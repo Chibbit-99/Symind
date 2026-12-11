@@ -392,8 +392,10 @@ test('verify-json checks portable CLI exports read-only and reports only a fixed
 });
 
 
-test('compare-json reports only directional counts for two validated portable exports and writes nothing', () => {
-  assert.equal(isArchiveCommand('compare-json'), false, 'The desktop bridge does not accept CLI-only commands.');
+test('portable comparison reports directional counts and recovery verification requires equivalent records', () => {
+  for (const name of ['compare-json', 'verify-recovery-json']) {
+    assert.equal(isArchiveCommand(name), false, 'The desktop bridge does not accept CLI-only commands.');
+  }
   const root = mkdtempSync(join(tmpdir(), 'symind-compare-json-'));
   const scratch = join(root, 'temporary comparison files');
   const archive = join(root, 'Synthetic original archive.sqlite');
@@ -401,14 +403,19 @@ test('compare-json reports only directional counts for two validated portable ex
   const newer = join(root, 'Private newer 日本語.json');
   const reordered = join(root, 'Private reordered older.json');
   const empty = join(root, 'Private empty export.json');
+  const altered = join(root, 'Private altered same-count export.json');
+  const trial = join(root, 'Synthetic trial recovery.sqlite');
+  const trialExport = join(root, 'Private trial recovery export.json');
   const malformed = join(root, 'Private malformed export.json');
   const duplicate = join(root, 'Private duplicate identity.json');
   const link = join(root, 'Private linked export.json');
   const cli = fileURLToPath(new URL('../scripts/study-archive.mjs', import.meta.url));
-  const run = (...args: string[]) => spawnSync(process.execPath, [cli, 'compare-json', ...args], {
+  const runCommand = (command: string, ...args: string[]) => spawnSync(process.execPath, [cli, command, ...args], {
     cwd: root, encoding: 'utf8', timeout: 10_000,
     env: { ...process.env, TMPDIR: scratch, TMP: scratch, TEMP: scratch },
   });
+  const run = (...args: string[]) => runCommand('compare-json', ...args);
+  const verify = (...args: string[]) => runCommand('verify-recovery-json', ...args);
   try {
     mkdirSync(scratch);
     const store = openStudyStore(archive);
@@ -425,11 +432,17 @@ test('compare-json reports only directional counts for two validated portable ex
       writeFileSync(newer, store.exportNotes(30));
     } finally { store.close(); }
     const file = JSON.parse(readFileSync(older, 'utf8'));
-    writeFileSync(reordered, JSON.stringify({ ...file, exportedAt: 900, notes: file.notes.toReversed() }));
+    const reorderedNotes = file.notes.toReversed();
+    writeFileSync(reordered, JSON.stringify({ ...file, exportedAt: 900, notes: reorderedNotes }));
+    writeFileSync(altered, JSON.stringify({
+      ...file, notes: [{ ...file.notes[0], body: 'Private same-count alteration' }, ...file.notes.slice(1)],
+    }));
+    assert.equal(runCommand('restore-json', older, trial).status, 0);
+    assert.equal(runCommand('export', trial, trialExport).status, 0);
     writeFileSync(malformed, '{"private":"Synthetic invalid content"');
     writeFileSync(duplicate, JSON.stringify({ ...file, notes: [...file.notes, { ...file.notes[0], id: file.notes[0].id.toUpperCase() }] }));
     if (process.platform !== 'win32') symlinkSync(newer, link);
-    const files = [archive, older, newer, reordered, empty, malformed, duplicate];
+    const files = [archive, older, newer, reordered, empty, altered, trial, trialExport, malformed, duplicate];
     const bytes = files.map(file => readFileSync(file));
     const before = readdirSync(root).sort();
     const count = (first: string, second: string, expected: string) => {
@@ -442,6 +455,22 @@ test('compare-json reports only directional counts for two validated portable ex
     count(newer, older, 'Added: 1; removed: 2; changed: 1; unchanged: 1.');
     count(older, reordered, 'Added: 0; removed: 0; changed: 0; unchanged: 3.');
     count(empty, older, 'Added: 3; removed: 0; changed: 0; unchanged: 0.');
+    for (const match of [trialExport, reordered, older]) {
+      const result = verify(older, match);
+      assert.equal(result.status, 0, result.error?.message);
+      assert.equal(result.stderr, '');
+      assert.equal(result.stdout, 'Recovered note records match. Verified 3 note(s). No files changed.\n');
+    }
+    const emptyMatch = verify(empty, empty);
+    assert.equal(emptyMatch.status, 0, emptyMatch.error?.message);
+    assert.equal(emptyMatch.stderr, '');
+    assert.equal(emptyMatch.stdout, 'Recovered note records match. Verified 0 note(s). No files changed.\n');
+    for (const [first, second] of [[older, altered], [older, newer], [older, empty], [empty, older]]) {
+      const result = verify(first, second);
+      assert.equal(result.status, 2, result.error?.message);
+      assert.equal(result.stdout, '');
+      assert.equal(result.stderr, 'Symind archive: Recovered note records differ. Use compare-json for counts.\n');
+    }
     const refuse = (...args: string[]) => {
       const result = run(...args);
       assert.equal(result.status, 1, result.error?.message);
@@ -454,6 +483,13 @@ test('compare-json reports only directional counts for two validated portable ex
     }
     refuse(older);
     refuse(older, newer, archive);
+    for (const args of [[older], [older, newer, archive], [older, malformed], [duplicate, newer], [older, archive],
+      [older, 'Private newer 日本語.json'], [older, process.platform === 'win32' ? newer + ':synthetic-stream' : link]]) {
+      const result = verify(...args);
+      assert.equal(result.status, 1, result.error?.message);
+      assert.equal(result.stdout, '');
+      assert.equal(result.stderr, 'Symind archive: Could not verify portable Symind recovery exports.\n');
+    }
     if (process.platform === 'win32') {
       refuse(older, newer + ':synthetic-stream');
       refuse(older, newer.slice(2)); // An absolute local drive path, not a root-relative path.

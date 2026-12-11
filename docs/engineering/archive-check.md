@@ -64,3 +64,20 @@ Both files must pass the existing 16 MiB portable recovery validation before
 any counts are shown. The command reports only added, removed, changed and
 unchanged counts. It does not show individual notes, open an SQLite archive,
 write files, authenticate either export, perform a restore, or upload data.
+
+## Check a trial recovery against its original export
+
+After restoring a portable JSON export into a **new** archive, export that
+archive's notes to a separate JSON file. Then compare the two closed exports:
+
+```text
+node scripts/study-archive.mjs verify-recovery-json "/absolute/private/original.json" "/absolute/private/recovered.json"
+```
+
+This uses the same private, read-only comparison as `compare-json`. Exit
+status `0` means all note records match, even if the export time or note
+order changed. Status `2` means both files are valid but the records differ.
+Status `1` means an input was rejected or could not be read. Only a match
+prints a verified count. The check never opens an SQLite archive or changes
+either file. It does not authenticate the files or verify search; test search
+separately in the trial archive before relying on it.
