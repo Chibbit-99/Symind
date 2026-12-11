@@ -6,7 +6,7 @@ type ProposedSlot = { kind: 'slot'; day: string; start: string; end: string };
 type PrepareSlot = (slot: ProposedSlot) => 'prepared' | 'dirty' | 'unavailable';
 type SlotFailure = { kind: 'no-fit' | 'invalid-date' | 'invalid-duration' | 'invalid-range' };
 type SlotResult = ProposedSlot | SlotFailure;
-export type CanvasDateStudyPreview = SlotResult | { kind: 'unavailable' };
+export type CanvasStudyPreview = SlotResult | { kind: 'unavailable' };
 type SlotChoices = { kind: 'choices'; slots: ProposedSlot[] } | SlotFailure;
 
 const minutesOf = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
@@ -91,8 +91,10 @@ export function temporaryAllDayDates(
   return { day, lastDay };
 }
 
+type ExactSlotWindow = Readonly<{ notBefore: number; before: number }>;
+
 function firstValidGap(
-  day: string, start: number, end: number, duration: number, nextDayOffset: number,
+  day: string, start: number, end: number, duration: number, nextDayOffset: number, exact?: ExactSlotWindow,
 ): ProposedSlot | null {
   // Preferred hours bound this to at most one day's minutes. Advance only
   // inside the same free gap, never across a stored block.
@@ -101,7 +103,8 @@ function firstValidGap(
     const actualStart = checkedInstant(day, minute, nextDayOffset);
     if (actualStart === null) continue;
     const actualEnd = checkedInstant(day, last, nextDayOffset);
-    if (actualEnd !== null && actualEnd - actualStart === duration * 60_000) {
+    if (actualEnd !== null && actualEnd - actualStart === duration * 60_000 &&
+        (!exact || (actualStart >= exact.notBefore && actualEnd < exact.before))) {
       return { kind: 'slot', day, start: wallTime(minute), end: wallTime(last) };
     }
   }
@@ -111,7 +114,7 @@ function firstValidGap(
 function scanStudySlots(
   hours: StudyHours, blocks: readonly StudyBlock[], duration: number, byDate: string, now: Date,
   skipDay: string, fromDate: string, limit: 1 | 3, availability?: ReadonlyMap<string, StudyHours>,
-  conflicts: readonly WeeklyCalendarConflict[] = [],
+  conflicts: readonly WeeklyCalendarConflict[] = [], exact?: ExactSlotWindow,
 ): SlotChoices {
   if (!Number.isInteger(duration) || duration < 5 || duration > 120) return { kind: 'invalid-duration' };
   if (byDate !== '' && !isLocalDay(byDate)) return { kind: 'invalid-date' };
@@ -122,7 +125,7 @@ function scanStudySlots(
   const fillGap = (day: string, start: number, end: number, nextDayOffset: number) => {
     // Advance by a full session, not one minute, so options offer distinct time windows.
     while (slots.length < limit) {
-      const slot = firstValidGap(day, start, end, duration, nextDayOffset);
+      const slot = firstValidGap(day, start, end, duration, nextDayOffset, exact);
       if (!slot) return false;
       slots.push(slot);
       start = minutesOf(slot.end);
@@ -176,6 +179,24 @@ export function previewCanvasDateStudySlot(
   const last = Array.from({ length: 7 }, (_, index) => localDay(now, index)).findLast(day => day < due);
   if (!last) return { kind: 'no-fit' };
   const result = scanStudySlots(hours, blocks, 25, last, now, '', '', 1);
+  return result.kind === 'choices' ? result.slots[0] ?? { kind: 'no-fit' } : result;
+}
+
+// Unlike a date-only source, a trusted exact Canvas instant can bound a
+// same-day slot. Compare real timestamps; a wall-clock cutoff would get
+// repeated hours and fractional-minute deadlines wrong.
+export function previewCanvasTimedStudySlot(
+  hours: StudyHours, blocks: readonly StudyBlock[], due: number, now: Date,
+): SlotResult {
+  const deadline = new Date(due);
+  const notBefore = now.getTime();
+  if (!Number.isFinite(deadline.getTime()) || !Number.isFinite(notBefore)) return { kind: 'invalid-date' };
+  const dueDay = localDay(deadline);
+  if (!isLocalDay(dueDay)) return { kind: 'invalid-date' };
+  if (due <= notBefore) return { kind: 'no-fit' };
+  if (dueDay > localDay(now, 7)) return { kind: 'invalid-range' };
+  const result = scanStudySlots(hours, blocks, 25, dueDay, now, '', '', 1, undefined, [],
+    { notBefore, before: due });
   return result.kind === 'choices' ? result.slots[0] ?? { kind: 'no-fit' } : result;
 }
 

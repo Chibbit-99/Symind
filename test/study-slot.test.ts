@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { compareStudySlots, explainManualWeekShortfalls, findStudySlot, manualWeekIsCurrent, previewCanvasDateStudySlot, previewManualStudyWeek, previewPrepSessions, temporaryAllDayDates, temporaryCalendarConflict, weeklyDeadlineMatches } from '../apps/web/src/study-slot.ts';
+import { compareStudySlots, explainManualWeekShortfalls, findStudySlot, manualWeekIsCurrent, previewCanvasDateStudySlot, previewCanvasTimedStudySlot, previewManualStudyWeek, previewPrepSessions, temporaryAllDayDates, temporaryCalendarConflict, weeklyDeadlineMatches } from '../apps/web/src/study-slot.ts';
 import { previewCalendar } from '../packages/shared/src/calendar.ts';
 import type { DraftTask, StudyBlock, StudyHours } from '../apps/web/src/planner-store.ts';
 
@@ -614,4 +614,37 @@ test('Canvas date-only study preview is strictly before its due day and uses the
     { kind: 'slot', day: '2027-03-12', start: '09:00', end: '09:25' });
   assert.deepEqual(previewCanvasDateStudySlot(hours, [], '2027-03-20', now), { kind: 'invalid-range' });
   assert.deepEqual(previewCanvasDateStudySlot(hours, [], '2027-03-13T00:00:00Z', now), { kind: 'invalid-date' });
+});
+
+test('Canvas timed study preview can use its due day but must end strictly before the exact instant', () => {
+  const now = new Date(2027, 2, 12, 8);
+  const earliest = new Date(2027, 2, 12, 9, 40).getTime();
+  const busy = block('09:00', '09:15', '2027-03-12');
+  assert.deepEqual(previewCanvasTimedStudySlot(hours, [busy], earliest + 1, now),
+    { kind: 'slot', day: '2027-03-12', start: '09:15', end: '09:40' });
+  assert.deepEqual(previewCanvasTimedStudySlot(hours, [busy], earliest, now), { kind: 'no-fit' });
+  assert.deepEqual(previewCanvasTimedStudySlot(hours, [], now.getTime(), now), { kind: 'no-fit' });
+  assert.deepEqual(previewCanvasTimedStudySlot(hours, [], Number.NaN, now), { kind: 'invalid-date' });
+  assert.deepEqual(previewCanvasTimedStudySlot(hours, [], Infinity, now), { kind: 'invalid-date' });
+  assert.deepEqual(previewCanvasTimedStudySlot(hours, [], new Date(2027, 2, 20, 9).getTime(), now),
+    { kind: 'invalid-range' });
+});
+
+test('Canvas timed previews honor browser-local dates, the missing DST hour and the repeated hour', () => {
+  const script = `
+    import assert from 'node:assert/strict';
+    import { previewCanvasTimedStudySlot } from './apps/web/src/study-slot.ts';
+    const preview = (hours, due, now) => previewCanvasTimedStudySlot(hours, [], Date.parse(due), new Date(now));
+    assert.deepEqual(preview({ start: '16:00', end: '18:00' }, '2027-03-13T01:00:00Z', '2027-03-12T23:00:00Z'),
+      { kind: 'slot', day: '2027-03-12', start: '16:00', end: '16:25' });
+    assert.deepEqual(preview({ start: '01:30', end: '04:00' }, '2027-03-14T10:26:00Z', '2027-03-14T09:45:00Z'),
+      { kind: 'slot', day: '2027-03-14', start: '03:00', end: '03:25' });
+    const fold = { start: '00:30', end: '02:30' };
+    assert.deepEqual(preview(fold, '2027-11-07T10:25:00Z', '2027-11-07T09:15:00Z'), { kind: 'no-fit' });
+    assert.deepEqual(preview(fold, '2027-11-07T10:25:00.001Z', '2027-11-07T09:15:00Z'),
+      { kind: 'slot', day: '2027-11-07', start: '02:00', end: '02:25' });
+  `;
+  execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, TZ: 'America/Los_Angeles' }, timeout: 5000,
+  });
 });
