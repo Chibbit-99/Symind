@@ -50,7 +50,8 @@ export function summarizeManualSubjects(tasks: DraftTask[], today: string): Subj
 
 export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject: string | null) => string,
   focusNewDeadline: () => void, prepareNamedDraft: (subject: string) => string,
-  findEarliest: (reviewed: EarliestDeadline, localDate: string) => string) {
+  findEarliest: (reviewed: EarliestDeadline, localDate: string) => string,
+  weekly: { has: (subject: string, day: string) => boolean; open: (subject: string, day: string) => string }) {
   const section = panel.querySelector<HTMLElement>('#subjects');
   const status = section?.querySelector<HTMLElement>('#subjects-status');
   const content = section?.querySelector<HTMLElement>('#subjects-summary');
@@ -199,6 +200,19 @@ export function wireSubjectsSummary(panel: HTMLElement, openLocalList: (subject:
           announceNavigation(findEarliest({ id, title, subject, dueDate }, localDate));
         });
         actions.append(next);
+      }
+      if (weekly.has(subject ?? '', localDate)) {
+        const plan = document.createElement('button');
+        plan.type = 'button';
+        plan.textContent = 'Find in weekly planner';
+        plan.setAttribute('aria-label', subject === null ? 'Find unassigned deadlines in weekly planner' :
+          'Find in weekly planner for subject: ' + subject);
+        plan.addEventListener('click', event => {
+          if (!event.isTrusted || !visible() || current !== generation || !content.contains(plan) ||
+              plan.closest('[hidden], [inert]') || document.visibilityState !== 'visible') return;
+          announceNavigation(weekly.open(subject ?? '', localDate));
+        });
+        actions.append(plan);
       }
       if (actions.childElementCount > 1) item.append(actions);
       else item.append(action);
