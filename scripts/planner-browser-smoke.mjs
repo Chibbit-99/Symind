@@ -3223,6 +3223,7 @@ try {
     const observe = request => requests.push(request.method());
     await add.waitFor();
     copyPage.on('request', observe);
+    let expectedLockSource;
     try {
       await seed(blockTitle, sourceDay, '15:00', '16:00');
       await seed('Synthetic neighbor block', targetDay, '15:30', '16:30');
@@ -3462,7 +3463,8 @@ try {
       await confirm.press('Enter');
       await copyPage.getByText('The reviewed study block changed or is no longer available. Nothing was copied. Reload and review again.',
         { exact: true }).waitFor();
-      assert.deepEqual(await read(), afterWeekly.map(block => block.id === original.id ? { ...block, title: newerTitle } : block));
+      expectedLockSource = { ...original, title: newerTitle };
+      assert.deepEqual(await read(), afterWeekly.map(block => block.id === original.id ? expectedLockSource : block));
       assert.deepEqual(requests, []);
     } finally {
       copyPage.off('request', observe);
@@ -3491,8 +3493,9 @@ try {
       copyPage.off('request', observe);
     }
     await Promise.all([...startup(), copyPage.reload()]);
-    const lockSource = persisted.find(block => block.id === original.id);
-    assert.deepEqual(lockSource, { ...original, title: 'Synthetic newer source in another tab' });
+    assert.ok(expectedLockSource);
+    const lockSource = persisted.find(block => block.id === expectedLockSource.id);
+    assert.deepEqual(lockSource, expectedLockSource);
     const lockLabel = `${lockSource.title} · ${lockSource.day} · ${lockSource.start}–${lockSource.end}`;
     await copyPage.getByRole('button', { name: `Prepare calendar file: ${lockLabel}`, exact: true }).press('Enter');
     await calendarReview.getByText(`${lockLabel} · UTC`, { exact: true }).waitFor();
