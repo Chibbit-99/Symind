@@ -1689,7 +1689,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     return '';
   };
   const subjectShelf = wireSubjectShelf(panel, () => !opening && agendaTasksReady ? store : null,
-    subject => prepareSubjectDraft(subject, true));
+    subject => prepareSubjectDraft(subject, true), () => tasks.map(task => task.subject));
   const subjectsSummary = wireSubjectsSummary(panel, subject => {
     if (panel.hidden || document.visibilityState !== 'visible') return '';
     if (!store || opening || busy || !agendaTasksReady || filter.disabled || subjectScope() !== drawnSubjectScope) {
@@ -2067,6 +2067,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       setCapacity(draftCapacity, `Manual deadlines in this browser: ${tasks.length} of ${MAX_DRAFTS} saved, ` +
         `including completed and snoozed. Last loaded count.${full}`);
       subjectsSummary?.draw(summarizeManualSubjects(tasks, today), today);
+      subjectShelf?.refreshDeadlineNames();
     }
     const subjectNames = new Set(tasks.map(task => task.subject).filter(Boolean));
     if (preserveFilter && subject) subjectNames.add(subject);
