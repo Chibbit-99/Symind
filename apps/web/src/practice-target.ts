@@ -1,4 +1,4 @@
-export type PracticeTarget = Readonly<{ title: string; target: number; completed: number }>;
+export type PracticeTarget = Readonly<{ title: string; target: number; completed: number; earlierRounds: number }>;
 
 const repetitionCount = (value: string) => /^(?:[1-9]|[12][0-9]|30)$/.test(value) ? Number(value) : null;
 
@@ -6,7 +6,7 @@ export function parsePracticeTarget(rawTitle: string, repetitions: string): Prac
   const title = rawTitle.trim();
   const target = repetitionCount(repetitions);
   if (!title || rawTitle.length > 120 || /\p{Cc}/u.test(rawTitle) || target === null) return null;
-  return { title, target, completed: 0 };
+  return { title, target, completed: 0, earlierRounds: 0 };
 }
 
 export function changePracticeTargetCount(current: PracticeTarget, repetitions: string): PracticeTarget | null {
@@ -20,6 +20,15 @@ export function stepPracticeTarget(target: PracticeTarget, delta: -1 | 1): Pract
   return completed === target.completed ? target : { ...target, completed };
 }
 
+export function completedPracticeRounds(current: PracticeTarget): number {
+  return current.earlierRounds + (current.completed === current.target ? 1 : 0);
+}
+
+export function repeatPracticeTarget(current: PracticeTarget): PracticeTarget | null {
+  if (current.completed !== current.target) return null;
+  return { ...current, earlierRounds: completedPracticeRounds(current), completed: 0 };
+}
+
 export function wirePracticeTarget() {
   const panel = document.getElementById('practice-target');
   const form = document.querySelector<HTMLFormElement>('#practice-target-form');
@@ -29,6 +38,7 @@ export function wirePracticeTarget() {
   const label = document.getElementById('practice-target-label');
   const meter = document.querySelector<HTMLProgressElement>('#practice-target-progress');
   const status = document.getElementById('practice-target-status');
+  const rounds = document.getElementById('practice-target-rounds');
   const controls = document.getElementById('practice-target-controls');
   const add = document.querySelector<HTMLButtonElement>('#practice-target-add');
   const undo = document.querySelector<HTMLButtonElement>('#practice-target-undo');
@@ -38,7 +48,7 @@ export function wirePracticeTarget() {
   const adjustment = adjust?.querySelector<HTMLInputElement>('#practice-target-adjust-count');
   const adjustmentError = adjust?.querySelector('#practice-target-adjust-error');
   const cancel = adjust?.querySelector('#practice-target-adjust-cancel');
-  if (!panel || !form || !title || !count || !active || !label || !meter || !status || !controls || !add || !undo ||
+  if (!panel || !form || !title || !count || !active || !label || !meter || !status || !rounds || !controls || !add || !undo ||
       !clear || !edit || !adjust || !adjustment || !adjustmentError || !cancel) {
     return (_shown: boolean) => {};
   }
@@ -75,6 +85,7 @@ export function wirePracticeTarget() {
     active.hidden = true;
     label.textContent = '';
     status.textContent = '';
+    rounds.textContent = '';
     meter.value = 0;
     meter.max = 1;
     add.disabled = true;
@@ -87,6 +98,8 @@ export function wirePracticeTarget() {
     label.textContent = current.title;
     meter.max = current.target;
     meter.value = current.completed;
+    const summary = 'Completed rounds in this tab: ' + completedPracticeRounds(current) + '.';
+    if (rounds.textContent !== summary) rounds.textContent = summary;
     status.textContent = `${current.completed} of ${current.target} repetitions recorded.` + (complete ? ' Target reached.' : '');
     add.disabled = complete;
     undo.disabled = current.completed === 0;
@@ -97,8 +110,10 @@ export function wirePracticeTarget() {
     button.addEventListener('click', () => {
       if (!allowed() || active.hidden || editing || document.visibilityState !== 'visible' || target !== current ||
           repeat !== button || button.parentElement !== controls || !button.isConnected) return;
-      target = { ...current, completed: 0 };
-      reflect(target);
+      const next = repeatPracticeTarget(current);
+      if (!next) return;
+      target = next;
+      reflect(next);
       add.focus();
     });
     repeat = button;

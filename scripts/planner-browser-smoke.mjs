@@ -9035,6 +9035,8 @@ try {
     const clear = practice.getByRole('button', { name: 'Clear target', exact: true });
     const label = practicePage.locator('#practice-target-label');
     const status = practicePage.locator('#practice-target-status');
+    const rounds = practicePage.locator('#practice-target-rounds');
+    const expectRounds = count => rounds.getByText(`Completed rounds in this tab: ${count}.`, { exact: true }).waitFor();
     const editCount = practice.getByRole('button', { name: 'Adjust target count', exact: true });
     const adjust = practice.getByRole('form', { name: 'Adjust practice target count', exact: true });
     const adjustedCount = adjust.getByRole('spinbutton', { name: 'New target count', exact: true });
@@ -9065,6 +9067,7 @@ try {
       await repetitions.fill('2');
       await start.press('Enter');
       await status.getByText('0 of 2 repetitions recorded.', { exact: true }).waitFor();
+      await expectRounds(0);
     };
     const holdPracticeEnter = async (control, after, expected) => {
       const initialLabel = (await control.textContent()).trim();
@@ -9091,6 +9094,8 @@ try {
       assert.equal(await practicePage.locator('#practice-target-count').inputValue(), '5');
       assert.equal(await label.textContent(), '');
       assert.equal(await status.textContent(), '');
+      assert.equal(await rounds.textContent(), '');
+      assert.equal(await rounds.isVisible(), false);
       assert.equal(await practicePage.locator('#practice-target-active').isVisible(), false);
       assert.equal(await repeatInDom.count(), 0);
       assert.equal(await practicePage.locator('#practice-target-progress').getAttribute('value'), '0');
@@ -9121,13 +9126,14 @@ try {
       assert.equal(await label.textContent(), titleText);
       assert.equal(await label.locator('b').count(), 0);
       assert.equal(await meter.getAttribute('max'), '2');
-      await assertNarrowOwnerReflow(practicePage, [practice, label]);
+      await assertNarrowOwnerReflow(practicePage, [practice, label, rounds]);
       assert.equal(await repeatInDom.count(), 0);
       await holdPracticeEnter(add, add, '1');
       await status.getByText('1 of 2 repetitions recorded.', { exact: true }).waitFor();
       assert.equal(await repeatInDom.count(), 0);
       await holdPracticeEnter(add, undo, '2');
       await status.getByText('2 of 2 repetitions recorded. Target reached.', { exact: true }).waitFor();
+      await expectRounds(1);
       await assertFocused(undo);
       assert.equal(await add.isDisabled(), true);
       await add.dispatchEvent('click');
@@ -9138,6 +9144,7 @@ try {
       await status.getByText('1 of 2 repetitions recorded.', { exact: true }).waitFor();
       assert.equal(await repeatInDom.count(), 0);
       await undoneRepeat.evaluate(button => button.click());
+      await expectRounds(0);
       await assertFocused(undo);
       assert.equal(await meter.getAttribute('value'), '1');
       await undoneRepeat.dispose();
@@ -9153,6 +9160,7 @@ try {
       assert.ok(usedRepeat);
       await holdPracticeEnter(repeat, add, '0');
       await status.getByText('0 of 2 repetitions recorded.', { exact: true }).waitFor();
+      await expectRounds(1);
       await assertFocused(add);
       assert.equal(await label.textContent(), titleText);
       assert.equal(await meter.getAttribute('max'), '2');
@@ -9166,8 +9174,10 @@ try {
       await status.getByText('2 of 2 repetitions recorded. Target reached.', { exact: true }).waitFor();
       await usedRepeat.evaluate(button => button.click());
       assert.equal(await meter.getAttribute('value'), '2');
+      await expectRounds(2);
       await usedRepeat.dispose();
       await holdPracticeEnter(undo, undo, '1');
+      await expectRounds(1);
       await holdPracticeEnter(undo, add, '0');
       await status.getByText('0 of 2 repetitions recorded.', { exact: true }).waitFor();
       await assertFocused(add);
@@ -9214,6 +9224,7 @@ try {
       await adjustedCount.fill('4');
       await applyCount.press('Enter');
       await status.getByText('2 of 4 repetitions recorded.', { exact: true }).waitFor();
+      await expectRounds(1);
       await assertFocused(editCount);
       assert.equal(await label.textContent(), titleText);
       assert.equal(await meter.getAttribute('max'), '4');
@@ -9226,6 +9237,7 @@ try {
       await status.getByText('2 of 2 repetitions recorded. Target reached.', { exact: true }).waitFor();
       await assertFocused(editCount);
       assert.equal(await meter.getAttribute('value'), '2', 'Equality completes the target without recording another repetition.');
+      await expectRounds(2);
       assert.equal(await add.isDisabled(), true);
       assert.equal(await repeat.isEnabled(), true);
       assert.equal(await practicePage.locator('#focus-time').textContent(), '25:00');
@@ -9281,7 +9293,7 @@ try {
     await assertOwnerPresentationCleared(practicePage);
     await assertPracticeEmpty();
     assert.deepEqual(outsidePractice, []);
-    console.log('Browser practice target: 320px, offline keyboard progress, real held-Enter guards, undo, repeat and explicit target adjustment, below-progress refusal, equality, lifecycle clear, zero HTTP or IndexedDB.');
+    console.log('Browser practice target: 320px, offline keyboard progress, real held-Enter guards, in-tab round totals, undo, repeat and explicit target adjustment, below-progress refusal, equality, lifecycle clear, zero HTTP or IndexedDB.');
   } finally {
     await practiceContext.close();
   }
