@@ -75,6 +75,8 @@ try {
     const recall = panel.getByRole('checkbox', { name: 'Try all prompts before feedback', exact: true });
     const keep = panel.getByRole('checkbox', { name: 'Keep missed cards in this tab for one optional retry round', exact: true });
     const hintFirst = panel.getByRole('checkbox', { name: 'Reveal the hint before the answer', exact: true });
+    const optIntoUndo = panel.getByRole('checkbox', { name: 'Allow undo for the last rating', exact: true });
+    const undoRating = button('Undo last rating');
     const draft = page.getByRole('form', { name: 'Add a manual deadline', exact: true }).getByLabel('Title', { exact: true });
     const fill = async (recallFirst, keepMissed = false) => {
       await input.fill(prompts.map((p, i) => p + ' | ' + answers[i]).join('\n'));
@@ -129,6 +131,9 @@ try {
     await page.evaluate(() => {
       globalThis.recallPreviousIO = [];
       globalThis.missedFixtureFiles = [];
+      globalThis.missedFixtureRevocations = [];
+      const revoke = URL.revokeObjectURL;
+      URL.revokeObjectURL = url => { globalThis.missedFixtureRevocations.push(url); return revoke.call(URL, url); };
       const create = URL.createObjectURL;
       URL.createObjectURL = blob => {
         globalThis.missedFixtureFiles.push(blob.text());
@@ -182,6 +187,7 @@ try {
     await page.keyboard.press('Tab');
     assert.equal(await isFocused(button('Got it')), true);
     await button('Needs practice').press('Enter');
+    assert.equal(await undoRating.count(), 0, 'Default grading must not retain a correction checkpoint.');
     assert.equal(await prompt.textContent(), prompts[2]);
     await emptyScratch();
     await typeScratch('Synthetic scratch before leaving for Activity');
@@ -381,6 +387,80 @@ try {
     await button('Start over').press('Enter');
     assert.equal(await hintFirst.isChecked(), false);
 
+    // Opt-in rating correction keeps only the exact last revealed card and does not restore private scratch text.
+    assert.equal(await optIntoUndo.isChecked(), false);
+    assert.equal(await undoRating.count(), 0);
+    await fill(false, true);
+    await optIntoUndo.check();
+    await button('Start review').press('Enter');
+    await typeScratch('Synthetic previous attempt must not reappear');
+    await compare.press('Enter');
+    await button('Needs practice').press('Enter');
+    await expectText(panel, 'Card 2 of 3. Undo last rating is available.');
+    await fit(undoRating);
+    const staleUndo = await undoRating.elementHandle();
+    assert.ok(staleUndo);
+    await undoRating.dispatchEvent('click');
+    assert.equal(await prompt.textContent(), prompts[1]);
+    await undoRating.press('Enter');
+    assert.equal(await isFocused(answer), true);
+    assert.equal(await prompt.textContent(), prompts[0]);
+    assert.equal(await answer.textContent(), answers[0]);
+    assert.equal(await comparison.textContent(), '');
+    assert.equal(await scratch.inputValue(), '');
+    assert.equal(await undoRating.count(), 0);
+    await page.keyboard.press('Tab');
+    assert.equal(await isFocused(button('Got it')), true);
+    await page.keyboard.press('Enter');
+    await staleUndo.evaluate(control => control.click());
+    assert.equal(await prompt.textContent(), prompts[1]);
+    assert.equal(await undoRating.count(), 1);
+    await button('Reveal hint').press('Enter');
+    assert.equal(await undoRating.count(), 0);
+
+    await reveal.press('Enter');
+    await button('Needs practice').press('Enter');
+    await reveal.press('Enter');
+    await button('Needs practice').press('Enter');
+    await expectText(panel, 'Review complete. Got it: 1. Needs practice: 2. Undo last rating is available.');
+    await button('Prepare missed cards file').press('Enter');
+    const missedLink = panel.locator('#quick-review-missed-download');
+    const obsoleteUrl = await missedLink.getAttribute('href');
+    assert.ok(obsoleteUrl?.startsWith('blob:'));
+    await undoRating.press('Enter');
+    assert.equal(await isFocused(answer), true);
+    assert.equal(await answer.textContent(), answers[2]);
+    assert.equal(await missedLink.getAttribute('href'), null);
+    assert.equal(await missedLink.isVisible(), false);
+    assert.equal(await page.evaluate(url => globalThis.missedFixtureRevocations.includes(url), obsoleteUrl), true);
+    await button('Got it').press('Enter');
+    await expectText(panel, 'Review complete. Got it: 2. Needs practice: 1. Undo last rating is available.');
+    await button('Retry missed cards').press('Enter');
+    assert.equal(await prompt.textContent(), prompts[1], 'Only the still-missed card belongs in the one retry.');
+    assert.equal(await undoRating.count(), 0);
+    await reveal.press('Enter');
+    await button('Needs practice').press('Enter');
+    await expectText(panel, 'Review complete. Got it: 0. Needs practice: 1.');
+    assert.equal(await undoRating.count(), 0);
+    assert.equal(await button('Retry missed cards').isVisible(), false);
+    await button('Start over').press('Enter');
+    assert.equal(await optIntoUndo.isChecked(), false);
+
+    await fill(false);
+    await optIntoUndo.check();
+    await button('Start review').press('Enter');
+    await reveal.press('Enter');
+    await button('Got it').press('Enter');
+    await expectText(panel, 'Card 2 of 3. Undo last rating is available.');
+    const beforeRatingJump = await page.evaluate(() => location.hash);
+    await page.locator('a[href="#owner-heading"]').filter({ visible: true }).first().press('Enter');
+    await page.waitForURL(url => url.hash === '#owner-heading');
+    await undoRating.waitFor({ state: 'detached' });
+    await expectText(panel, 'Card 2 of 3.');
+    await page.goBack();
+    await page.waitForURL(url => url.hash === beforeRatingJump);
+    await button('Clear review').press('Enter');
+
     await fill(true);
     await button('Start review').press('Enter');
     await next.press('Enter');
@@ -398,6 +478,10 @@ try {
     await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
     await heldGuidedReveal.evaluate(control => control.dispatchEvent(new Event('click', { bubbles: true })));
     await heldGuidedReveal.dispose();
+    await staleUndo.evaluate(control => control.click());
+    await staleUndo.dispose();
+    assert.equal(await undoRating.count(), 0);
+    assert.equal(await panel.locator('#quick-review-rating-undo').isChecked(), false);
     assert.equal(await panel.locator('#quick-review-hint-first').evaluate(control => control.checked), false);
     await emptyScratch();
     assert.equal(await panel.isVisible(), false);
