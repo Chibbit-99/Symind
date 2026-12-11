@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import {
   addQuickReviewHints, advanceQuickRecall, beginQuickReview, deferQuickReview, encodeMissedQuickReviewFile, encodeQuickReviewFile, parseQuickReview, parseQuickReviewFile,
   parseQuickReviewTextFile, parseStructuredQuickReview, quickReviewView, retryQuickReview, revealQuickReview, revealQuickReviewHint, scoreQuickReview,
-  previousQuickRecall, quickReviewLineRange, revisitLastQuickRecall, startQuickFeedback, validateEditedQuickReview,
+  combineQuickReviewFiles, previousQuickRecall, quickReviewLineRange, revisitLastQuickRecall, startQuickFeedback, validateEditedQuickReview,
 } from '../apps/web/src/quick-review.ts';
 
 test('accepts bounded manual pipes or pasted tab-separated pairs, preserving literal text', () => {
@@ -530,4 +530,23 @@ test('shuffles once without losing duplicate identities, authored order, or the 
   assert.equal(retry?.kind === 'card' && retry.answer, cards[0].answer);
   assert.equal(draws, 2, 'Recall, feedback, scoring, exporting, and retry never shuffle again.');
   assert.equal(encodeQuickReviewFile(cards), authoredFile);
+});
+
+test('combines two validated local decks in authored order without collapsing duplicates or changing either', () => {
+  const encode = new TextEncoder();
+  const first = parseQuickReviewFile(encode.encode(encodeQuickReviewFile([
+    { prompt: 'Same prompt', answer: 'One', hint: 'Optional hint' }, { prompt: '次', answer: 'Two' },
+  ])));
+  const second = parseQuickReviewTextFile(encode.encode('Same prompt\tThree\nOther prompt\tFour'));
+  assert.ok(first && second);
+  const snapshot = JSON.stringify([first, second]);
+  const combined = combineQuickReviewFiles(first, second);
+  assert.ok(combined);
+  assert.deepEqual(combined, [...first, ...second]);
+  assert.equal(quickReviewView(beginQuickReview(combined))?.kind, 'card');
+  assert.equal(JSON.stringify([first, second]), snapshot);
+  assert.equal(combineQuickReviewFiles(first, [...second, ...second, ...second, ...second])?.length, 10);
+  assert.equal(combineQuickReviewFiles([...first, ...first], [...second, ...second, ...second, ...second]), null);
+  assert.equal(combineQuickReviewFiles(first, []), null);
+  assert.equal(combineQuickReviewFiles([], second), null);
 });
