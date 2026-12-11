@@ -19,7 +19,7 @@ function existingFile(path) {
   return path;
 }
 
-function readExport(path) {
+export function readExport(path) {
   const listed = lstatSync(path);
   if (!listed.isFile() || listed.size > MAX_NOTES_EXPORT_BYTES) throw portableError('INVALID_PORTABLE_EXPORT');
   const flags = constants.O_RDONLY | (process.platform === 'win32' ? 0 :

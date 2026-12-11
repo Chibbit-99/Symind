@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { archiveFileOperation } from '../apps/desktop/src/archive-files.mjs';
+import { archiveFileOperation, isArchiveCommand } from '../apps/desktop/src/archive-files.mjs';
 import { createArchiveActions } from '../apps/desktop/src/archive-actions.mjs';
 import { desktopArchivePath } from '../apps/desktop/src/archive-path.mjs';
 import { openStudyStore, verifyStudyBackup } from '../apps/desktop/src/study-store.mjs';
@@ -389,6 +389,79 @@ test('verify-json checks portable CLI exports read-only and reports only a fixed
     assert.deepEqual(readdirSync(scratch), []);
     assert.deepEqual(stable.map(file => readFileSync(file)), bytes);
   } finally { rmSync(folder, { recursive: true, force: true }); }
+});
+
+
+test('compare-json reports only directional counts for two validated portable exports and writes nothing', () => {
+  assert.equal(isArchiveCommand('compare-json'), false, 'The desktop bridge does not accept CLI-only commands.');
+  const root = mkdtempSync(join(tmpdir(), 'symind-compare-json-'));
+  const scratch = join(root, 'temporary comparison files');
+  const archive = join(root, 'Synthetic original archive.sqlite');
+  const older = join(root, 'Private older café.json');
+  const newer = join(root, 'Private newer 日本語.json');
+  const reordered = join(root, 'Private reordered older.json');
+  const empty = join(root, 'Private empty export.json');
+  const malformed = join(root, 'Private malformed export.json');
+  const duplicate = join(root, 'Private duplicate identity.json');
+  const link = join(root, 'Private linked export.json');
+  const cli = fileURLToPath(new URL('../scripts/study-archive.mjs', import.meta.url));
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, 'compare-json', ...args], {
+    cwd: root, encoding: 'utf8', timeout: 10_000,
+    env: { ...process.env, TMPDIR: scratch, TMP: scratch, TEMP: scratch },
+  });
+  try {
+    mkdirSync(scratch);
+    const store = openStudyStore(archive);
+    try {
+      writeFileSync(empty, store.exportNotes(1));
+      store.create({ title: 'Synthetic retained title', body: 'Private retained text' }, 10);
+      const change = store.create({ title: 'Synthetic changing title', body: 'Private prior revision' }, 11);
+      const remove = store.create({ title: 'Synthetic removed title', body: 'Private absent text' }, 12);
+      writeFileSync(older, store.exportNotes(20));
+      assert.ok(store.update(change.id, change.revision, { title: change.title, body: 'Private changed revision' }, 21));
+      assert.equal(store.remove(remove.id, remove.revision), true);
+      store.create({ title: 'Synthetic first new title', body: 'Private new text' }, 22);
+      store.create({ title: 'Synthetic second new title', body: 'Private new text' }, 23);
+      writeFileSync(newer, store.exportNotes(30));
+    } finally { store.close(); }
+    const file = JSON.parse(readFileSync(older, 'utf8'));
+    writeFileSync(reordered, JSON.stringify({ ...file, exportedAt: 900, notes: file.notes.toReversed() }));
+    writeFileSync(malformed, '{"private":"Synthetic invalid content"');
+    writeFileSync(duplicate, JSON.stringify({ ...file, notes: [...file.notes, { ...file.notes[0], id: file.notes[0].id.toUpperCase() }] }));
+    if (process.platform !== 'win32') symlinkSync(newer, link);
+    const files = [archive, older, newer, reordered, empty, malformed, duplicate];
+    const bytes = files.map(file => readFileSync(file));
+    const before = readdirSync(root).sort();
+    const count = (first: string, second: string, expected: string) => {
+      const result = run(first, second);
+      assert.equal(result.status, 0, result.error?.message);
+      assert.equal(result.stderr, '');
+      assert.equal(result.stdout, 'Portable notes compared. ' + expected + ' No files changed.\n');
+    };
+    count(older, newer, 'Added: 2; removed: 1; changed: 1; unchanged: 1.');
+    count(newer, older, 'Added: 1; removed: 2; changed: 1; unchanged: 1.');
+    count(older, reordered, 'Added: 0; removed: 0; changed: 0; unchanged: 3.');
+    count(empty, older, 'Added: 3; removed: 0; changed: 0; unchanged: 0.');
+    const refuse = (...args: string[]) => {
+      const result = run(...args);
+      assert.equal(result.status, 1, result.error?.message);
+      assert.equal(result.stdout, '');
+      assert.equal(result.stderr, 'Symind archive: Could not compare portable Symind notes exports.\n');
+    };
+    for (const invalid of [malformed, duplicate, archive, root, 'Private newer 日本語.json']) {
+      refuse(older, invalid);
+      refuse(invalid, newer);
+    }
+    refuse(older);
+    refuse(older, newer, archive);
+    if (process.platform === 'win32') {
+      refuse(older, newer + ':synthetic-stream');
+      refuse(older, newer.slice(2)); // An absolute local drive path, not a root-relative path.
+    } else refuse(older, link);
+    assert.deepEqual(files.map(file => readFileSync(file)), bytes);
+    assert.deepEqual(readdirSync(scratch), []);
+    assert.deepEqual(readdirSync(root).sort(), before);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('verify-backup checks only an exact detached SQLite archive and never writes source, destination or temporary files', () => {

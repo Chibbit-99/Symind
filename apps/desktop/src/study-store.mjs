@@ -303,7 +303,7 @@ export function verifyStudyBackup(file, expectedIdentity = undefined) {
   }
 }
 
-function readNotesExport(text) {
+export function readNotesExport(text) {
   if (typeof text !== 'string' || text.length > MAX_NOTES_EXPORT_BYTES || Buffer.byteLength(text, 'utf8') > MAX_NOTES_EXPORT_BYTES) {
     throw new Error('Choose a portable notes export under 16 MiB.');
   }
@@ -327,7 +327,7 @@ function readNotesExport(text) {
   }
 }
 
-// Reuse the recovery decoder without opening an output database.
+// Validation never opens a database.
 export function validateNotesExport(text) {
   readNotesExport(text);
 }
