@@ -299,6 +299,54 @@ try {
     await shown('Synthetic Friday prep', '2027-03-12 · 09:00–09:30').waitFor();
     assert.deepEqual(await io(), []);
     assert.deepEqual(requests, []);
+
+    // Use both Thursday and Friday; Saturday is the exclusive DTEND and remains available.
+    await page.clock.setFixedTime(new Date('2027-03-11T16:00:00Z'));
+    const allDayTitle = 'Synthetic calendar closure';
+    const allDayAction = page.getByRole('button', { name: `Avoid all-day dates in weekly preview: ${allDayTitle}`, exact: true });
+    const dateScope = 'Temporary calendar exclusion (not saved): 2027-03-11 through 2027-03-12 (all day).';
+    const allDayFile = name => ({ name, mimeType: 'text/calendar', buffer: Buffer.from([
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:synthetic-closure',
+      `SUMMARY:${allDayTitle}`, 'DTSTART;VALUE=DATE:20270311', 'DTEND;VALUE=DATE:20270313', 'END:VEVENT',
+      'BEGIN:VEVENT', 'UID:synthetic-without-end', 'SUMMARY:Synthetic day without end',
+      'DTSTART;VALUE=DATE:20270311', 'END:VEVENT', 'BEGIN:VTODO', 'UID:synthetic-date-deadline',
+      'SUMMARY:Synthetic calendar due date', 'DUE;VALUE=DATE:20270311', 'END:VTODO',
+      'BEGIN:VEVENT', 'UID:synthetic-week-busy',
+      'SUMMARY:Synthetic local calendar event', 'DTSTART:20270312T170000Z', 'DTEND:20270312T174000Z',
+      'END:VEVENT', 'END:VCALENDAR', '',
+    ].join('\r\n')) });
+    await title.fill('Synthetic planner draft during all-day exclusion');
+    await calendarFile.setInputFiles(allDayFile('weekly-all-day.ics'));
+    await allDayAction.waitFor();
+    assert.equal(await page.getByRole('button', { name: /Avoid.*(?:day without end|calendar due date)/ }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: `Avoid in study slots: ${allDayTitle}`, exact: true }).count(), 0);
+    await preview.press('Enter');
+    await shown('Synthetic Friday prep', '2027-03-11 · 09:00–09:30').waitFor();
+    await allDayAction.press('Enter');
+    assert.equal(await minutes.evaluate(node => node === document.activeElement), true);
+    await week.getByText(dateScope, { exact: true }).waitFor();
+    await preview.press('Enter');
+    await status.getByText(/Suggested 1 of 2 sessions/).waitFor();
+    await shown('Synthetic next prep', '2027-03-13 · 09:00–09:30').waitFor();
+    await review.press('Enter');
+    const oldAllDay = await allDayAction.elementHandle();
+    const oldAdd = await confirm.elementHandle();
+    assert.ok(oldAllDay && oldAdd);
+    await calendarFile.setInputFiles(allDayFile('weekly-all-day-replacement.ics'));
+    await confirm.waitFor({ state: 'hidden' });
+    await oldAllDay.evaluate(button => button.click());
+    await oldAdd.evaluate(button => button.click());
+    await oldAllDay.dispose();
+    await oldAdd.dispose();
+    await clearExclusion.waitFor({ state: 'hidden' });
+    assert.equal(await title.inputValue(), 'Synthetic planner draft during all-day exclusion');
+    await title.fill('');
+    await clearCalendar.press('Enter');
+    await page.clock.setFixedTime(new Date('2027-03-12T16:00:00Z'));
+    await preview.press('Enter');
+    await shown('Synthetic Friday prep', '2027-03-12 · 09:00–09:30').waitFor();
+    assert.deepEqual(await io(), []);
+    assert.deepEqual(requests, []);
     await page.evaluate(() => {
       document.documentElement.style.fontSize = '';
       document.documentElement.style.fontFamily = '';
@@ -446,10 +494,17 @@ try {
     assert.deepEqual(await activity.getByRole('listitem').allTextContents(), earlierActivity);
     await nav.getByRole('link', { name: 'Today', exact: true }).press('Enter');
 
-    await calendarFile.setInputFiles(fixture('weekly-before-lock.ics'));
-    await selectEvent.press('Enter');
+    await calendarFile.setInputFiles(allDayFile('weekly-all-day-before-lock.ics'));
+    await allDayAction.press('Enter');
     await clearExclusion.waitFor();
+    await selectEvent.press('Enter');
+    await clearSecond.waitFor();
+    const staleAllDay = await allDayAction.elementHandle();
+    assert.ok(staleAllDay);
     await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await staleAllDay.evaluate(button => button.click());
+    await staleAllDay.dispose();
+    assert.equal(await week.getByText(dateScope, { exact: true }).count(), 0);
     assert.equal(await activityRows.count(), 0);
     const lockedFilter = page.locator('#manual-deadline-activity-filter');
     assert.equal(await lockedFilter.isVisible(), false);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { compareStudySlots, explainManualWeekShortfalls, findStudySlot, manualWeekIsCurrent, previewCanvasDateStudySlot, previewManualStudyWeek, previewPrepSessions, temporaryCalendarConflict } from '../apps/web/src/study-slot.ts';
+import { compareStudySlots, explainManualWeekShortfalls, findStudySlot, manualWeekIsCurrent, previewCanvasDateStudySlot, previewManualStudyWeek, previewPrepSessions, temporaryAllDayDates, temporaryCalendarConflict } from '../apps/web/src/study-slot.ts';
 import { previewCalendar } from '../packages/shared/src/calendar.ts';
 import type { DraftTask, StudyBlock, StudyHours } from '../apps/web/src/planner-store.ts';
 
@@ -470,6 +470,35 @@ test('a weekly calendar exclusion blocks exact times without becoming a saved bl
   assert.equal(short[0]?.slot, null);
   assert.deepEqual(explainManualWeekShortfalls(short, narrow, [], 30, now, '', [], [], exclusion),
     [{ deadlineId: 'a', reason: 'calendar-exclusion' }]);
+});
+
+test('a reviewed explicit all-day span excludes only its local dates from weekly suggestions', () => {
+  const now = at('2027-03-13', '08:00:00');
+  const bytes = new TextEncoder().encode([
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:synthetic-closure',
+    'DTSTART;VALUE=DATE:20270313', 'DTEND;VALUE=DATE:20270315', 'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n'));
+  const item = previewCalendar(bytes).items[0];
+  assert.ok(item);
+  const dates = temporaryAllDayDates(item, now);
+  assert.deepEqual(dates, { day: '2027-03-13', lastDay: '2027-03-14' });
+  assert.equal(temporaryCalendarConflict(item, now), null);
+  assert.equal(temporaryAllDayDates({ ...item, kind: 'deadline' }, now), null);
+  assert.equal(temporaryAllDayDates({ ...item, allDayLastDate: undefined }, now), null);
+  assert.equal(temporaryAllDayDates({ ...item, allDayLastDate: '2027-03-31' }, now), null);
+  assert.equal(temporaryAllDayDates(item, at('2027-03-15')), null);
+  assert.deepEqual(temporaryAllDayDates(item, at('2027-03-14')), dates);
+  assert.ok(dates);
+  const tasks = [deadline('a', '2027-03-15'), deadline('b', '2027-03-16')];
+  const baseline = previewManualStudyWeek(tasks, ['a', 'b'], hours, [], 30, now);
+  assert.equal(baseline?.[0]?.slot?.day, '2027-03-13');
+  const plan = previewManualStudyWeek(tasks, ['a', 'b'], hours, [], 30, now, '', [], [], dates);
+  assert.ok(plan);
+  assert.deepEqual(plan.map(row => row.slot), [null,
+    { kind: 'slot', day: '2027-03-15', start: '09:00', end: '09:30' },
+  ]);
+  assert.equal(manualWeekIsCurrent(plan, hours, [], 30, now, '', [], [], dates), true);
+  assert.equal(manualWeekIsCurrent(plan, hours, [], 30, now), false);
 });
 
 test('weekly preview combines two selected intervals and does not silently accept a third', () => {

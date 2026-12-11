@@ -27,12 +27,14 @@ function checkedInstant(day: string, minute: number, nextDayOffset: number): num
 }
 
 export type TemporaryCalendarConflict = StudyHours & { day: string; endDay?: string };
+type TemporaryAllDayDates = Readonly<{ day: string; lastDay: string }>;
+type WeeklyCalendarConflict = TemporaryCalendarConflict | TemporaryAllDayDates;
 export type ReviewedCalendarExclusion = Readonly<{
-  interval: TemporaryCalendarConflict; source: object; identity: object; isCurrent: (now: Date) => boolean;
+  interval: WeeklyCalendarConflict; source: object; identity: object; isCurrent: (now: Date) => boolean;
 }>;
 const MAX_WEEK_CALENDAR_EXCLUSIONS = 2;
-type WeeklyConflicts = TemporaryCalendarConflict | readonly TemporaryCalendarConflict[];
-const calendarConflicts = (value: WeeklyConflicts | undefined): readonly TemporaryCalendarConflict[] =>
+type WeeklyConflicts = WeeklyCalendarConflict | readonly WeeklyCalendarConflict[];
+const calendarConflicts = (value: WeeklyConflicts | undefined): readonly WeeklyCalendarConflict[] =>
   value ? 'day' in value ? [value] : value : [];
 
 // Keep only local clock coordinates from the current, explicitly timed preview.
@@ -72,6 +74,21 @@ export function temporaryCalendarConflict(
   return { day, start: wallTime(first), end: wallTime(last), ...(overnight ? { endDay } : {}) };
 }
 
+// Only explicit multi-day spans from an unsaved preview. The parser has
+// already converted exclusive DTEND to the last included calendar date.
+export function temporaryAllDayDates(
+  item: Pick<CalendarPreviewItem, 'kind' | 'when' | 'allDayLastDate'>, now: Date,
+): TemporaryAllDayDates | null {
+  const lastDay = item.allDayLastDate;
+  if (item.kind !== 'event' || item.when.kind !== 'date' || !lastDay ||
+      !Number.isFinite(now.getTime()) || !isLocalDay(item.when.value) || !isLocalDay(lastDay)) return null;
+  const day = item.when.value;
+  const starts = new Date(day + 'T12:00:00');
+  if (localDay(starts) !== day || lastDay <= day || lastDay > localDay(starts, 6) ||
+      lastDay < localDay(now) || lastDay > localDay(now, 6)) return null;
+  return { day, lastDay };
+}
+
 function firstValidGap(
   day: string, start: number, end: number, duration: number, nextDayOffset: number,
 ): ProposedSlot | null {
@@ -92,7 +109,7 @@ function firstValidGap(
 function scanStudySlots(
   hours: StudyHours, blocks: readonly StudyBlock[], duration: number, byDate: string, now: Date,
   skipDay: string, fromDate: string, limit: 1 | 3, availability?: ReadonlyMap<string, StudyHours>,
-  conflicts: readonly TemporaryCalendarConflict[] = [],
+  conflicts: readonly WeeklyCalendarConflict[] = [],
 ): SlotChoices {
   if (!Number.isInteger(duration) || duration < 5 || duration > 120) return { kind: 'invalid-duration' };
   if (byDate !== '' && !isLocalDay(byDate)) return { kind: 'invalid-date' };
@@ -117,7 +134,8 @@ function scanStudySlots(
   for (let offset = 0; offset < 7; offset++) {
     const day = localDay(now, offset);
     if (byDate && day > byDate) break;
-    if (day === skipDay || day < fromDate) continue;
+    if (day === skipDay || day < fromDate ||
+        conflicts.some(value => 'lastDay' in value && day >= value.day && day <= value.lastDay)) continue;
     const daily = availability?.get(day) ?? hours;
     const opens = minutesOf(daily.start);
     const closes = minutesOf(daily.end);
@@ -125,9 +143,12 @@ function scanStudySlots(
     let cursor = offset === 0 ? Math.max(opens, currentMinute) : opens;
     // 24:00 is only an internal end boundary for the first half of
     // an overnight event. It is never a writable study block time.
-    const avoided = conflicts.flatMap(conflict => conflict.day === day
-      ? [{ day, start: conflict.start, end: conflict.endDay ? '24:00' : conflict.end }]
-      : conflict.endDay === day ? [{ day, start: '00:00', end: conflict.end }] : []);
+    const avoided = conflicts.flatMap(conflict => {
+      if ('lastDay' in conflict) return [];
+      return conflict.day === day
+        ? [{ day, start: conflict.start, end: conflict.endDay ? '24:00' : conflict.end }]
+        : conflict.endDay === day ? [{ day, start: '00:00', end: conflict.end }] : [];
+    });
     const intervals = avoided.length ? [...ordered.filter(block => block.day === day), ...avoided]
       .sort((one, two) => minutesOf(one.start) - minutesOf(two.start)) : ordered;
     for (const block of intervals) {
@@ -218,7 +239,7 @@ const availableHours = (entries: readonly Availability[], hours: StudyHours, dat
   return result;
 };
 const weeklySlot = (hours: StudyHours, blocks: readonly StudyBlock[], minutes: number, by: string,
-  now: Date, skipDay: string, availability: ReadonlyMap<string, StudyHours>, conflicts?: readonly TemporaryCalendarConflict[]) => {
+  now: Date, skipDay: string, availability: ReadonlyMap<string, StudyHours>, conflicts?: readonly WeeklyCalendarConflict[]) => {
   const slots = scanStudySlots(hours, blocks, minutes, by, now, skipDay, '', 1, availability, conflicts);
   return slots.kind === 'choices' ? slots.slots[0] ?? null : null;
 };
@@ -402,6 +423,10 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek, findSave
   form.before(exclusionNotice);
   let exclusions: readonly ReviewedCalendarExclusion[] = [];
   const describeExclusion = (value: ReviewedCalendarExclusion) => {
+    if ('lastDay' in value.interval) {
+      const { day, lastDay } = value.interval;
+      return ` Temporary calendar exclusion (not saved): ${day} through ${lastDay} (all day).`;
+    }
     const { day, start, end, endDay } = value.interval;
     return endDay ? ` Temporary calendar exclusion (not saved): ${day} ${start} through ${endDay} ${end} local time.` :
       ` Temporary calendar exclusion (not saved): ${day} · ${start}–${end} local time.`;
