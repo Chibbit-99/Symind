@@ -356,9 +356,13 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek, findSave
   const reviewRows = panel.querySelector<HTMLElement>('#manual-week-review-rows');
   const cancel = panel.querySelector<HTMLButtonElement>('#manual-week-review-cancel');
   const confirm = panel.querySelector<HTMLButtonElement>('#manual-week-review-confirm');
+  const shortcut = panel.querySelector<HTMLElement>('#desk-weekly-review');
+  const shortcutCount = panel.querySelector<HTMLElement>('#desk-weekly-review-count');
+  const resume = panel.querySelector<HTMLButtonElement>('#desk-weekly-review-resume');
   if (!form || !fieldset || !choices || !search || !clearSearch || !searchStatus ||
       !duration || !skipDate || !effortGroup || !effortList || !availabilityDetails || availabilityFields.length !== 3 || !status || !results ||
-      !explain || !explanation || !explanationHeading || !explanationRows || !openReview || !reviewPanel || !reviewScope || !reviewRows || !cancel || !confirm) return null;
+      !explain || !explanation || !explanationHeading || !explanationRows || !openReview || !reviewPanel || !reviewScope ||
+      !reviewRows || !cancel || !confirm || !shortcut || !shortcutCount || !resume) return null;
 
   const clearSelected = document.createElement('button');
   clearSelected.type = 'button';
@@ -513,6 +517,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek, findSave
     reviewPanel.hidden = reviewed === null;
     cancel.disabled = pending !== null;
     confirm.disabled = pending !== null;
+    updateShortcut();
   };
   const closeReview = () => {
     reviewed = null;
@@ -584,6 +589,26 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek, findSave
     return reviewed === review && kept.length > 0 && kept.length === review.kept.length &&
       kept.every((id, index) => id === review.kept[index]) && current(review.snapshot);
   };
+  let shortcutTimer: number | undefined;
+  const hideShortcut = () => {
+    window.clearTimeout(shortcutTimer);
+    shortcutTimer = undefined;
+    shortcut.hidden = resume.disabled = true;
+    shortcutCount.textContent = '';
+  };
+  const updateShortcut = () => {
+    if (!reviewed || pending || !isReviewed(reviewed)) { hideShortcut(); return; }
+    const starts = reviewed.snapshot.plan.flatMap(({ slot }) => slot ? [Date.parse(`${slot.day}T${slot.start}:00`)] : []);
+    const expiresIn = Math.min(...starts) - Date.now();
+    if (!Number.isFinite(expiresIn) || expiresIn <= 0) { hideShortcut(); return; }
+    window.clearTimeout(shortcutTimer);
+    const count = reviewed.kept.length;
+    shortcutCount.textContent = `${count} ${count === 1 ? 'session' : 'sessions'} ready for your review. Nothing was saved.`;
+    shortcut.hidden = resume.disabled = false;
+    // A plan can change as time passes, even without an input or store change.
+    shortcutTimer = window.setTimeout(hideShortcut, expiresIn);
+  };
+  window.addEventListener('hashchange', updateShortcut);
   const advanceDateChoices = (now: Date) => {
     const today = localDay(now);
     if (today === dateWindowStart) return '';
@@ -792,6 +817,17 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek, findSave
       describeAvailability(snapshot.availability) + describeExclusions(snapshot.exclusions);
     reviewRows.replaceChildren(...items);
     updateReview();
+    cancel.focus();
+  });
+  resume.addEventListener('click', event => {
+    if (!event.isTrusted || !reviewed || pending || shortcut.hidden || resume.disabled ||
+        reviewPanel.hidden || panel.hidden || document.visibilityState !== 'visible' ||
+        resume.closest('[hidden], [inert]')) return;
+    if (!isReviewed(reviewed)) {
+      clearResult(stale);
+      status.focus();
+      return;
+    }
     cancel.focus();
   });
   cancel.addEventListener('click', () => {
