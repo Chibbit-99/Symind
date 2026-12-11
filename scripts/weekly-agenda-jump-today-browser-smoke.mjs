@@ -38,6 +38,9 @@ try {
   await page.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
   const agenda = page.getByRole('region', { name: 'Next 7 days', exact: true });
   const jump = agenda.getByRole('button', { name: 'Jump to today', exact: true });
+  const dateChoice = agenda.getByRole('combobox', { name: 'Agenda date', exact: true });
+  const dateSelect = page.locator('#weekly-agenda-jump-date');
+  const jumpDate = agenda.getByRole('button', { name: 'Jump to date', exact: true });
   const hide = agenda.getByRole('checkbox', { name: 'Hide days with no visible items', exact: true });
   const subject = agenda.getByRole('combobox', { name: 'Manual deadlines by subject', exact: true });
   const status = page.locator('#weekly-agenda-navigation-status');
@@ -47,6 +50,7 @@ try {
   const yesterday = dateHeading('2027-03-11');
   const tomorrow = dateHeading('2027-03-12');
   assert.equal(await jump.isVisible(), false);
+  assert.equal(await dateSelect.isVisible(), false);
 
   await page.getByLabel('Owner access token').evaluate((input, testToken) => { input.value = testToken; }, token);
   await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
@@ -91,6 +95,21 @@ try {
   await context.setOffline(true);
   await page.getByText('Browser offline', { exact: true }).waitFor();
 
+  // Choosing a date does not move focus; explicitly activate the adjacent button.
+  assert.equal(await jumpDate.isDisabled(), true);
+  assert.deepEqual(await dateChoice.locator('option').evaluateAll(options => options.map(option => option.value)),
+    ['', '2027-03-11', '2027-03-12', '2027-03-13', '2027-03-14', '2027-03-15', '2027-03-16', '2027-03-17']);
+  await dateChoice.focus();
+  await dateChoice.selectOption('2027-03-12');
+  assert.equal(await dateChoice.evaluate(el => el === document.activeElement), true);
+  await page.keyboard.press('Tab');
+  assert.equal(await jumpDate.evaluate(el => el === document.activeElement && el.matches(':focus-visible')), true);
+  await page.keyboard.press('Enter');
+  assert.equal(await tomorrow.evaluate(el => el === document.activeElement), true);
+  await page.keyboard.press('Tab');
+  assert.equal(await agenda.getByRole('button', { name: 'Plan a study block for 2027-03-12', exact: true })
+    .evaluate(el => el === document.activeElement), true);
+
   // A person using manual deadlines and blocks needs a fresh local date even without preferred hours.
   const noHours = agenda.getByRole('button', { name: 'Refresh agenda dates', exact: true });
   const hours = page.getByRole('form', { name: 'Preferred study hours', exact: true });
@@ -100,8 +119,23 @@ try {
   await group.fill('Unsaved subject');
   await subject.selectOption({ label: 'Subject: Friday' });
   await hide.press('Space');
+  await dateChoice.selectOption('2027-03-13');
+  await jumpDate.press('Enter');
+  assert.equal(await status.textContent(), 'That date is hidden by the empty-days filter. Clear it to show that date.');
+  assert.equal(await hide.evaluate(el => el === document.activeElement), true);
+  assert.equal(await hide.isChecked(), true);
+  assert.equal(await subject.inputValue(), 'subject:Friday');
   await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+  for (const control of [dateChoice, jumpDate]) {
+    assert.equal(await control.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return rect.left >= 0 && rect.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth;
+    }), true);
+  }
+  await dateChoice.selectOption('2027-03-11');
   await page.clock.setFixedTime(new Date('2027-03-12T08:02:00Z'));
+  await jumpDate.press('Enter');
+  assert.equal(await status.textContent(), 'The local date changed. Refresh agenda dates to update this view.');
   await jump.press('Enter');
   assert.equal(await status.textContent(), 'The local date changed. Refresh agenda dates to update this view.');
   assert.equal(await yesterday.count(), 1);
@@ -112,6 +146,8 @@ try {
   await noHours.press('Enter');
   assert.equal(await noHours.evaluate(el => el === document.activeElement && el.matches(':focus-visible')), true);
   assert.equal(await yesterday.count(), 0);
+  assert.equal(await dateChoice.inputValue(), '');
+  assert.equal(await jumpDate.isDisabled(), true);
   assert.equal(await agenda.locator('h4 > time').first().getAttribute('datetime'), '2027-03-12');
   assert.equal(await agenda.locator('h4 > time').last().getAttribute('datetime'), '2027-03-18');
   assert.equal(await agenda.getByText('Save preferred study hours to see unallocated time.', { exact: true }).isVisible(), true);
@@ -175,12 +211,17 @@ try {
   assert.equal(await group.inputValue(), 'Unsaved subject');
   assert.equal(await start.inputValue(), '09:00');
 
+  await dateChoice.selectOption('2027-03-12');
   const old = await jump.elementHandle();
-  assert(old);
+  const oldDate = await jumpDate.elementHandle();
+  assert(old && oldDate);
   await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
   await page.getByText(/This tab is locked locally/).waitFor();
   assert.equal(await jump.isVisible(), false);
   await old.dispatchEvent('click');
+  await oldDate.dispatchEvent('click');
+  assert.equal(await dateSelect.isVisible(), false);
+  assert.equal(await dateSelect.locator('option').count(), 1);
   assert.equal(await status.textContent(), '');
   assert.equal(await page.locator('#weekly-agenda-days').textContent(), '');
   assert.equal(await page.locator('#weekly-agenda-hide-empty').isChecked(), false);
@@ -188,7 +229,7 @@ try {
   assert.deepEqual(await page.evaluate(() => globalThis.weekJumpStorageCalls), []);
   assert.deepEqual(blocked, []);
   assert.equal(errors, 0);
-  console.log('Real Chromium agenda jump: native 320px keyboard/pointer, hidden today, local-midnight refusal and fresh dates with or without saved hours, drafts/filters unchanged, lock clear and zero added I/O.');
+  console.log('Real Chromium agenda jump: native 320px keyboard/pointer, explicit date choice, hidden days, local-midnight refusal and fresh dates with or without saved hours, drafts/filters unchanged, lock clear and zero added I/O.');
 } finally {
   await browser.close();
 }
