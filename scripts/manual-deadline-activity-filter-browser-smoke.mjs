@@ -12,7 +12,7 @@ const browser = await chromium.launch(executablePath ? { executablePath, chromiu
 const expectedReads = ['/api/owner/connections/canvas', '/api/owner/goals/school-day', '/api/owner/inbox',
   '/api/owner/activity', '/api/owner/today/canvas'];
 const compare = (section, selector, text) => section.locator(selector).getByText(text, { exact: true }).waitFor();
-const options = ['all', 'add', 'edit', 'complete', 'reopen', 'snooze', 'unsnooze', 'add-week', 'remove'];
+const options = ['all', 'add', 'edit', 'complete', 'reopen', 'snooze', 'unsnooze', 'add-week', 'study-blocks', 'remove'];
 const label = 'Filter local planner activity';
 const count = (shown, total) => `Showing ${shown} of ${total} recent saves in this tab.`;
 const resultsId = '#manual-deadline-activity-results';
@@ -236,6 +236,81 @@ try {
     assert.deepEqual(await io(), measured);
     assert.deepEqual(requests, []);
 
+    // Existing positive and failed deadline runs above must not be affected by the new block receipts.
+    const blocks = page.getByRole('form', { name: 'Add a study block', exact: true });
+    const blockTitle = blocks.getByLabel('Block title', { exact: true });
+    const blockStatus = page.locator('#study-block-status');
+    const blockReport = text => blockStatus.getByText(text, { exact: true }).waitFor();
+    const fillBlock = async title => {
+      await blockTitle.fill(title);
+      await blocks.getByLabel('Block date', { exact: true }).fill('2027-03-11');
+      await blocks.getByLabel('Block start', { exact: true }).fill('13:00');
+      await blocks.getByLabel('Block end', { exact: true }).fill('14:00');
+    };
+    const beforeFailure = await rows.allTextContents();
+    await fillBlock('Synthetic blocked private title');
+    await page.evaluate(() => { globalThis.abortNextSyntheticSave = true; });
+    await blocks.getByRole('button', { name: 'Add study block', exact: true }).press('Enter');
+    await blocks.locator('fieldset:enabled').waitFor();
+    assert.equal(await blockTitle.inputValue(), 'Synthetic blocked private title');
+    assert.deepEqual(await rows.allTextContents(), beforeFailure);
+    const savedTitle = 'Synthetic saved private title';
+    const editedTitle = 'Synthetic edited private title';
+    const blockAction = (verb, title = editedTitle) => page.getByRole('button',
+      { name: `${verb}: ${title} · 2027-03-11 · 13:00–14:00`, exact: true });
+    await fillBlock(savedTitle);
+    await blocks.getByRole('button', { name: 'Add study block', exact: true }).press('Enter');
+    await blockReport('Study block saved in this browser.');
+    await blockAction('Edit study block', savedTitle).press('Enter');
+    const blockEditor = page.getByRole('form', { name: 'Edit a study block', exact: true });
+    await blockEditor.getByLabel('Block title', { exact: true }).fill(editedTitle);
+    await blockEditor.getByRole('button', { name: 'Save block changes', exact: true }).press('Enter');
+    await blockReport('Study block updated in this browser.');
+    const beforeCancel = await rows.allTextContents();
+    const cancelRemoval = page.waitForEvent('dialog').then(async question => {
+      assert.equal(question.type(), 'confirm');
+      await question.dismiss();
+    });
+    await Promise.all([cancelRemoval, blockAction('Remove study block').press('Enter')]);
+    assert.deepEqual(await rows.allTextContents(), beforeCancel);
+    const confirmRemoval = page.waitForEvent('dialog').then(question => question.accept());
+    await Promise.all([confirmRemoval, blockAction('Remove study block').press('Enter')]);
+    await blockReport('Study block removed from this browser.');
+    await page.getByRole('button', { name: 'Undo last study block removal', exact: true }).press('Enter');
+    await blockReport('Study block restored in this browser.');
+    const copy = page.getByRole('form', { name: 'Copy a study block to another date', exact: true });
+    await blockAction('Copy to another date').press('Enter');
+    await copy.getByLabel('Copy date', { exact: true }).fill('2027-03-12');
+    await copy.getByRole('button', { name: 'Copy study block', exact: true }).press('Enter');
+    await blockReport('Study block copied in this browser. The original is unchanged.');
+    await blockAction('Copy to another date').press('Enter');
+    await copy.getByLabel('Copy date', { exact: true }).fill('2027-03-14');
+    await copy.getByLabel('Number of copies', { exact: true }).selectOption('2');
+    const beforePreview = await rows.allTextContents();
+    await copy.getByRole('button', { name: 'Preview weekly copies', exact: true }).press('Enter');
+    const commitCopies = copy.getByRole('button', { name: 'Add listed weekly copies', exact: true });
+    await commitCopies.waitFor();
+    assert.deepEqual(await rows.allTextContents(), beforePreview, 'A review without confirmation does not record a save.');
+    await commitCopies.press('Enter');
+    await blockReport('Added 2 weekly copies in this browser. The original is unchanged.');
+
+    await openActivity();
+    await filter.press('End');
+    await filter.press('ArrowUp');
+    assert.equal(await filter.inputValue(), 'study-blocks');
+    await compare(card, resultsId, count(6, 10));
+    assert.deepEqual(await visible(), [
+      'Add weekly study block copies', 'Copy study block', 'Restore removed study block',
+      'Remove study block', 'Edit study block', 'Add study block',
+    ]);
+    assert.equal(await rows.count(), 10);
+    assert.doesNotMatch(await card.innerHTML(), /Synthetic .*private title|2027-03-11|13:00/);
+    assert.equal(await input.inputValue(), dirty);
+    assert.deepEqual(await snapshotCanvas(), unchangedCanvas);
+    const withBlockWrites = [...measured, ...Array(7).fill('readwrite')];
+    assert.deepEqual(await io(), withBlockWrites);
+    assert.deepEqual(requests, []);
+
     await page.locator('a[href="#owner-heading"]').filter({ visible: true }).first().press('Enter');
     await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
     await page.getByText(/This tab is locked locally/).waitFor();
@@ -245,13 +320,13 @@ try {
     await nativeSelect.dispatchEvent('change');
     assert.equal(await page.locator(resultsId).textContent(), '');
     assert.equal(await rows.count(), 0);
-    assert.deepEqual(await io(), measured);
+    assert.deepEqual(await io(), withBlockWrites);
     assert.deepEqual(requests, []);
     assert.deepEqual(denied, []);
     assert.deepEqual(errors, []);
     await context.close();
   }
-  console.log('Offline manual Activity filter: native keyboard at 320px/200% both themes, actual saves and failed save, cap/order and empty distinction, untouched Canvas/drafts, Lock, zero filter I/O.');
+  console.log('Offline manual Activity filter: native keyboard at 320px/200% both themes, acknowledged deadline and block saves (including weekly copy) and failed saves, cap/order and empty distinction, untouched Canvas/drafts, Lock, zero filter I/O.');
   // Keep this case separate from the Activity row-count fixture. Both pages
   // use the same disposable origin/profile, then work entirely offline.
   const shared = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC', viewport: { width: 320, height: 800 } });

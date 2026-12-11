@@ -136,8 +136,10 @@ function wireStudyHours(panel: HTMLElement, receive: (hours: StudyHours | null) 
   };
 }
 
+type StudyBlockActivityKind = StudyBlockChange['kind'] | 'copy' | 'copy-weekly';
+
 function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => void, onReadError: () => void,
-  prepareFocusDuration: (minutes: number) => boolean) {
+  prepareFocusDuration: (minutes: number) => boolean, beginActivity: (kind: StudyBlockActivityKind) => () => void) {
   const section = panel.querySelector<HTMLElement>('#study-blocks');
   const form = section?.querySelector<HTMLFormElement>('#study-block-form');
   const fieldset = form?.querySelector('fieldset');
@@ -487,6 +489,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     else clearUndo();
     const attempt = session;
     const recovery = undoGeneration;
+    const acknowledge = beginActivity(change.kind);
     busy = true;
     syncFilter();
     fieldset.disabled = true;
@@ -501,6 +504,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       const restoreFocus = undoFocusUnchanged();
       draw(blocks);
       receive(blocks);
+      acknowledge();
       if (change.kind === 'add') {
         const overlaps = overlappingStudyBlocks(change.block, blocks);
         form.reset();
@@ -571,6 +575,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     const targets = (review?.days ?? [target]).map(day => ({ day, id: crypto.randomUUID() }));
     const [first] = targets;
     if (!first) return;
+    const acknowledge = beginActivity(review ? 'copy-weekly' : 'copy');
     busy = true;
     syncFilter();
     copyFields.disabled = true;
@@ -588,6 +593,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       closeCopy();
       draw(blocks);
       receive(blocks);
+      if (targets.every(({ id }) => blocks.some(block => block.id === id))) acknowledge();
       if (review) status.textContent = `Added ${targets.length} weekly copies in this browser. The original is unchanged.`;
       else status.textContent = copied && overlappingStudyBlocks(copied, blocks).length
         ? 'Study block copied with an overlap. The original is unchanged.'
@@ -939,7 +945,9 @@ function wireNextStudyAction(panel: HTMLElement, findDeadline: (draft: DraftTask
 
 
 
-type ManualPlannerActivityKind = DraftAction['kind'] | 'add-week';
+type DeadlineActivityKind = DraftAction['kind'] | 'add-week';
+type ManualPlannerActivityKind = DeadlineActivityKind | `block-${StudyBlockActivityKind}`;
+type ManualPlannerActivityFilter = DeadlineActivityKind | 'all' | 'study-blocks';
 
 function wireManualPlannerActivity() {
   const list = document.getElementById('manual-deadline-activity-items');
@@ -950,16 +958,25 @@ function wireManualPlannerActivity() {
     add: 'Add deadline', edit: 'Edit deadline', complete: 'Mark deadline done', reopen: 'Reopen deadline',
     snooze: 'Snooze deadline', unsnooze: 'Unsnooze deadline', remove: 'Remove deadline',
     'add-week': 'Add reviewed study sessions',
+    'block-add': 'Add study block',
+    'block-edit': 'Edit study block',
+    'block-remove': 'Remove study block',
+    'block-undo-remove': 'Restore removed study block',
+    'block-copy': 'Copy study block',
+    'block-copy-weekly': 'Add weekly study block copies',
   };
   let generation = 0;
-  let selected: ManualPlannerActivityKind | 'all' = 'all';
+  let selected: ManualPlannerActivityFilter = 'all';
 
   const draw = () => {
     if (!list || !empty) return;
     const receipts = list.querySelectorAll<HTMLLIElement>(':scope > li');
     let shown = 0;
     for (const receipt of receipts) {
-      receipt.hidden = selected !== 'all' && receipt.dataset.action !== selected;
+      const action = receipt.dataset.action;
+      receipt.hidden = selected !== 'all' && (selected === 'study-blocks'
+        ? action !== 'add-week' && !action?.startsWith('block-')
+        : action !== selected);
       if (!receipt.hidden) shown++;
     }
     empty.hidden = receipts.length !== 0;
@@ -980,8 +997,8 @@ function wireManualPlannerActivity() {
     if (!list || !filter.isConnected || filter.disabled || filter.closest('[hidden], [inert]') ||
         document.visibilityState !== 'visible') return;
     const value = filter.value;
-    if (value !== 'all' && !Object.hasOwn(labels, value)) return;
-    selected = value as typeof selected;
+    if (value !== 'all' && value !== 'study-blocks' && (!Object.hasOwn(labels, value) || value.startsWith('block-'))) return;
+    selected = value as ManualPlannerActivityFilter;
     draw();
   });
   window.addEventListener('pagehide', clear);
@@ -2118,7 +2135,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     slot?.unavailable();
     prep?.unavailable();
     manualWeek?.unavailable();
-  }, prepareFocusDuration);
+  }, prepareFocusDuration, kind => plannerActivity.begin(`block-${kind}`));
   let session = 0;
   let busy = false;
   let drawnDay = '';
