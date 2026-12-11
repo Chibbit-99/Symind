@@ -111,24 +111,48 @@ function nextUtcNoon(after) {
   return next.getTime();
 }
 
+function browserProcessExists(pid) {
+  try {
+    process.kill(pid, 0); // Ownership/liveness observation only; signal zero stops nothing.
+    return true;
+  } catch (error) {
+    if (error.code === 'ESRCH') return false;
+    throw error;
+  }
+}
+
+async function waitForBrowserExit(pid) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (!browserProcessExists(pid)) return;
+    await delay(20);
+  }
+  assert.fail('The exact rehearsal Chromium browser process did not exit.');
+}
+
 async function setupThroughOwnerUI(db) {
   const executablePath = process.env.SYMIND_SMOKE_CHROMIUM;
-  const browser = await chromium.launch({ ...(executablePath ? { executablePath, chromiumSandbox: true } : { channel: 'chrome' }),
-    headless: true, timeout: 20_000 });
-  try {
-    const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC', viewport: { width: 320, height: 780 } });
-    const connectionPath = '/api/owner/connections/canvas';
-    const loginPath = '/api/owner/login';
-    const logoutPath = '/api/owner/logout';
-    const writes = [];
-    let blocked = 0;
-    let pageErrors = 0;
-    const allowedPost = new Set([loginPath, logoutPath, connectionPath, goalPath]);
-    const allows = (url, method) => url.origin === origin && !url.username && !url.password &&
-      (method === 'GET' || (method === 'POST' && !url.search && allowedPost.has(url.pathname)));
-    assert.equal(allows(new URL(REHEARSAL_FEED), 'GET'), false);
-    assert.equal(allows(new URL('http://127.0.0.1:8792/'), 'GET'), false);
-    assert.equal(allows(new URL(origin + inboxPath), 'POST'), false);
+  const profile = await mkdtemp(join(tmpdir(), 'symind-rehearsal-owner-'));
+  const connectionPath = '/api/owner/connections/canvas';
+  const loginPath = '/api/owner/login';
+  const logoutPath = '/api/owner/logout';
+  const writes = [];
+  let blocked = 0;
+  let pageErrors = 0;
+  let active = null;
+  let setupPid = null;
+  const allowedPost = new Set([loginPath, logoutPath, connectionPath, goalPath]);
+  const allows = (url, method) => url.origin === origin && !url.username && !url.password &&
+    (method === 'GET' || (method === 'POST' && !url.search && allowedPost.has(url.pathname)));
+  assert.equal(allows(new URL(REHEARSAL_FEED), 'GET'), false);
+  assert.equal(allows(new URL('http://127.0.0.1:8792/'), 'GET'), false);
+  assert.equal(allows(new URL(origin + inboxPath), 'POST'), false);
+  const launch = async () => {
+    assert.equal(active, null, 'Only one scratch-profile launcher may be alive.');
+    const context = await chromium.launchPersistentContext(profile, {
+      ...(executablePath ? { executablePath, chromiumSandbox: true } : { channel: 'chrome' }),
+      headless: true, timeout: 20_000, serviceWorkers: 'block', timezoneId: 'UTC', viewport: { width: 320, height: 780 },
+    });
+    active = { context, pid: null };
     await context.route('**/*', route => {
       const request = route.request();
       if (browserTriedLocalData(request)) return route.abort();
@@ -141,12 +165,43 @@ async function setupThroughOwnerUI(db) {
       if (method === 'POST') writes.push(url.pathname);
       return route.continue();
     });
-    const page = await context.newPage();
+    const browser = context.browser();
+    assert.ok(browser, 'Fresh persistent context lacks its private Chromium connection.');
+    const report = await browser.newBrowserCDPSession();
+    try {
+      const { processInfo } = await report.send('SystemInfo.getProcessInfo');
+      const browserProcesses = processInfo.filter(row => row.type === 'browser');
+      const pid = browserProcesses[0]?.id;
+      assert.ok(browserProcesses.length === 1 && Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid &&
+        browserProcessExists(pid), 'Expected one live Chrome browser PID on the private fixture connection.');
+      active.pid = pid;
+    } finally { await report.detach(); }
+    const page = context.pages()[0] ?? await context.newPage();
     page.setDefaultTimeout(8_000);
     page.on('pageerror', () => pageErrors++);
     const apiResponse = (path, method) => page.waitForResponse(response => response.url() === origin + path &&
       response.request().method() === method);
-    const post = path => apiResponse(path, 'POST');
+    return { context, page, apiResponse, post: (path) => apiResponse(path, 'POST'), pid: active.pid };
+  };
+  const stop = async () => {
+    if (active === null) return;
+    // For a persistent profile this closes the Playwright-owned browser, not
+    // just a tab/window. The native PID must also be observed gone.
+    await active.context.close();
+    if (active.pid !== null) await waitForBrowserExit(active.pid);
+    active = null;
+  };
+  const cleanup = async () => {
+    await stop();
+    await rm(profile, { recursive: true, force: true });
+  };
+  const assertStopped = () => {
+    assert.ok(setupPid !== null && active === null && !browserProcessExists(setupPid),
+      'Scheduling must not run while the initial owned browser is still alive.');
+  };
+  try {
+    const { context, page, apiResponse, post, pid } = await launch();
+    setupPid = pid;
     const goalLink = page.getByRole('link', { name: 'Review weekday schedule in Goals', exact: true });
     const todayLinks = page.locator('#today-canvas-links');
     await page.goto(origin);
@@ -314,35 +369,45 @@ async function setupThroughOwnerUI(db) {
     assert.equal(pageErrors, 0);
     assert.equal(await localRow.count(), 0);
     assertD1HasNoLocalMarker(db);
-    console.log('Real owner UI saved the synthetic feed, reviewed and armed one schedule in D1, and revoked its session before forced ticks.');
+    await stop();
+    assertStopped();
+    console.log('Real owner UI armed one synthetic schedule and revoked its session; the owned Chromium process exited before forced ticks.');
     return {
-      close: () => browser.close(),
+      close: cleanup,
+      assertStopped,
       async verifyLocal() {
-        // Retain the real browser context through scheduled runs. Re-authorize
-        // explicitly only after the no-session Cron/D1 receipt is asserted.
-        await page.reload();
-        await page.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
-        await page.getByLabel('Owner access token').evaluate((input, synthetic) => { input.value = synthetic; }, token);
-        const loginAgain = post(loginPath);
-        await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
-        assert.equal((await loginAgain).status(), 200);
-        await nav.getByRole('link', { name: 'Today', exact: true }).press('Enter');
-        await localRow.waitFor();
-        assert.equal(await localRow.getAttribute('data-deadline-row'), localId);
-        assert.equal(await localRow.textContent(), localText);
-        const revokeAgain = post(logoutPath);
-        await page.getByRole('button', { name: 'Sign out', exact: true }).press('Enter');
-        assert.equal((await revokeAgain).status(), 200);
-        await page.getByText('Signed out.', { exact: true }).waitFor();
-        assert.equal(await localRow.count(), 0);
-        assert.equal(sessions.get().n, 0);
-        assert.deepEqual(writes, [loginPath, connectionPath, connectionPath, goalPath, logoutPath, loginPath, logoutPath]);
-        assert.equal(blocked, 0);
-        assert.equal(pageErrors, 0);
+        assertStopped();
+        const { page: reopened, post: reopenedPost, pid: reopenedPid } = await launch();
+        try {
+          assert.notEqual(reopenedPid, setupPid, 'Reopened archive must use a fresh Chromium process.');
+          await reopened.goto(origin);
+          await reopened.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
+          await reopened.getByLabel('Owner access token').evaluate((input, synthetic) => { input.value = synthetic; }, token);
+          const loginAgain = reopenedPost(loginPath);
+          await reopened.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+          assert.equal((await loginAgain).status(), 200);
+          await reopened.getByRole('navigation', { name: 'Study desk', exact: true })
+            .getByRole('link', { name: 'Today', exact: true }).press('Enter');
+          const reopenedRow = reopened.locator('[data-deadline-row]').filter({ hasText: privateDeadline });
+          await reopenedRow.waitFor();
+          assert.equal(await reopenedRow.getAttribute('data-deadline-row'), localId);
+          assert.equal(await reopenedRow.textContent(), localText);
+          const revokeAgain = reopenedPost(logoutPath);
+          await reopened.getByRole('button', { name: 'Sign out', exact: true }).press('Enter');
+          assert.equal((await revokeAgain).status(), 200);
+          await reopened.getByText('Signed out.', { exact: true }).waitFor();
+          assert.equal(await reopenedRow.count(), 0);
+          assert.equal(sessions.get().n, 0);
+          assert.deepEqual(writes, [loginPath, connectionPath, connectionPath, goalPath, logoutPath, loginPath, logoutPath]);
+          assert.equal(blocked, 0);
+          assert.equal(pageErrors, 0);
+        } finally {
+          await stop();
+        }
       },
     };
   } catch (error) {
-    await browser.close();
+    await cleanup();
     throw error;
   }
 }
@@ -1447,6 +1512,7 @@ try {
   db.prepare(`INSERT INTO run_history (id, goal_id, goal_revision, scheduled_at, status, created_at, finished_at, summary)
     VALUES ('synthetic-expired-quiet', 'canvas-school-day', 1, ?, 'completed', ?, ?, 'no_change')`)
     .run(expiredAt, expiredAt, expiredAt);
+  localBrowser.assertStopped();
   await runAt(switchAt - quarter, 'baseline');
   const expiredRow = db.prepare("SELECT id FROM run_history WHERE id = 'synthetic-expired-quiet'");
   for (let attempt = 0; attempt < 100 && expiredRow.get(); attempt++) await delay(100);
@@ -1468,9 +1534,11 @@ try {
   assert.equal(sessions.get().n, 0);
 
   const movedAt = switchAt + quarter;
+  localBrowser.assertStopped();
   await runAt(movedAt, 'deadline_moved');
   await trigger(movedAt);
   await runAt(switchAt + 2 * quarter, 'no_change');
+  localBrowser.assertStopped();
   assert.equal(sessions.get().n, 0);
   assert.equal(db.prepare('SELECT count(*) AS n FROM run_history').get().n, 3);
   const expectedDate = new Date(Date.parse(baseline.due.value) + 86_400_000).toISOString().slice(0, 10);
@@ -1485,7 +1553,7 @@ try {
   assert.deepEqual(items.map(row => ({ ...row })), [{
     title: 'Deadline moved: ' + baseline.title, source_url: expectedSource.href, scheduled_at: movedAt,
   }]);
-  console.log('Local synthetic Cron completed with no owner session; exactly one source-linked change survived replay and a quiet check.');
+  console.log('Local Workerd completed the synthetic Cron with the owner Chromium process exited and no owner session; one source-linked change survived replay and a quiet check.');
   assertD1HasNoLocalMarker(db);
   await localBrowser.verifyLocal();
   await localArchive.verify();
@@ -1518,6 +1586,6 @@ try {
   assert.deepEqual(inboxState.all(), [receipt]);
   assert.equal(rejectedForLocalData, 0, 'The browser tried to send a private-local canary.');
   assertD1HasNoLocalMarker(db);
-  console.log('Local storage boundary: browser-local deadline and separate SQLite note stayed readable; neither source canary reached rehearsal requests or migrated local D1 rows.');
+  console.log('Local storage boundary: the same scratch profile reopened the exact local deadline under a fresh Chromium process; the SQLite note also stayed readable, and neither canary reached rehearsal requests or D1.');
   console.log('Enabled synthetic rehearsal: real local Cron, Workflow and D1 produced exactly one linked deadline move.');
 } finally { await closeFixtures(); }
