@@ -3177,6 +3177,13 @@ try {
     });
     const sourceCopy = copyButton(sourceDay);
     const copiedCopy = copyButton(targetDay);
+    const calendarSource = copyPage.getByRole('button', {
+      name: `Prepare calendar file: ${blockTitle} · ${sourceDay} · ${clock}`, exact: true,
+    });
+    const calendarReview = copyPage.getByRole('region', { name: 'Review the study block calendar file', exact: true });
+    const calendarDownload = calendarReview.getByRole('link', { name: 'Download study block calendar file', exact: true });
+    const discardCalendar = calendarReview.getByRole('button', { name: 'Discard study block calendar file', exact: true });
+    const rawCalendarLink = copyPage.locator('#study-block-calendar-download');
     const confirmForm = copyPage.getByRole('form', { name: 'Copy a study block to another date', exact: true });
     const copyDate = confirmForm.getByLabel('Copy date', { exact: true });
     const confirm = confirmForm.getByRole('button', { name: 'Copy study block', exact: true });
@@ -3216,6 +3223,7 @@ try {
     const observe = request => requests.push(request.method());
     await add.waitFor();
     copyPage.on('request', observe);
+    let expectedLockSource;
     try {
       await seed(blockTitle, sourceDay, '15:00', '16:00');
       await seed('Synthetic neighbor block', targetDay, '15:30', '16:30');
@@ -3270,15 +3278,20 @@ try {
       const trace = await copyPage.evaluateHandle(() => {
         const transaction = IDBDatabase.prototype.transaction;
         const open = IDBFactory.prototype.open;
+        const revoke = URL.revokeObjectURL;
+        const revoked = [];
+        URL.revokeObjectURL = function (url) { revoked.push(url); return revoke.call(this, url); };
         const counts = [];
         IDBDatabase.prototype.transaction = function (stores, mode, ...args) {
           counts.push(mode ?? 'readonly'); return transaction.call(this, stores, mode, ...args);
         };
         IDBFactory.prototype.open = function (...args) { counts.push('open'); return open.apply(this, args); };
-        return { counts: () => [...counts], reset: () => { counts.length = 0; }, restore: () => {
-          IDBDatabase.prototype.transaction = transaction;
-          IDBFactory.prototype.open = open;
-        } };
+        return { counts: () => [...counts], revoked: url => revoked.includes(url),
+          reset: () => { counts.length = 0; }, restore: () => {
+            IDBDatabase.prototype.transaction = transaction;
+            IDBFactory.prototype.open = open;
+            URL.revokeObjectURL = revoke;
+          } };
       });
       const expectedDates = ['2027-03-19', '2027-03-26', '2027-04-02'];
       const weeklyPreview = async () => {
@@ -3289,6 +3302,40 @@ try {
       };
       let afterWeekly = after;
       try {
+        await calendarSource.press('Enter');
+        await assertFocused(discardCalendar);
+        await calendarReview.getByText(`${blockTitle} · ${sourceDay} · ${clock} · UTC`, { exact: true }).waitFor();
+        await assertNarrowOwnerReflow(copyPage, [calendarReview, calendarDownload]);
+        let prevented = await rawCalendarLink.evaluate(link =>
+          !link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })));
+        assert.equal(prevented, true);
+        await discardCalendar.press('Enter');
+        await assertFocused(calendarSource);
+        assert.equal(await rawCalendarLink.getAttribute('href'), null);
+        await calendarSource.press('Enter');
+        const [file] = await Promise.all([copyPage.waitForEvent('download'), calendarDownload.press('Enter')]);
+        assert.equal(file.suggestedFilename(), 'symind-study-block.ics');
+        assert.equal(await file.failure(), null);
+        const bytes = await readFile(await file.path(), 'utf8');
+        assert.match(bytes, /DTSTART:20270311T150000Z\r\nDTEND:20270311T160000Z\r\nTRANSP:OPAQUE\r\n/);
+        assert.match(bytes, /SUMMARY:Synthetic block <copy>\r\n/);
+        assert.ok(!bytes.includes(original.id) && !bytes.includes(copied.id));
+        assert.doesNotMatch(bytes, /Synthetic neighbor block|Unsaved block|ATTENDEE|DESCRIPTION/);
+        const blockFilter = copyPage.locator('#study-block-filter');
+        const activeBlob = await rawCalendarLink.getAttribute('href');
+        assert.match(activeBlob, /^blob:/);
+        await blockFilter.selectOption('past');
+        assert.equal(await trace.evaluate((log, blob) => log.revoked(blob), activeBlob), true);
+        assert.equal(await calendarReview.isVisible(), false);
+        assert.equal(await rawCalendarLink.getAttribute('href'), null);
+        prevented = await rawCalendarLink.evaluate(link =>
+          !link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })));
+        assert.equal(prevented, true);
+        await blockFilter.selectOption('all');
+        assert.equal(await title.inputValue(), 'Synthetic unsubmitted Add block');
+        assert.deepEqual(await trace.evaluate(log => log.counts()), []);
+        assert.deepEqual(await read(), after);
+        assert.deepEqual(requests, []);
         await sourceCopy.press('Enter');
         await copyCount.selectOption('3');
         await weeklyPreview();
@@ -3416,7 +3463,8 @@ try {
       await confirm.press('Enter');
       await copyPage.getByText('The reviewed study block changed or is no longer available. Nothing was copied. Reload and review again.',
         { exact: true }).waitFor();
-      assert.deepEqual(await read(), afterWeekly.map(block => block.id === original.id ? { ...block, title: newerTitle } : block));
+      expectedLockSource = { ...original, title: newerTitle };
+      assert.deepEqual(await read(), afterWeekly.map(block => block.id === original.id ? expectedLockSource : block));
       assert.deepEqual(requests, []);
     } finally {
       copyPage.off('request', observe);
@@ -3444,8 +3492,30 @@ try {
     } finally {
       copyPage.off('request', observe);
     }
+    await Promise.all([...startup(), copyPage.reload()]);
+    assert.ok(expectedLockSource);
+    const lockSource = persisted.find(block => block.id === expectedLockSource.id);
+    assert.deepEqual(lockSource, expectedLockSource);
+    const lockLabel = `${lockSource.title} · ${lockSource.day} · ${lockSource.start}–${lockSource.end}`;
+    await copyPage.getByRole('button', { name: `Prepare calendar file: ${lockLabel}`, exact: true }).press('Enter');
+    await calendarReview.getByText(`${lockLabel} · UTC`, { exact: true }).waitFor();
+    await calendarDownload.waitFor();
+    requests.length = 0;
+    copyPage.on('request', observe);
+    try {
+      await copyPage.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+      assert.equal(await calendarReview.isVisible(), false);
+      assert.equal(await rawCalendarLink.getAttribute('href'), null);
+      const prevented = await rawCalendarLink.evaluate(link =>
+        !link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })));
+      assert.equal(prevented, true);
+      assert.deepEqual(await read(), persisted);
+      assert.deepEqual(requests, []);
+    } finally {
+      copyPage.off('request', observe);
+    }
     assert.deepEqual(outside, []);
-    console.log('Browser study block copy: explicit date, original/unsaved inputs kept, overlap, stale/duplicate guards, reload and lock.');
+    console.log('Browser study block copy and explicit one-event calendar export: explicit date, original/unsaved inputs kept, overlap, stale/duplicate guards, reload and lock.');
   } finally {
     await blockCopyContext.close();
   }
@@ -3910,7 +3980,8 @@ try {
     await from.fill('09:35');
     const oldPast = rows.getByRole('listitem').filter({ hasText: past });
     const detachedControls = await oldPast.getByRole('button').elementHandles();
-    assert.equal(detachedControls.length, 4);
+    assert.equal(await oldPast.getByRole('button', { name: `Prepare calendar file: ${past} · 2027-03-09 · 08:00–08:30`, exact: true }).count(), 1);
+    assert.equal(detachedControls.length, 5);
     await blockFilterContext.setOffline(true);
     await page.getByText('Browser offline', { exact: true }).waitFor();
     const requests = [];
@@ -3953,6 +4024,8 @@ try {
       }
       assert.equal(await edit.isVisible(), false);
       assert.equal(await copy.isVisible(), false);
+      assert.equal(await page.locator('#study-block-calendar-review').isVisible(), false);
+      assert.equal(await page.locator('#study-block-calendar-download').getAttribute('href'), null);
       assert.equal(await page.locator('#focus-time').textContent(), '25:00');
       assert.deepEqual(dialogs, []);
       assert.deepEqual(await rows.locator('.study-block-warning').allTextContents(), ['Overlaps ' + overlap, 'Overlaps ' + today]);

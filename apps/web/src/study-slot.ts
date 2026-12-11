@@ -15,7 +15,7 @@ const wallTime = (minutes: number) =>
 
 // A local Date normalizes a skipped time and chooses the first instance of a
 // repeated time. Verify the round trip and decline ambiguous endpoints.
-function checkedInstant(day: string, minute: number, nextDayOffset: number): number | null {
+export function checkedInstant(day: string, minute: number, nextDayOffset: number): number | null {
   const date = new Date(`${day}T${wallTime(minute)}:00`);
   const matches = (candidate: Date) => localDay(candidate) === day &&
     candidate.getHours() * 60 + candidate.getMinutes() === minute && candidate.getSeconds() === 0;
