@@ -18,6 +18,7 @@ const earlier = { name, day: '2027-03-11', start: '12:00', end: '12:20' };
 const overlap = { name: 'Synthetic overlapping block', day: earlier.day, start: '12:05', end: '12:10' };
 const later = { name, day: '2027-03-12', start: '08:30', end: '09:15' };
 const deadline = 'Synthetic later manual deadline';
+const otherDeadline = 'Synthetic alternative deadline';
 const rowLabel = block => [block.name, block.day, block.start + '–' + block.end].join(' · ');
 const staleText = 'Refresh the suggestion before finding this study block.';
 
@@ -93,6 +94,11 @@ try {
     await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
     await ready;
     await exactText(page, 'Signed in as the owner.');
+    const hours = page.getByRole('form', { name: 'Preferred study hours', exact: true });
+    await hours.getByLabel('Start time', { exact: true }).fill('10:00');
+    await hours.getByLabel('End time', { exact: true }).fill('11:00');
+    await hours.getByRole('button', { name: 'Save study hours', exact: true }).press('Enter');
+    await exactText(page, 'Preferred study hours saved in this browser.');
     for (const row of [earlier, overlap, later]) {
       await blockTitle.fill(row.name);
       await addBlock.getByLabel('Block date', { exact: true }).fill(row.day);
@@ -107,6 +113,10 @@ try {
     const deadlineRow = page.locator('[data-deadline-row]').and(page.getByText(
       deadline + ' · Due 2027-03-13', { exact: true }));
     await deadlineRow.waitFor();
+    await deadlineTitle.fill(otherDeadline);
+    await addDeadline.getByLabel('Due date', { exact: true }).fill('2027-03-14');
+    await addDeadline.getByRole('button', { name: 'Add draft', exact: true }).press('Enter');
+    await page.getByRole('button', { name: 'Mark done: ' + otherDeadline, exact: true }).waitFor();
     await recommendation(earlier, 'This is your next timed plan');
 
     const dirtyBlock = 'Unsubmitted study block';
@@ -264,6 +274,60 @@ try {
     assert.equal(await blockTitle.inputValue(), dirtyBlock);
     assert.deepEqual(await io(), []);
 
+    const planPrep = today.getByRole('button', { name: 'Plan prep sessions', exact: true });
+    const prep = page.getByRole('region', { name: 'Preview prep sessions for a deadline', exact: true });
+    const prepDeadline = prep.getByLabel('Manual deadline', { exact: true });
+    const minutes = prep.getByLabel('Session length (minutes)', { exact: true });
+    const prepCount = prep.getByLabel('Number of sessions', { exact: true });
+    const includeTitle = prep.getByRole('checkbox', { name: 'Include the deadline title when copying times', exact: true });
+    const previewPrep = prep.getByRole('button', { name: 'Preview prep sessions', exact: true });
+    const prepRows = prep.locator('#deadline-prep-results');
+    await prepDeadline.selectOption({ label: otherDeadline + ' · Due 2027-03-14' });
+    await planPrep.press('Enter');
+    await report('A different deadline is already selected in prep. Clear it there before opening this one.');
+    assert.equal(await focused(planPrep), true);
+    assert.equal(await prepDeadline.evaluate(control => control.selectedOptions[0].textContent),
+      otherDeadline + ' · Due 2027-03-14');
+    await prepDeadline.selectOption('');
+    await minutes.fill('30');
+    await prepCount.selectOption('1');
+    assert.equal(await includeTitle.isChecked(), false);
+    await planPrep.press('Enter');
+    assert.equal(await focused(prepDeadline), true);
+    assert.equal(await prepDeadline.evaluate(control => control.selectedOptions[0].textContent), deadline + ' · Due 2027-03-13');
+    assert.deepEqual(await Promise.all([minutes.inputValue(), prepCount.inputValue()]), ['30', '1']);
+    assert.equal(await prepRows.locator('li').count(), 0, 'Today does not automatically preview sessions.');
+    assert.equal(await hash(), initialHash);
+
+    await includeTitle.press('Space');
+    await previewPrep.press('Enter');
+    const useTitle = prep.getByRole('button', { name: 'Use title and times: 2027-03-12 · 10:00–10:30 local time', exact: true });
+    await useTitle.press('Enter');
+    await exactText(prep, 'The study block form has unsaved changes. Nothing was changed.');
+    assert.equal(await blockTitle.inputValue(), dirtyBlock);
+    const blockFields = ['Block date', 'Block start', 'Block end'].map(label => addBlock.getByLabel(label, { exact: true }));
+    const originalBlockFields = await Promise.all(blockFields.map(field => field.inputValue()));
+    const beforeBlockRows = await list.locator('li > span').allTextContents();
+    await blockTitle.fill('');
+    await useTitle.press('Enter');
+    await exactText(prep, 'Title and times copied to the manual study block form. Nothing was added.');
+    assert.equal(await focused(blockTitle), true);
+    assert.equal(await blockTitle.inputValue(), deadline);
+    assert.deepEqual(await Promise.all(blockFields.map(field => field.inputValue())), ['2027-03-12', '10:00', '10:30']);
+    assert.deepEqual(await list.locator('li > span').allTextContents(), beforeBlockRows);
+    assert.equal(await deadlineTitle.inputValue(), dirtyDeadline);
+    assert.equal(await filter.inputValue(), 'all');
+    assert.deepEqual(await io(), []);
+    await blockTitle.fill(dirtyBlock);
+    for (const [index, field] of blockFields.entries()) await field.fill(originalBlockFields[index]);
+    const stalePlan = await planPrep.elementHandle();
+    assert.ok(stalePlan);
+    await clock('2027-03-13T08:30:00Z'); // Saturday. The Today recommendation was read on Friday.
+    await planPrep.press('Enter');
+    await report('Refresh the suggestion before planning prep sessions.');
+    assert.equal(await focused(planPrep), true);
+    assert.deepEqual(await io(), []);
+
     // Recreate an eligible control through a real Refresh, then lock through the owner UI.
     await clock('2027-03-12T08:03:00Z');
     await refresh.press('Enter');
@@ -323,6 +387,10 @@ try {
     const lockFocus = await page.evaluate(() => document.activeElement?.id);
     await beforeLock.evaluate(e => e.click());
     await beforeLock.dispose();
+    await stalePlan.evaluate(e => e.click());
+    await stalePlan.dispose();
+    assert.equal(await page.locator('#deadline-prep-form [name=copy-title]').isChecked(), false);
+    assert.equal(await page.locator('#deadline-prep-results').textContent(), '');
     assert.equal(await page.evaluate(() => document.activeElement?.id), lockFocus);
     assert.equal(await page.locator('#next-study-find-status').textContent(), '');
     assert.deepEqual(await io(), restoreIO);
@@ -331,5 +399,5 @@ try {
     assert.equal(errors, 0);
     await context.close();
   }
-  console.log('Offline Today study block jump: exact duplicate-title rows and native Tab to Edit, both themes at 320/200%, stale clock/day/overlap/filtered/occupied-restore/Lock guards, existing Find deadline, and zero jump I/O.');
+  console.log('Offline Today study block jump: exact duplicate-title rows and native Tab to Edit, both themes at 320/200%, stale clock/day/overlap/filtered/occupied-restore/Lock guards, existing Find deadline, exact prep title handoff, and zero jump I/O.');
 } finally { await browser.close(); }

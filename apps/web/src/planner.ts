@@ -825,7 +825,8 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
 }
 
 function wireNextStudyAction(panel: HTMLElement, findDeadline: (draft: DraftTask) => string,
-  findBlock: (block: StudyBlock, day: string, timing: 'active' | 'upcoming') => string) {
+  findBlock: (block: StudyBlock, day: string, timing: 'active' | 'upcoming') => string,
+  planDeadline: (task: DraftTask, day: string) => string) {
   const section = panel.querySelector<HTMLElement>('#next-study-action');
   const refresh = section?.querySelector<HTMLButtonElement>('#next-study-refresh');
   const status = section?.querySelector<HTMLElement>('#next-study-status');
@@ -839,6 +840,7 @@ function wireNextStudyAction(panel: HTMLElement, findDeadline: (draft: DraftTask
   });
   const clearNavigation = () => {
     find.replaceChildren();
+    find.classList.remove('draft-controls');
     findStatus.textContent = '';
     details.removeAttribute('href');
     details.textContent = '';
@@ -900,6 +902,18 @@ function wireNextStudyAction(panel: HTMLElement, findDeadline: (draft: DraftTask
             'Refresh the suggestion before finding this deadline.';
         });
         find.append(button);
+        if (timing === 'upcoming') {
+          const plan = document.createElement('button');
+          plan.type = 'button';
+          plan.textContent = 'Plan prep sessions';
+          plan.addEventListener('click', event => {
+            if (!event.isTrusted || panel.hidden || plan.parentElement !== find ||
+                plan.closest('[hidden], [inert]') || document.visibilityState !== 'visible') return;
+            findStatus.textContent = planDeadline(task, day);
+          });
+          find.classList.add('draft-controls');
+          find.append(plan);
+        }
         return;
       }
       details.href = '#study-blocks';
@@ -1942,9 +1956,9 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     },
   });
   const slot = wireStudySlot(panel, proposal => studyBlocks?.prepare(proposal) ?? 'unavailable');
-  const prep = wireDeadlinePrepPlan(panel, proposal => {
+  const prep = wireDeadlinePrepPlan(panel, (proposal, deadlineTitle) => {
     if (opening || busy || !studyBlocks?.restoreReady()) return 'unavailable';
-    return studyBlocks.dirty() ? 'dirty' : studyBlocks.prepare(proposal);
+    return studyBlocks.dirty() ? 'dirty' : studyBlocks.prepare(proposal, deadlineTitle);
   });
   const plannerActivity = wireManualPlannerActivity();
   const manualWeek = wireManualStudyWeek(panel, async (review, mayWrite) => {
@@ -2003,6 +2017,15 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       return 'Refresh the suggestion before finding this study block.';
     }
     return findDisplayedBlock(block);
+  }, (task, day) => {
+    const now = new Date();
+    const current = agendaBlocks !== null && agendaTasksReady && day === localDay(now)
+      ? nextStudyAction(tasks, agendaBlocks, now) : null;
+    if (current?.kind !== 'deadline' || current.task !== task || current.timing !== 'upcoming') {
+      return 'Refresh the suggestion before planning prep sessions.';
+    }
+    if (opening || busy || !store || !prep) return 'The prep form is not ready in this tab.';
+    return prep.openDeadline(task);
   });
   const updateDeadlineCalendar = wireManualDeadlineCalendar(panel);
   let tasks: DraftTask[] = [];

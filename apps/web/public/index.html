@@ -718,7 +718,8 @@
           <p id="deadline-prep-help">Compare your last-loaded preferred hours and manual study blocks. Preview up to one session per
             local day, today and the next six dates, stopping before the chosen deadline date because it has no due time.
             Saved calendar files and connected calendars are not used. This does not add or reserve time.</p>
-          <p>Use times from one session in a blank study block form. Add a title and save separately when ready.</p>
+          <p>Use times from one session in a blank study block form. Include the deadline title if you want it as a starting point.
+            A study block is only saved when you add it.</p>
           <form id="deadline-prep-form" aria-label="Manual deadline prep preview" aria-describedby="deadline-prep-help">
             <fieldset disabled>
               <legend>Prep preferences</legend>
@@ -727,6 +728,7 @@
                 <label>Session length (minutes) <input required name="minutes" type="number" min="5" max="120" step="1" value="25"></label>
                 <label>Number of sessions <select name="sessions"><option value="1">1</option><option value="2" selected>2</option><option value="3">3</option></select></label>
               </div>
+              <label><input type="checkbox" name="copy-title"> Include the deadline title when copying times</label>
               <button type="submit">Preview prep sessions</button>
             </fieldset>
           </form>
