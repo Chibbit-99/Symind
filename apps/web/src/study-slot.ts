@@ -1023,15 +1023,16 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek, findSave
   };
 }
 
-export function wireDeadlinePrepPlan(panel: HTMLElement, prepare: PrepareSlot) {
+export function wireDeadlinePrepPlan(panel: HTMLElement, prepare: (slot: ProposedSlot, title?: string) => ReturnType<PrepareSlot>) {
   const form = panel.querySelector<HTMLFormElement>('#deadline-prep-form');
   const fieldset = form?.querySelector('fieldset');
   const deadline = form?.querySelector<HTMLSelectElement>('[name=deadline]');
   const duration = form?.querySelector<HTMLInputElement>('[name=minutes]');
   const requested = form?.querySelector<HTMLSelectElement>('[name=sessions]');
+  const copyTitle = form?.querySelector<HTMLInputElement>('[name=copy-title]');
   const status = panel.querySelector<HTMLElement>('#deadline-prep-status');
   const results = panel.querySelector<HTMLElement>('#deadline-prep-results');
-  if (!form || !fieldset || !deadline || !duration || !requested || !status || !results) return null;
+  if (!form || !fieldset || !deadline || !duration || !requested || !copyTitle || !status || !results) return null;
 
   let tasks: DraftTask[] | undefined;
   let hours: StudyHours | null | undefined;
@@ -1072,6 +1073,7 @@ export function wireDeadlinePrepPlan(panel: HTMLElement, prepare: PrepareSlot) {
     }
     const count = Number(requested.value);
     const minutes = duration.valueAsNumber;
+    const includeTitle = copyTitle.checked;
     const result = previewPrepSessions(hours, blocks, selected.dueDate, minutes, count, now);
     if (!result) { clearResult('Choose 1–3 sessions of 5–120 whole minutes each.'); return; }
     const rows = result.slots.map(slot => {
@@ -1080,23 +1082,25 @@ export function wireDeadlinePrepPlan(panel: HTMLElement, prepare: PrepareSlot) {
       time.textContent = `${slot.day} · ${slot.start}–${slot.end} local time`;
       const use = document.createElement('button');
       use.type = 'button';
-      use.textContent = 'Use these times';
-      use.setAttribute('aria-label', `Use these times: ${time.textContent}`);
-      use.addEventListener('click', () => {
+      use.textContent = includeTitle ? 'Use title and times' : 'Use these times';
+      use.setAttribute('aria-label', `${use.textContent}: ${time.textContent}`);
+      use.addEventListener('click', event => {
         if (panel.hidden || fieldset.disabled || document.visibilityState !== 'visible' ||
-            !results.contains(use) || use.closest('[hidden], [inert]') || !hours || blocks === undefined) return;
+            !results.contains(use) || use.closest('[hidden], [inert]') || !hours || blocks === undefined ||
+            (includeTitle && !event.isTrusted)) return;
         const checked = new Date();
         const current = deadline.value === selected.id && duration.valueAsNumber === minutes &&
-          Number(requested.value) === count && candidates(checked).includes(selected)
+          Number(requested.value) === count && copyTitle.checked === includeTitle && candidates(checked).includes(selected)
           ? previewPrepSessions(hours, blocks, selected.dueDate, minutes, count, checked) : null;
         if (!current?.slots.some(candidate => candidate.day === slot.day &&
           candidate.start === slot.start && candidate.end === slot.end)) {
           status.textContent = 'This prep session is no longer current. Preview again. Nothing was added.';
           return;
         }
-        const outcome = prepare(slot);
+        const outcome = prepare(slot, includeTitle ? selected.title : undefined);
         if (outcome === 'prepared') {
-          status.textContent = 'Times copied to the manual study block form. Nothing was added.';
+          status.textContent = includeTitle ? 'Title and times copied to the manual study block form. Nothing was added.' :
+            'Times copied to the manual study block form. Nothing was added.';
         } else if (outcome === 'dirty') {
           status.textContent = 'The study block form has unsaved changes. Nothing was changed.';
         } else {
@@ -1113,6 +1117,23 @@ export function wireDeadlinePrepPlan(panel: HTMLElement, prepare: PrepareSlot) {
 
   return {
     refresh,
+    openDeadline(task: DraftTask) {
+      if (panel.hidden || document.visibilityState !== 'visible' || fieldset.disabled) {
+        return 'The prep form is not ready. Save preferred hours first if none are saved.';
+      }
+      if (!candidates(new Date()).includes(task) || ![...deadline.options].some(option => option.value === task.id)) {
+        return 'This deadline is no longer available for prep. Nothing was changed.';
+      }
+      if (deadline.value && deadline.value !== task.id) {
+        return 'A different deadline is already selected in prep. Clear it there before opening this one.';
+      }
+      if (deadline.value !== task.id) {
+        deadline.value = task.id;
+        clearResult('Deadline selected from Today. Choose Preview prep sessions when ready.');
+      }
+      deadline.focus();
+      return '';
+    },
     reset() {
       tasks = undefined;
       blocks = undefined;
