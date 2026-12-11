@@ -695,13 +695,13 @@ async function runSmoke() {
         detail.addEventListener('keydown', record, true);
         button.focus();
       })()`);
-      const escape = { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 };
-      await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...escape, type: 'keyDown' });
+      const escapeKey = { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 };
+      await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...escapeKey, type: 'keyDown' });
       try {
         await expectNotesStatus('Removal canceled. No note was removed.');
-        await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...escape, type: 'keyDown', autoRepeat: true });
+        await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...escapeKey, type: 'keyDown', autoRepeat: true });
       } finally {
-        await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...escape, type: 'keyUp' });
+        await debuggerClient.sendCommand('Input.dispatchKeyEvent', { ...escapeKey, type: 'keyUp' });
       }
       assert.deepEqual(await inNotes("window.__removalEscapeEvents.splice(0)"),
         [[true, false, 'note-remove-confirm'], [true, true, 'note-remove']]);
@@ -937,15 +937,18 @@ async function runSmoke() {
       ]`), ['note-edit-body', false, unsavedEdit, false]);
       await inNotes("document.querySelector('#note-edit-cancel').click()");
       await expectNotesStatus('Draft discarded.');
+      progress('cancelling removal while keeping the Find test note open');
       await enterOn('#note-remove');
       await expectNotesStatus('Review the saved trial note before removing it.');
       await pressEscape();
+      await expectNotesStatus('Removal canceled. No note was removed.');
       assert.deepEqual(await inNotes(`[
         document.activeElement.id,
         document.querySelector('#note-remove-review').hidden,
         document.querySelector('#note-detail').hidden,
-      ]`), ['note-remove-cancel', false, false]);
-      await enterOn('#note-remove-cancel');
+      ]`), ['note-remove', true, false]);
+      assert.equal(bridgeInvocations, beforeFindCalls, 'Cancelling removal from the reader stays local.');
+      progress('reopening Find after declining removal');
       await enterOn('#note-find-open');
       await findText(literal);
       await enterOn('#note-remove');
