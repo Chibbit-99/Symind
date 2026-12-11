@@ -64,7 +64,14 @@ export function wireGoals() {
   retry.textContent = 'Retry loading goal settings';
   retry.setAttribute('aria-describedby', status.id);
   status.tabIndex = -1;
-  status.after(elapsedNotice, retry);
+  const plannedDeviceTime = document.createElement('p');
+  plannedDeviceTime.id = 'goal-planned-device-time';
+  plannedDeviceTime.hidden = true;
+  status.after(plannedDeviceTime, elapsedNotice, retry);
+  const clearDevicePlan = () => {
+    plannedDeviceTime.hidden = true;
+    plannedDeviceTime.replaceChildren();
+  };
   let boundaryTimer: number | undefined;
   const cancelBoundary = () => {
     if (boundaryTimer !== undefined) window.clearTimeout(boundaryTimer);
@@ -147,8 +154,22 @@ export function wireGoals() {
     else if (!goal) status.textContent = 'No weekday schedule is saved.';
     else if (!state.dispatchEnabled) status.textContent = 'Weekday schedule saved.';
     else if (goal.nextRunAt === null) status.textContent = 'Weekday schedule saved. No next check is scheduled.';
-    else status.textContent = `Schedule armed. Next planned check: ${new Intl.DateTimeFormat(undefined,
-      { dateStyle: 'medium', timeStyle: 'short', timeZone: goal.timeZone }).format(new Date(goal.nextRunAt))} (${goal.timeZone}).`;
+    else {
+      const when = new Date(goal.nextRunAt);
+      const goalFormat = new Intl.DateTimeFormat(undefined,
+        { dateStyle: 'medium', timeStyle: 'short', timeZone: goal.timeZone });
+      status.textContent = `Schedule armed. Next planned check: ${goalFormat.format(when)} (${goal.timeZone}).`;
+      // This is the same reported instant, not a second plan or a run receipt.
+      const deviceFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+      const deviceZone = deviceFormat.resolvedOptions().timeZone;
+      if (recovery === null && deviceZone !== goalFormat.resolvedOptions().timeZone) {
+        const equivalent = document.createElement('time');
+        equivalent.dateTime = when.toISOString();
+        equivalent.textContent = deviceFormat.format(when);
+        plannedDeviceTime.replaceChildren('Last reported plan on this device: ', equivalent, ` (${deviceZone}).`);
+        plannedDeviceTime.hidden = false;
+      }
+    }
     if (!state.dispatchEnabled) status.textContent += ' ' + disabled;
     if (checkedUncertain) {
       status.textContent += goal ? ` Currently saved: ${goal.localTime} (${goal.timeZone}), ${goal.status === 'paused' ? 'paused' : 'not paused'}.` :
@@ -179,6 +200,7 @@ export function wireGoals() {
       document.activeElement === pause && document.hasFocus() && !document.hidden;
     if (retryOffered) status.textContent = 'Checking goal settings…';
     readyForReview = false;
+    clearDevicePlan();
     clearElapsed();
     reflect();
     try {
@@ -346,6 +368,7 @@ export function wireGoals() {
     retryOffered = false;
     recovery = null;
     reviewVersion = null;
+    clearDevicePlan();
     clearElapsed();
     clearReview(false);
     status.textContent = show ? 'Checking goal settings…' : '';
