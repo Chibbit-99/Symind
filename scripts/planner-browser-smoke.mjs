@@ -3491,7 +3491,11 @@ try {
       copyPage.off('request', observe);
     }
     await Promise.all([...startup(), copyPage.reload()]);
-    await calendarSource.press('Enter');
+    const lockSource = persisted.find(block => block.id === original.id);
+    assert.deepEqual(lockSource, { ...original, title: 'Synthetic newer source in another tab' });
+    const lockLabel = `${lockSource.title} · ${lockSource.day} · ${lockSource.start}–${lockSource.end}`;
+    await copyPage.getByRole('button', { name: `Prepare calendar file: ${lockLabel}`, exact: true }).press('Enter');
+    await calendarReview.getByText(`${lockLabel} · UTC`, { exact: true }).waitFor();
     await calendarDownload.waitFor();
     requests.length = 0;
     copyPage.on('request', observe);
