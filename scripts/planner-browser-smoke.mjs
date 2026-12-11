@@ -10904,6 +10904,43 @@ try {
     const unavailable = { status: 503, json: {} };
     const syncedWithoutDeadlines = { status: 200, json: empty };
     const syncWithDeadline = { status: 200, json: populated };
+    const timedTitle = 'Synthetic timed Canvas deadline';
+    await read({ status: 200, json: { ...empty, deadlines: [
+      { title: timedTitle, due: { kind: 'instant', value: '2027-03-13T00:10:00Z' }, sourceUrl: null },
+    ] } }, 'Deadlines from the last successful Canvas sync.');
+    const timedTrigger = list.getByRole('button', { name: 'Review date-only draft: ' + timedTitle, exact: true });
+    const timedReview = list.getByRole('region', { name: 'Review date-only draft', exact: true });
+    const timedCancel = timedReview.getByRole('button', { name: 'Cancel review', exact: true });
+    const timedConfirm = timedReview.getByRole('button', { name: 'Copy date-only to draft', exact: true });
+    const timedDraftTitle = todayPage.locator('#draft-form input[name="title"]');
+    const timedDraftDue = todayPage.locator('#draft-form input[name="due"]');
+    const draftValuesBeforeReview = await Promise.all([timedDraftTitle.inputValue(), timedDraftDue.inputValue()]);
+    const beforeReview = requests.length;
+    await canvasTodayContext.setOffline(true);
+    await todayPage.getByText('Browser offline', { exact: true }).waitFor();
+    await timedTrigger.press('Enter');
+    assert.equal(await timedTrigger.getAttribute('aria-expanded'), 'true');
+    assert.equal(await timedCancel.evaluate(element => element === document.activeElement), true);
+    await todayPage.keyboard.press('Tab');
+    assert.equal(await timedConfirm.evaluate(element => element === document.activeElement), true);
+    await timedConfirm.dispatchEvent('keydown', { key: 'Escape', bubbles: true });
+    assert.equal(await timedReview.isVisible(), true);
+    await todayPage.keyboard.press('Escape');
+    assert.equal(await timedReview.count(), 0);
+    assert.equal(await timedTrigger.getAttribute('aria-expanded'), 'false');
+    assert.equal(await timedTrigger.getAttribute('aria-controls'), null);
+    assert.equal(await timedTrigger.evaluate(element => element === document.activeElement), true);
+    await timedTrigger.press('Enter');
+    await timedCancel.press('Enter');
+    assert.equal(await timedReview.count(), 0);
+    assert.equal(await timedTrigger.evaluate(element => element === document.activeElement), true);
+    assert.deepEqual(await Promise.all([timedDraftTitle.inputValue(), timedDraftDue.inputValue()]), draftValuesBeforeReview);
+    assert.equal(await getStorage(), storage);
+    assert.deepEqual(requests.slice(beforeReview), []);
+    await canvasTodayContext.setOffline(false);
+    await todayPage.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
+    assert.deepEqual(requests.slice(beforeReview), []);
+
     await read({ status: 200, json: { ...empty, state: 'waiting', schedule: 'unscheduled', lastSuccess: null } },
       'Nothing has synced yet.');
     await region.getByText('No next Canvas check is scheduled.', { exact: true }).waitFor();
