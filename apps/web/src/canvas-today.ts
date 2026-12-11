@@ -31,12 +31,25 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
   const links = document.getElementById('today-canvas-links');
   const list = document.getElementById('today-canvas-deadlines');
   const refresh = document.querySelector<HTMLButtonElement>('#today-canvas-refresh');
-  if (!panel || !status || !metadata || !links || !list || !refresh) return (_signedIn: boolean) => {};
+  if (!panel || !status || !metadata || !links || !list || !refresh) {
+    return { show: (_signedIn: boolean) => {}, findVisibleDeadline: (_sourceHref: string) => false };
+  }
 
   let signedIn = false;
   let active: AbortController | null = null;
   let hasDisplayedSync = false;
   let reviewableSnapshot: CanvasToday | null = null;
+  const sourceHrefByRow = new WeakMap<Element, string>();
+  const findVisibleDeadline = (sourceHref: string) => {
+    if (!signedIn || panel.hidden || document.hidden || !reviewableSnapshot) return false;
+    const linked = Array.from(list.children).filter(row => sourceHrefByRow.get(row) === sourceHref);
+    const heading = linked.length === 1 ? linked[0]?.querySelector<HTMLElement>('strong') : null;
+    if (!heading || heading.closest('[hidden], [inert]') || !heading.getClientRects().length) return false;
+    location.hash = panel.id;
+    heading.tabIndex = -1;
+    heading.focus();
+    return document.activeElement === heading;
+  };
   let timedReview: { region: HTMLElement; trigger: HTMLButtonElement } | null = null;
   const closeTimedReview = (restore = false) => {
     if (!timedReview) return;
@@ -122,6 +135,7 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
         const source = document.createElement('a');
         source.href = entry.sourceUrl;
         sourceHref = source.href;
+        sourceHrefByRow.set(item, sourceHref);
         source.textContent = 'Open in Canvas';
         source.target = '_blank';
         source.rel = 'noopener noreferrer';
@@ -279,7 +293,7 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
   refresh.addEventListener('click', () => void load());
   document.addEventListener('symind-canvas-settings', () => void load(true));
   document.addEventListener('symind-goal-settings', () => void load());
-  return (visible: boolean) => {
+  const show = (visible: boolean) => {
     active?.abort();
     active = null;
     signedIn = visible;
@@ -288,4 +302,5 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
     status.textContent = '';
     if (visible) void load(true);
   };
+  return { show, findVisibleDeadline };
 }

@@ -133,9 +133,9 @@ const showQuickReview = wireQuickReview();
 const showPracticeTarget = wirePracticeTarget();
 const showCanvas = wireCanvasConnection();
 const showGoals = wireGoals();
-const { show: showInbox, findVisibleUpdate } = wireInbox();
+const { show: showInbox, findVisibleUpdate } = wireInbox(sourceHref => findVisibleDeadline(sourceHref));
 const showActivity = wireCanvasActivity();
-const showCanvasToday = wireCanvasToday(planner.prepareCalendarDeadline, findVisibleUpdate);
+const { show: showCanvasToday, findVisibleDeadline } = wireCanvasToday(planner.prepareCalendarDeadline, findVisibleUpdate);
 
 async function ownerAccess() {
   const status = document.getElementById('owner-status');

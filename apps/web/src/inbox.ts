@@ -5,7 +5,7 @@ const maxSearchLength = 120;
 const comparableTitle = (text: string) => text.normalize('NFC').toLowerCase().normalize('NFC');
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
-export function wireInbox() {
+export function wireInbox(findVisibleDeadline: (sourceHref: string) => boolean) {
   const panel = document.getElementById('inbox');
   const nav = document.getElementById('desk-nav');
   const list = document.getElementById('inbox-items');
@@ -15,11 +15,12 @@ export function wireInbox() {
   if (!panel || !list || !status || !refresh || !more) {
     return { show: (_signedIn: boolean) => {}, findVisibleUpdate: (_sourceHref: string) => false };
   }
-  return mountInbox(panel, nav, list, status, refresh, more);
+  return mountInbox(panel, nav, list, status, refresh, more, findVisibleDeadline);
 }
 
 function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLElement,
-  status: HTMLElement, refresh: HTMLButtonElement, more: HTMLButtonElement) {
+  status: HTMLElement, refresh: HTMLButtonElement, more: HTMLButtonElement,
+  findVisibleDeadline: (sourceHref: string) => boolean) {
 
   const unreadFilter = document.createElement('button');
   unreadFilter.type = 'button';
@@ -153,8 +154,7 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
     search.disabled = busy || !loaded;
     clearSearch.disabled = search.disabled || search.value === '';
     for (const row of rows) {
-      const button = row.querySelector('button');
-      if (button) button.disabled = busy;
+      for (const button of row.querySelectorAll('button')) button.disabled = busy;
     }
   }
 
@@ -240,6 +240,26 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
     });
     actions.append(button);
     item.append(title, meta, actions);
+    const sourceHref = sourceHrefByRow.get(item);
+    if (sourceHref) {
+      const find = document.createElement('button');
+      find.type = 'button';
+      find.textContent = 'Find deadline';
+      find.setAttribute('aria-label', 'Find current Canvas deadline: ' + entry.title);
+      const feedback = document.createElement('p');
+      feedback.setAttribute('role', 'status');
+      feedback.hidden = true;
+      find.addEventListener('click', event => {
+        if (!event.isTrusted || !canFilter() || document.hidden || find.disabled ||
+            !list.contains(item) || find.closest('[hidden], [inert]')) return;
+        const found = findVisibleDeadline(sourceHref);
+        feedback.hidden = found;
+        feedback.textContent = found ? '' :
+          'No unique current Canvas deadline for this exact source link. This update was not changed.';
+      });
+      actions.append(find);
+      item.append(feedback);
+    }
     return item;
   }
 
