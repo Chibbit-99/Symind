@@ -167,6 +167,12 @@ export function wirePracticeTarget() {
     if (focused === add && add.disabled) undo.focus();
     if (focused === undo && undo.disabled) add.focus();
   };
+  controls.addEventListener('keydown', event => {
+    // One physical key press records one action even when focus moves to
+    // another counter button at the zero or target boundary.
+    if (event.repeat && (event.key === 'Enter' || event.key === ' ') &&
+        (event.target === add || event.target === undo || event.target === repeat)) event.preventDefault();
+  });
   add.addEventListener('click', () => progress(1));
   undo.addEventListener('click', () => progress(-1));
   clear.addEventListener('click', () => {
