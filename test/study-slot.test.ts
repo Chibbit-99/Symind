@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { compareStudySlots, explainManualWeekShortfalls, findStudySlot, manualWeekIsCurrent, previewCanvasDateStudySlot, previewManualStudyWeek, previewPrepSessions, temporaryAllDayDates, temporaryCalendarConflict } from '../apps/web/src/study-slot.ts';
+import { compareStudySlots, explainManualWeekShortfalls, findStudySlot, manualWeekIsCurrent, previewCanvasDateStudySlot, previewManualStudyWeek, previewPrepSessions, temporaryAllDayDates, temporaryCalendarConflict, weeklyDeadlineMatches } from '../apps/web/src/study-slot.ts';
 import { previewCalendar } from '../packages/shared/src/calendar.ts';
 import type { DraftTask, StudyBlock, StudyHours } from '../apps/web/src/planner-store.ts';
 
@@ -10,6 +10,20 @@ const day = '2027-03-14';
 const at = (date: string, time = '00:00:00') => new Date(date + 'T' + time);
 const block = (start: string, end: string, date = day): StudyBlock =>
   ({ id: date + '-' + start, title: 'Synthetic block', start, end, day: date });
+
+test('exact weekly subject scoping never matches a similar name or title and distinguishes unassigned', () => {
+  const target = { title: 'CAFÉ notes', subject: 'Café' };
+  const similar = { title: target.title, subject: 'Café archive' };
+  const unassigned = { title: target.title, subject: '' };
+  assert.equal(weeklyDeadlineMatches(target, 'café', 'Café'), true);
+  assert.equal(weeklyDeadlineMatches(similar, 'café', 'Café'), false);
+  assert.equal(weeklyDeadlineMatches(target, 'café', 'café'), false);
+  assert.equal(weeklyDeadlineMatches(target, 'not a match', 'Café'), false);
+  assert.equal(weeklyDeadlineMatches(unassigned, '', ''), true);
+  assert.equal(weeklyDeadlineMatches(target, '', ''), false);
+  assert.equal(weeklyDeadlineMatches(similar, '', null), true);
+  assert.equal(weeklyDeadlineMatches(target, null, null), false);
+});
 
 test('allows exact-fit gaps and touching boundaries at both ends', () => {
   const blocks = [block('10:00', '11:00'), block('08:00', '09:00')];

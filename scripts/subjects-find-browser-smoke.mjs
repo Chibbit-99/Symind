@@ -69,6 +69,11 @@ async function witness(colorScheme) {
   await page.getByRole('button', { name: 'Mark done: Finished notes', exact: true }).press('Enter');
   const completed = list.getByRole('listitem').filter({ has: page.getByRole('heading', { name: 'Subject: CAFÉ archive', exact: true }) });
   await completed.getByText('No active deadlines.', { exact: true }).waitFor();
+  const hours = page.getByRole('form', { name: 'Preferred study hours', exact: true });
+  await hours.getByLabel('Start time', { exact: true }).fill('09:00');
+  await hours.getByLabel('End time', { exact: true }).fill('11:00');
+  await hours.getByRole('button', { name: 'Save study hours', exact: true }).press('Enter');
+  await page.getByText('Preferred study hours saved in this browser.', { exact: true }).waitFor();
   await title.fill('Unsaved synthetic draft');
   await subject.fill('Still editing');
   const original = await headings();
@@ -207,6 +212,50 @@ async function witness(colorScheme) {
   await find.fill('[lab]+');
   await list.getByText('Earliest active deadline: 2027-03-13 · Current notes', { exact: true }).waitFor();
   const untouched = [await plannerFilter.inputValue(), await find.inputValue(), await title.inputValue(), await subject.inputValue()];
+  const weekly = page.getByRole('region', { name: 'Preview a manual study week', exact: true });
+  const weeklySearch = weekly.locator('#manual-week-search');
+  const namedWeek = list.getByRole('button', { name: 'Find in weekly planner for subject: Café [lab]+', exact: true });
+  const pinnedWeek = weekly.getByRole('checkbox', { name: 'Current notes · Due 2027-03-13 · No subject assigned', exact: true });
+  const targetWeek = weekly.getByRole('checkbox', { name: 'Current notes · Due 2027-03-13 · Café [lab]+', exact: true });
+  const ignoredWeek = weekly.getByRole('checkbox', { name: 'Named notes · Due 2027-03-13 · No subject assigned', exact: true });
+  const showAllWeeks = weekly.getByRole('button', { name: 'Show all subjects in weekly planner', exact: true });
+  const scopedWeek = weekly.locator('#manual-week-subject-status');
+  await pinnedWeek.check();
+  await namedWeek.press('Enter');
+  assert.equal(await weeklySearch.evaluate(control => control === document.activeElement), true);
+  await scopedWeek.getByText('Weekly subject: Café [lab]+. Other selected deadlines stay selected.', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  assert.equal(await targetWeek.isVisible(), true);
+  assert.equal(await targetWeek.isChecked(), false, 'A subject shortcut never selects a deadline.');
+  assert.equal(await pinnedWeek.isChecked(), true);
+  assert.equal(await ignoredWeek.isVisible(), false);
+  assert.deepEqual([await plannerFilter.inputValue(), await find.inputValue(), await title.inputValue(), await subject.inputValue()],
+    untouched);
+  await weeklySearch.fill('not a matching deadline');
+  assert.equal(await targetWeek.isVisible(), false);
+  assert.equal(await pinnedWeek.isChecked(), true);
+  await weekly.getByRole('button', { name: 'Clear deadline filter', exact: true }).press('Enter');
+  assert.equal(await targetWeek.isVisible(), true, 'Clearing text does not clear exact subject scope.');
+  await showAllWeeks.press('Enter');
+  assert.equal(await showAllWeeks.isVisible(), false);
+  assert.equal(await ignoredWeek.isVisible(), true);
+  assert.equal(await pinnedWeek.isChecked(), true);
+  await pinnedWeek.uncheck();
+  const oldWeekly = await namedWeek.elementHandle();
+  assert.ok(oldWeekly);
+  await find.fill('Archive');
+  await oldWeekly.evaluate(button => button.click());
+  await oldWeekly.dispose();
+  assert.equal(await scopedWeek.textContent(), '');
+  await find.fill('[lab]+');
+  await page.clock.setFixedTime(new Date('2027-03-11T12:00:00Z'));
+  await namedWeek.press('Enter');
+  assert.equal(await navigation.textContent(), 'This subject has no current deadlines in the weekly preview window.');
+  assert.equal(await scopedWeek.textContent(), '');
+  await page.clock.setFixedTime(new Date('2027-03-10T12:00:00Z'));
+  assert.deepEqual(await page.evaluate(() => globalThis.subjectFindStorageCalls), []);
+  assert.deepEqual(await page.evaluate(() => globalThis.readSyntheticSubjectRows()), exactRows);
+  assert.deepEqual(attempts, []);
   await list.getByRole('button', { name: 'New deadline in subject: Café [lab]+', exact: true }).focus();
   await page.keyboard.press('Tab');
   assert.equal(await earliest.evaluate(el => el === document.activeElement && el.matches(':focus-visible')), true);
@@ -474,7 +523,15 @@ async function witness(colorScheme) {
   assert.ok(droppedShortcut);
   await newDeadline.press('Enter');
   assert.equal(await subject.inputValue(), label);
+  await find.fill('[lab]+');
+  await namedWeek.press('Enter');
+  await scopedWeek.getByText(/Weekly subject:/).waitFor();
   await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+  // The whole region leaves the accessibility tree on Lock. Read the original DOM to prove clearing.
+  assert.deepEqual(await page.locator('#manual-week-subject-status').evaluate(node => [
+    node.textContent, node.parentElement?.hidden,
+  ]), ['', true]);
+  assert.equal(await showAllWeeks.isVisible(), false);
   await droppedShortcut.evaluate(button => button.click());
   await droppedShortcut.dispose();
   await droppedEarliest.evaluate(button => button.click());
@@ -755,7 +812,7 @@ try {
   await witnessShelf('light');
   await witnessShelf('dark');
   console.log('Real Chromium saved subject names: offline two tabs, no lost names or stale forget, reuse a loaded subject without I/O before explicit Save, Lock/re-auth and sign-out, 320px/200% both themes.');
-  console.log('Real offline Chromium Subjects: 320px/200% both themes, literal/active search, exact earliest urgency and tie refusal, named/unassigned focus, one explicit named deadline Add, draft/filter/old rows preserved, stale and lock refusal, zero extra HTTP/storage.');
+  console.log('Real offline Chromium Subjects: 320px/200% both themes, literal/active search, exact earliest urgency and tie refusal, scoped weekly navigation, named/unassigned focus, one explicit named deadline Add, draft/filter/old rows preserved, stale and lock refusal, zero extra HTTP/storage.');
 } finally {
   await browser.close();
 }

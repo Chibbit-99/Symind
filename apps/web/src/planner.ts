@@ -1845,6 +1845,12 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       return 'The earliest deadline for this subject changed. Use the current manual list.';
     }
     return findDisplayedDeadline(current);
+  }, {
+    has: (subject, day) => manualWeek?.hasSubject(subject, day) ?? false,
+    open: (subject, day) => {
+      if (!store || opening || busy || !agendaTasksReady || panel.hidden) return 'The weekly planner is not ready in this tab.';
+      return manualWeek?.openSubject(subject, day) ?? 'The weekly planner is not ready in this tab.';
+    },
   });
   const slot = wireStudySlot(panel, proposal => studyBlocks?.prepare(proposal) ?? 'unavailable');
   const prep = wireDeadlinePrepPlan(panel, proposal => {

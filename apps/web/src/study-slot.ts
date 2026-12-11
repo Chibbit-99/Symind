@@ -214,6 +214,15 @@ export function previewPrepSessions(
   return { slots, shortfall: requested - slots.length };
 }
 
+const foldWeekSearch = (text: string) => text.normalize('NFC').toLowerCase().normalize('NFC');
+
+export function weeklyDeadlineMatches(
+  task: Pick<DraftTask, 'title' | 'subject'>, query: string | null, subject: string | null,
+): boolean {
+  return (subject === null || task.subject === subject) && query !== null &&
+    (foldWeekSearch(task.title).includes(query) || foldWeekSearch(task.subject).includes(query));
+}
+
 function weeklyCandidates(tasks: readonly DraftTask[], now: Date): DraftTask[] {
   if (tasks.length > MAX_DRAFTS || !Number.isFinite(now.getTime())) return [];
   const today = localDay(now);
@@ -393,6 +402,17 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek, findSave
   clearSelected.setAttribute('aria-controls', `${choices.id} ${results.id}`);
   clearSelected.disabled = true;
   clearSearch.after(' ', clearSelected);
+  const subjectControls = document.createElement('div');
+  const subjectStatus = document.createElement('p');
+  subjectStatus.setAttribute('role', 'status');
+  subjectStatus.id = 'manual-week-subject-status';
+  const clearSubject = document.createElement('button');
+  clearSubject.type = 'button';
+  clearSubject.textContent = 'Show all subjects in weekly planner';
+  clearSubject.setAttribute('aria-controls', choices.id);
+  subjectControls.append(subjectStatus, clearSubject);
+  subjectControls.hidden = true;
+  clearSelected.after(subjectControls);
 
   let tasks: DraftTask[] | undefined;
   let hours: StudyHours | null | undefined;
@@ -457,19 +477,25 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek, findSave
   const describeAvailability = (entries: readonly Availability[]) => entries.length ?
     ` Shorter hours for this preview only (not saved): ${entries.map(({ day, start, end }) => `${day} · ${start}–${end}`).join('; ')}.` : '';
   let choiceRows: { row: HTMLLIElement; input: HTMLInputElement; task: DraftTask }[] = [];
+  let subjectScope: { subject: string; day: string } | null = null;
   const selection = () => choiceRows.filter(({ row, input }) =>
     row.parentElement === choices && !row.hidden && !input.disabled && input.checked).map(({ task }) => task.id);
-  const foldSearch = (value: string) => value.normalize('NFC').toLowerCase().normalize('NFC');
   const filterChoices = () => {
     search.disabled = panel.hidden || fieldset.disabled;
     clearSearch.disabled = search.disabled || search.value === '';
+    if (subjectScope && (localDay(new Date()) !== subjectScope.day ||
+        !choiceRows.some(({ task }) => task.subject === subjectScope?.subject))) subjectScope = null;
+    subjectControls.hidden = panel.hidden || subjectScope === null;
+    clearSubject.disabled = search.disabled || pending !== null || reviewed !== null;
+    subjectStatus.textContent = subjectScope && !panel.hidden
+      ? `Weekly subject: ${subjectScope.subject || 'Unassigned'}. Other selected deadlines stay selected.` : '';
     const raw = search.value;
-    const query = raw.length <= 160 && !/\p{Cc}/u.test(raw) ? foldSearch(raw.trim()) : null;
+    const query = raw.length <= 160 && !/\p{Cc}/u.test(raw) ? foldWeekSearch(raw.trim()) : null;
     const selected = new Set(selection());
     let matches = 0;
     let pinned = 0;
     for (const { row, input, task } of choiceRows) {
-      const match = query !== null && (foldSearch(task.title).includes(query) || foldSearch(task.subject).includes(query));
+      const match = weeklyDeadlineMatches(task, query, subjectScope?.subject ?? null);
       const checked = selected.has(task.id);
       if (match) matches++;
       else if (checked) pinned++;
@@ -477,7 +503,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek, findSave
       input.disabled = row.hidden;
       if (!checked) input.checked = false;
     }
-    searchStatus.textContent = search.disabled || query === '' ? '' : query === null
+    searchStatus.textContent = search.disabled || (query === '' && !subjectScope) ? '' : query === null
       ? 'Enter up to 160 search characters without control characters.'
       : `${matches} matching ${matches === 1 ? 'deadline' : 'deadlines'}.` +
         (pinned ? ` ${pinned} selected ${pinned === 1 ? 'deadline stays' : 'deadlines stay'} visible.` : '');
@@ -490,6 +516,15 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek, findSave
     filterChoices();
     search.focus();
   });
+  clearSubject.addEventListener('click', event => {
+    if (!event.isTrusted || !canFilter() || !subjectScope || pending || reviewed ||
+        clearSubject.disabled || clearSubject.closest('[hidden], [inert]')) return;
+    subjectScope = null;
+    filterChoices();
+    search.focus();
+  });
+  const hasSubject = (subject: string, day: string) => day === dateWindowStart &&
+    choiceRows.some(({ task }) => task.subject === subject);
   const effortInputs = () => [...effortList.querySelectorAll<HTMLInputElement>('input[data-effort-deadline]')];
   const readEffort = () => effortInputs().filter(input => input.value !== '' || input.validity.badInput)
     .map(input => ({ deadlineId: input.dataset.effortDeadline ?? '', minutes: input.valueAsNumber }));
@@ -531,6 +566,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek, findSave
   };
   const updateReview = () => {
     clearSelected.disabled = !canFilter() || pending !== null || selection().length === 0;
+    clearSubject.disabled = !canFilter() || pending !== null || reviewed !== null;
     explain.hidden = !shown?.plan.some(row => row.slot === null);
     explain.disabled = explain.hidden || reviewed !== null || pending !== null;
     openReview.hidden = !shown?.plan.some(row => row.slot !== null);
@@ -924,6 +960,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek, findSave
   });
   window.addEventListener('pagehide', () => {
     search.value = '';
+    subjectScope = null;
     for (const { input } of choiceRows) input.checked = false;
     filterChoices();
     effortList.replaceChildren();
@@ -939,6 +976,19 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek, findSave
   return {
     refresh,
     clearCalendarConflict,
+    hasSubject,
+    openSubject(subject: string, day: string) {
+      const now = new Date();
+      if (day !== localDay(now) || !hasSubject(subject, day) ||
+          !weeklyCandidates(tasks ?? [], now).some(task => task.subject === subject)) {
+        return 'This subject has no current deadlines in the weekly preview window.';
+      }
+      if (!canFilter() || pending || reviewed) return 'Finish the open weekly review or save preferred hours before finding a subject.';
+      subjectScope = { subject, day };
+      filterChoices();
+      search.focus();
+      return '';
+    },
     avoidCalendarEvent(value: ReviewedCalendarExclusion) {
       if (panel.hidden || fieldset.disabled || pending || document.visibilityState !== 'visible' ||
           !value.isCurrent(new Date()) || (exclusions.length && exclusions[0]?.source !== value.source)) return false;
@@ -956,6 +1006,7 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek, findSave
       pending = null;
       clearCalendarConflict('');
       search.value = '';
+      subjectScope = null;
       choiceRows = [];
       choices.replaceChildren();
       effortList.replaceChildren();
