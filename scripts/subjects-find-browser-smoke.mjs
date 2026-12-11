@@ -545,18 +545,17 @@ async function witnessShelf(colorScheme) {
     assert.equal(await A.toggle.isVisible(), false);
     await ready(a);
     await ready(b, true);
-    for (const page of [a, b]) {
-      await page.evaluate(() => {
-        window.shelfWrites = [];
-        for (const method of ['put', 'delete']) {
-          const original = IDBObjectStore.prototype[method];
-          IDBObjectStore.prototype[method] = function (...args) {
-            window.shelfWrites.push([this.name, method, args[method === 'put' ? 1 : 0]]);
-            return original.apply(this, args);
-          };
-        }
-      });
-    }
+    const attachWriteLedger = page => page.evaluate(() => {
+      window.shelfWrites = [];
+      for (const method of ['put', 'delete']) {
+        const original = IDBObjectStore.prototype[method];
+        IDBObjectStore.prototype[method] = function (...args) {
+          window.shelfWrites.push([this.name, method, args[method === 'put' ? 1 : 0]]);
+          return original.apply(this, args);
+        };
+      }
+    });
+    for (const page of [a, b]) await attachWriteLedger(page);
     await context.setOffline(true);
     await a.getByText('Browser offline', { exact: true }).waitFor();
     await b.getByText('Browser offline', { exact: true }).waitFor();
@@ -675,6 +674,8 @@ async function witnessShelf(colorScheme) {
     assert.equal(await A.shelf.locator('b').count(), 0);
 
     const networkBefore = requests.length;
+    // The real reload above discarded the earlier document’s test instrumentation.
+    await attachWriteLedger(a);
     await a.evaluate(() => {
       window.subjectReuseStorage = [];
       for (const [target, key] of [[IDBFactory.prototype, 'open'], [IDBDatabase.prototype, 'transaction']]) {
@@ -686,6 +687,7 @@ async function witnessShelf(colorScheme) {
       }
     });
     const writesBefore = await writes(a);
+    assert.deepEqual(writesBefore, []);
     const io = () => a.evaluate(() => window.subjectReuseStorage);
     const plannerFilter = a.locator('#draft-subject-filter');
     const filterBefore = await plannerFilter.inputValue();
