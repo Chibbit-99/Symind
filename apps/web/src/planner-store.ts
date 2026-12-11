@@ -49,6 +49,7 @@ export type StudyBlock = StudyBlockDetails & { id: string };
 export type StudyBlockChange =
   | { kind: 'add'; block: StudyBlock }
   | { kind: 'remove'; reviewed: StudyBlock; mayWrite: () => boolean }
+  | { kind: 'undo-remove'; reviewed: StudyBlock; mayWrite: () => boolean }
   | { kind: 'edit'; id: string; expected: StudyBlockDetails; input: StudyBlockDetails };
 export const MAX_WEEK_DEADLINES = 5;
 export type ReviewedStudyWeek = {
@@ -176,6 +177,17 @@ function applyStudyBlockChange(blocks: StudyBlock[], change: StudyBlockChange): 
       throw new Error('The reviewed study block changed or is no longer available. Reload and review it again. Nothing was removed.');
     }
     return blocks.filter(block => block !== current);
+  }
+
+  if (change.kind === 'undo-remove') {
+    const next = validateStudyBlock(change.reviewed);
+    if (!sameBlockDetails(next, change.reviewed) || blocks.some(block => block.id === next.id || sameBlockDetails(block, next))) {
+      throw new Error('This study block is already present or cannot be restored exactly. Nothing was restored.');
+    }
+    if (blocks.length >= MAX_STUDY_BLOCKS) {
+      throw new Error('This browser’s study block list is full. Nothing was restored.');
+    }
+    return [...blocks, next];
   }
 
   const current = blocks.find(block => block.id === change.id);
@@ -668,6 +680,9 @@ export function openDraftStore(factory: IDBFactory): Promise<{
               if (change?.kind === 'remove' && !change.mayWrite()) {
                 throw new Error('The removal review is no longer current. Nothing was removed.');
               }
+              if (change?.kind === 'undo-remove' && !change.mayWrite()) {
+                throw new Error('This study block undo is no longer current. Nothing was restored.');
+              }
               if ((change?.kind === 'copy' || change?.kind === 'copy-weekly') && !change.mayWrite()) {
                 throw new Error('The copy review is no longer current. Nothing was copied.');
               }
@@ -839,7 +854,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
           });
         },
         readStudyBlocks: () => accessStudyBlocks(),
-        updateStudyBlocks: change => accessStudyBlocks(change.kind === 'remove'
+        updateStudyBlocks: change => accessStudyBlocks(change.kind === 'remove' || change.kind === 'undo-remove'
           ? { ...change, reviewed: { ...change.reviewed } } : change),
         copyStudyBlock: ({ source, day, id }, mayWrite) =>
           accessStudyBlocks({ kind: 'copy', source: { ...source }, day, id, mayWrite }),
