@@ -119,6 +119,7 @@ export function wireFocusTimer() {
   const breakMinutes = breakForm?.querySelector<HTMLInputElement>('#focus-break-minutes');
   const time = panel?.querySelector<HTMLElement>('#focus-time');
   const status = panel?.querySelector<HTMLElement>('#focus-status');
+  const receipt = document.getElementById('desk-focus-receipt');
   if (!panel || !form || !minutes || !start || !pause || !reset || !breakForm || !breakMinutes || !time || !status) {
     return { show: (_visible: boolean) => {}, prepareDuration: (_duration: number) => false };
   }
@@ -176,7 +177,15 @@ export function wireFocusTimer() {
     const resting = timer.kind() === 'break';
     const focusedControl = document.activeElement;
     const seconds = Math.ceil(state.remainingMs / 1000);
-    time.textContent = [Math.floor(seconds / 60), seconds % 60].map(part => String(part).padStart(2, '0')).join(':');
+    const clock = [Math.floor(seconds / 60), seconds % 60].map(part => String(part).padStart(2, '0')).join(':');
+    time.textContent = clock;
+    if (receipt) {
+      const summary = panel.hidden || state.phase === 'ready' ? '' : complete
+        ? resting ? 'Break complete' : timer.endedFocusEarly() ? 'Focus ended early' : 'Focus complete'
+        : `${resting ? 'Break' : 'Focus'} ${paused ? 'paused' : 'running'} · ${clock} left`;
+      if (receipt.textContent !== summary) receipt.textContent = summary;
+      if (receipt.hidden !== !summary) receipt.hidden = !summary;
+    }
     const timerLabel = resting ? 'Break time remaining' : 'Time remaining';
     if (time.getAttribute('aria-label') !== timerLabel) time.setAttribute('aria-label', timerLabel);
     minutes.disabled = running || paused;

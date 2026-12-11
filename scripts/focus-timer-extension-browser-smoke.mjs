@@ -16,6 +16,8 @@ const scope = page => page.getByRole('region', { name: 'Focus timer', exact: tru
 const which = (page, name) => scope(page).getByRole('button', { name, exact: true });
 const add = page => which(page, 'Add 5 minutes');
 const time = page => page.locator('#focus-time');
+const receipt = page => page.locator('#desk-focus-receipt');
+const receiptIs = (page, text) => receipt(page).getByText(text, { exact: true }).waitFor();
 const field = page => page.locator('#focus-minutes');
 const draft = page => page.getByRole('form', { name: 'Add a manual deadline', exact: true }).getByLabel('Title', { exact: true });
 const storage = page => page.evaluate(() => globalThis.focusExtensionIO);
@@ -56,6 +58,8 @@ try {
   await a.goto(origin.href);
   await confirm(a, 'Sign in with your deployment’s access token.');
   assert.equal(await add(a).isVisible(), false);
+  assert.equal(await receipt(a).isVisible(), false);
+  assert.equal(await receipt(a).textContent(), '');
   const aReads = settle(a);
   await a.getByLabel('Owner access token').evaluate((e, value) => { e.value = value; }, token);
   await a.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
@@ -111,6 +115,8 @@ try {
   await start(a).press('Enter');
   await a.clock.fastForward(30_000);
   await valueIs(a, '04:30');
+  await receiptIs(a, 'Focus running · 04:30 left');
+  assert.equal(await receipt(b).textContent(), '', 'An active timer must not appear in the other tab.');
   assert.equal(await preset.isDisabled(), true);
   assert.equal(await focusIs(pause(a)), true);
   await a.keyboard.press('Tab');
@@ -145,6 +151,25 @@ try {
   await a.clock.fastForward(60_000);
   await valueIs(a, '14:00');
   assert.equal(await resume.isEnabled(), true);
+  await a.getByRole('navigation', { name: 'Study desk', exact: true })
+    .getByRole('link', { name: 'Today', exact: true }).press('Enter');
+  await a.waitForURL(url => url.hash === '#planner');
+  await receiptIs(a, 'Focus paused · 14:00 left');
+  assert.equal(await receipt(a).getAttribute('aria-live'), 'off');
+  assert.equal(await receipt(a).evaluate(node => {
+    const box = node.getBoundingClientRect();
+    const text = document.createRange();
+    text.selectNodeContents(node);
+    return box.width > 0 && box.left >= 0 && box.right <= innerWidth &&
+      document.documentElement.scrollWidth === innerWidth &&
+      [...text.getClientRects()].every(r => r.left >= box.left && r.right <= box.right);
+  }), true, 'The active timer receipt must reflow at 320px and 200% text.');
+  const returnLink = a.getByRole('navigation', { name: 'Local study tools', exact: true })
+    .getByRole('link', { name: 'Focus timer', exact: true });
+  await returnLink.press('Enter');
+  await a.waitForURL(url => url.hash === '#focus-timer');
+  assert.equal(await focusIs(scope(a)), true, 'The original native shortcut must still focus the timer.');
+  assert.equal(await draft(a).inputValue(), 'Unsaved focus task');
   assert.equal(await field(a).inputValue(), '5');
   await resume.press('Enter');
   await a.clock.fastForward(45_000);
@@ -152,6 +177,8 @@ try {
   await reset(a).press('Enter');
   await valueIs(a, '05:00');
   assert.equal(await add(a).isVisible(), false);
+  assert.equal(await receipt(a).isVisible(), false);
+  assert.equal(await receipt(a).textContent(), '');
 
   await b.bringToFront();
   await valueIs(b, '25:00');
@@ -222,8 +249,10 @@ try {
   await pause(a).press('Enter');
   await endFocus.press('Space');
   await confirm(a, 'Focus ended early.');
+  assert.equal(await receipt(a).textContent(), 'Focus ended early');
   await breakStart.press('Enter');
   await valueIs(a, '05:00');
+  assert.equal(await receipt(a).textContent(), 'Break running · 05:00 left');
   assert.equal(await time(a).getAttribute('aria-label'), 'Break time remaining');
   assert.equal(await endFocus.isVisible(), false);
   await which(a, 'Pause break timer').press('Enter');
@@ -246,6 +275,7 @@ try {
   await a.keyboard.press('Space');
   await valueIs(a, '00:00');
   await confirm(a, 'Focus session complete.');
+  assert.equal(await receipt(a).textContent(), 'Focus complete');
   assert.equal(await endFocus.isVisible(), false);
   const another = which(a, 'Start another focus session');
   assert.equal(await focusIs(another), true);
@@ -259,6 +289,7 @@ try {
   await which(a, 'Resume break timer').press('Enter');
   await a.clock.fastForward(5 * 60_000);
   await confirm(a, 'Break complete.');
+  assert.equal(await receipt(a).textContent(), 'Break complete');
   assert.equal(await add(a).isVisible(), false);
   await another.press('Enter');
   await valueIs(a, '01:00');
@@ -280,8 +311,11 @@ try {
   await a.clock.fastForward(6 * 60_000);
   assert.equal(await time(a).textContent(), '25:00');
   assert.equal(await field(a).inputValue(), '25');
+  assert.equal(await receipt(a).isVisible(), false);
+  assert.equal(await receipt(a).textContent(), '');
   await b.bringToFront();
   await valueIs(b, '24:30');
+  assert.equal(await receipt(b).textContent(), 'Focus paused · 24:30 left');
   assert.equal(await draft(b).inputValue(), 'Independent unsaved task');
   await which(b, 'Resume focus timer').press('Enter');
   await b.clock.fastForward(30_000);
