@@ -6927,9 +6927,17 @@ try {
       for (const [index, field] of fields.entries()) await field.fill(values[index]);
     };
     const sourceForm = copyPage.getByRole('form', { name: 'Add a study block', exact: true });
-    await fillBlock(blockFields(sourceForm), Object.values(sourceBlock));
-    await sourceForm.getByRole('button', { name: 'Add study block', exact: true }).press('Enter');
-    await copyPage.locator('#study-block-status').getByText('Study block saved in this browser.', { exact: true }).waitFor();
+    const lastBlock = { ...sourceBlock, day: '2027-03-22', start: '15:15', end: '15:45' };
+    const fillerBlocks = Array.from({ length: 9 }, (_, index) => ({
+      ...sourceBlock, title: `Synthetic backup filler ${index + 1}`, day: `2027-03-${13 + index}`,
+    }));
+    const sourceBlocks = [sourceBlock, ...fillerBlocks, lastBlock];
+    for (const block of sourceBlocks) {
+      await fillBlock(blockFields(sourceForm), Object.values(block));
+      await sourceForm.getByRole('button', { name: 'Add study block', exact: true }).press('Enter');
+      const name = `Edit study block: ${block.title} · ${block.day} · ${block.start}–${block.end}`;
+      await copyPage.getByRole('button', { name, exact: true }).waitFor();
+    }
     await prepare.press('Enter');
     await download.waitFor();
     const [selectiveFile] = await Promise.all([copyPage.waitForEvent('download'), download.press('Enter')]);
@@ -6938,8 +6946,9 @@ try {
     const exported = JSON.parse(selectiveBytes.toString('utf8'));
     const sourceRows = exported.deadlines;
     assert.deepEqual(sourceRows.map(row => row.title), [label, lateLabel, excludedLabel]);
-    const [{ id: sourceBlockId, ...readBackBlock }] = exported.studyBlocks;
-    assert.deepEqual(readBackBlock, sourceBlock);
+    assert.deepEqual(exported.studyBlocks.map(({ day, title, start, end }) => ({ title, day, start, end })), sourceBlocks);
+    const lastBlockId = exported.studyBlocks[10].id;
+    assert.notEqual(lastBlockId, exported.studyBlocks[0].id);
 
     await withRestoreTarget(async ({ targetContext, target, form }) => {
       await target.bringToFront();
@@ -7005,6 +7014,10 @@ try {
         const get = IDBObjectStore.prototype.get;
         const put = IDBObjectStore.prototype.put;
         const open = IDBFactory.prototype.open;
+        const fileRead = File.prototype.arrayBuffer;
+        const previousFileRead = Object.getOwnPropertyDescriptor(File.prototype, 'arrayBuffer');
+        let fileReads = 0;
+        File.prototype.arrayBuffer = function (...args) { fileReads++; return fileRead.apply(this, args); };
         const records = new WeakMap();
         const operations = [];
         IDBDatabase.prototype.transaction = function (...args) {
@@ -7023,11 +7036,14 @@ try {
           return put.call(this, value, key);
         };
         IDBFactory.prototype.open = function (...args) { operations.push('open'); return open.apply(this, args); };
-        return { operations: () => operations.slice(), reset: () => { operations.length = 0; }, restore: () => {
+        return { operations: () => operations.slice(), fileReads: () => fileReads,
+          reset: () => { operations.length = 0; }, restore: () => {
           IDBDatabase.prototype.transaction = transaction;
           IDBObjectStore.prototype.get = get;
           IDBObjectStore.prototype.put = put;
           IDBFactory.prototype.open = open;
+          if (previousFileRead) Object.defineProperty(File.prototype, 'arrayBuffer', previousFileRead);
+          else delete File.prototype.arrayBuffer;
         } };
       });
       const readOps = () => trace.evaluate(log => log.operations());
@@ -7117,8 +7133,68 @@ try {
         const values = () => Promise.all(fields.map(field => field.inputValue()));
         const emptyValues = await values();
         const blockRows = section.locator('#manual-planner-inspect-blocks');
-        const shortcut = blockRows.getByRole('button', { name: `Copy to new block draft: ${sourceBlock.title} · ${sourceBlock.day} · ${sourceBlock.start}–${sourceBlock.end}`, exact: true });
+        const blockSummary = section.locator('#manual-planner-inspect-more-blocks');
+        const hoursSummary = section.locator('#manual-planner-inspect-hours');
+        const pager = section.getByRole('group', { name: 'Study block preview pages', exact: true });
+        const previous = pager.getByRole('button', { name: 'Previous study blocks', exact: true });
+        const next = pager.getByRole('button', { name: 'Next study blocks', exact: true });
+        const blockAction = block => blockRows.getByRole('button', {
+          name: `Copy to new block draft: ${block.title} · ${block.day} · ${block.start}–${block.end}`, exact: true,
+        });
+        const firstBlockAction = blockAction(sourceBlock);
+        const shortcut = blockAction(lastBlock);
+        const beforeFileReads = await trace.evaluate(log => log.fileReads());
         await pick();
+        await firstBlockAction.waitFor();
+        assert.equal(await trace.evaluate(log => log.fileReads()), beforeFileReads + 1);
+        assert.equal(await previous.isDisabled(), true);
+        assert.equal(await blockSummary.textContent(), 'Showing study blocks 1–10 of 11.');
+        assert.equal(await blockRows.getByRole('listitem').count(), 10);
+        assert.equal(await shortcut.count(), 0);
+        const beforeHoursSummary = await hoursSummary.textContent();
+        const startHour = targetHours.getByLabel('Start time', { exact: true });
+        const endHour = targetHours.getByLabel('End time', { exact: true });
+        const savedStartHour = await startHour.inputValue();
+        await startHour.fill('10:15');
+        const displayedHours = [await startHour.inputValue(), await endHour.inputValue()];
+        await first.check();
+        await preview.press('Enter');
+        await assertFocused(cancel);
+        assert.equal(await next.isDisabled(), true);
+        await cancel.press('Enter');
+        assert.equal(await next.isEnabled(), true);
+
+        const firstPageBlock = await firstBlockAction.elementHandle();
+        await target.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+        for (const theme of ['light', 'dark']) {
+          await target.emulateMedia({ colorScheme: theme });
+          await assertNarrowOwnerReflow(target, [section, pager, next]);
+          await next.press('Enter');
+          await assertFocused(blockSummary);
+          assert.equal(await next.isDisabled(), true);
+          assert.equal(await blockSummary.textContent(), 'Showing study block 11 of 11.');
+          assert.equal(await blockRows.getByRole('listitem').count(), 1);
+          assert.equal(await firstBlockAction.count(), 0);
+          await shortcut.waitFor();
+          assert.equal(await first.isChecked(), true);
+          assert.equal(await hoursSummary.textContent(), beforeHoursSummary);
+          assert.deepEqual([await startHour.inputValue(), await endHour.inputValue()], displayedHours);
+          assert.deepEqual(await values(), emptyValues);
+          assert.deepEqual(await readOps(), []);
+          assert.equal(await trace.evaluate(log => log.fileReads()), beforeFileReads + 1);
+          await assertNarrowOwnerReflow(target, [section, pager, previous, shortcut]);
+          if (theme === 'light') {
+            await previous.press('Enter');
+            await assertFocused(blockSummary);
+            assert.equal(await blockSummary.textContent(), 'Showing study blocks 1–10 of 11.');
+            assert.equal(await firstBlockAction.count(), 1);
+          }
+        }
+        await firstPageBlock.evaluate(button => button.click());
+        await firstPageBlock.dispose();
+        await startHour.fill(savedStartHour);
+        assert.deepEqual(await values(), emptyValues);
+
         await fields[0].fill('Synthetic unfinished block');
         await shortcut.press('Enter');
         await status.getByText('Finish or clear your study block draft first. Nothing was changed.', { exact: true }).waitFor();
@@ -7126,7 +7202,8 @@ try {
         await fillBlock(fields, emptyValues);
         const detachedBlock = await shortcut.elementHandle();
         await pick();
-        await shortcut.waitFor();
+        assert.equal(await blockSummary.textContent(), 'Showing study blocks 1–10 of 11.');
+        await next.press('Enter');
         await detachedBlock.evaluate(button => button.click());
         await detachedBlock.dispose();
         assert.deepEqual(await values(), emptyValues);
@@ -7136,7 +7213,7 @@ try {
           await assertNarrowOwnerReflow(target, [section, blockRows, shortcut]);
           await shortcut.press('Enter');
           await assertFocused(fields[0]);
-          assert.deepEqual(await values(), Object.values(sourceBlock));
+          assert.deepEqual(await values(), Object.values(lastBlock));
           assert.equal(await dirty.inputValue(), 'Still unsaved after copying from backup');
           assert.deepEqual(await readOps(), []);
           assert.deepEqual(await snapshot(), after);
@@ -7148,13 +7225,13 @@ try {
         assert.deepEqual(existing, { drafts: after.drafts, hours: after.hours });
         let added;
         assert.deepEqual(blocks.filter(row => {
-          if (row.title !== sourceBlock.title) return true;
+          if (row.title !== lastBlock.title || row.day !== lastBlock.day) return true;
           assert.equal(added, undefined);
           added = row;
           return false;
         }), after.blocks);
-        assert.ok(added && added.id !== sourceBlockId);
-        assert.deepEqual({ ...added, id: sourceBlockId }, { ...sourceBlock, id: sourceBlockId });
+        assert.ok(added && added.id !== lastBlockId);
+        assert.deepEqual({ ...added, id: lastBlockId }, { ...lastBlock, id: lastBlockId });
         assert.deepEqual(await readOps(), [{ name: 'symind-browser-drafts', mode: 'readwrite',
           get: ['study-blocks'], put: ['study-blocks'] }]);
         assert.deepEqual(await readFile(await selectiveFile.path()), selectiveBytes);
@@ -7162,10 +7239,12 @@ try {
         await targetContext.setOffline(false);
 
         await pick();
+        await next.press('Enter');
         await select();
         await trace.evaluate(log => log.reset());
         const staleConfirm = await confirm.elementHandle();
         const staleBlock = await shortcut.elementHandle();
+        const stalePager = await previous.elementHandle();
         try {
           await target.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
           await assertOwnerPresentationCleared(target);
@@ -7174,10 +7253,13 @@ try {
           })), { attached: true, hidden: true, disabled: true });
           await staleConfirm.dispatchEvent('click');
           await staleBlock.evaluate(button => button.click());
+          await stalePager.evaluate(button => button.click());
+          assert.equal(await pager.count(), 0);
           assert.equal(await target.locator('#study-block-form [name=title]').inputValue(), '');
         } finally {
           await staleConfirm.dispose();
           await staleBlock.dispose();
+          await stalePager.dispose();
         }
         assert.deepEqual(await readOps(), []);
         assert.deepEqual(calls, []);
@@ -7193,7 +7275,7 @@ try {
       await target.getByRole('button', { name: 'Mark done: ' + kept.title, exact: true }).waitFor();
       assert.equal(await target.getByRole('button', { name: 'Mark done: ' + excludedLabel, exact: true }).count(), 0);
     });
-    console.log('Browser selected backup data: true downloaded input, deadline review/late duplicate and single block draft at 320px, only explicit local writes, stale/Lock refusal, other records and source bytes retained.');
+    console.log('Browser selected backup data: true downloaded input, deadline review/late duplicate and paged exact block draft at 320px, only explicit local writes, stale/Lock refusal, other records and source bytes retained.');
 
   } finally {
     await copyContext.close();
