@@ -344,11 +344,133 @@ async function witnessUnconfirmedSaves() {
   } finally { await context.close(); }
 }
 
+async function witnessCanvasSettings(colorScheme, mode) {
+  const context = await browser.newContext({ serviceWorkers: 'block', colorScheme, viewport: { width: 320, height: 780 } });
+  const canvasPath = '/api/owner/connections/canvas';
+  const grabbed = defer();
+  const release = defer();
+  const settled = defer();
+  const attempts = [];
+  const unexpected = [];
+  let measuring = false;
+  const measured = [];
+  let phase = 'boot';
+  try {
+    await context.route('**/*', async route => {
+      const req = route.request();
+      const url = new URL(req.url());
+      const method = req.method();
+      if (url.origin !== origin.origin || (method !== 'GET' &&
+          !(method === 'POST' && url.pathname === '/api/owner/login'))) {
+        unexpected.push([method, url.origin === origin.origin]);
+        return route.abort();
+      }
+      if (measuring) measured.push([method, url.pathname]);
+      if (url.pathname !== canvasPath) return route.continue();
+      assert.equal(url.search, '');
+      attempts.push(phase);
+      if (phase === 'boot') return route.fulfill({ status: mode === 'deny' ? 401 : 503, json: {} });
+      if (phase === 'ready') return route.fulfill({ json: { available: true, saved: true, ready: true } });
+      assert.equal(phase, 'held');
+      grabbed.resolve();
+      await release.promise;
+      try {
+        return await (mode === 'lock' ? route.fulfill({ json: { available: true, saved: true, ready: true } }) :
+          route.fulfill({ status: 429, json: {} }));
+      } catch (error) {
+        if (mode !== 'lock') throw error;
+      } finally { settled.resolve(); }
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8_000);
+    const panel = page.locator('#canvas-connection');
+    const status = panel.locator('#canvas-status');
+    const retry = panel.locator('#canvas-settings-retry');
+    const form = panel.locator('#canvas-form');
+    const source = panel.locator('#canvas-url');
+    await page.goto(origin.href);
+    await page.getByText('Worker connected', { exact: true }).waitFor();
+    assert.equal(await retry.isVisible(), false);
+    const startup = [canvasPath, goalPath, '/api/owner/inbox', '/api/owner/activity', '/api/owner/today/canvas'];
+    const reads = Promise.all(startup.map(path => page.waitForResponse(origin.origin + path)));
+    await page.getByLabel('Owner access token').fill(token);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+    await reads;
+    await page.locator('#desk-nav a[href="#canvas-connection"]').press('Enter');
+    const unavailable = 'Canvas settings unavailable.';
+    const denied = 'Your session has ended. Reload and sign in to see Canvas settings.';
+    await status.getByText(mode === 'deny' ? denied : unavailable, { exact: true }).waitFor();
+    assert.equal(await form.isVisible(), false);
+    assert.equal(await panel.locator('#canvas-goal-next').isVisible(), false);
+    assert.equal(await source.inputValue(), '');
+    measuring = true;
+    if (mode === 'deny') {
+      assert.equal(await retry.isVisible(), false);
+      await retry.dispatchEvent('click');
+      assert.deepEqual(attempts, ['boot']);
+      assert.deepEqual(measured, []);
+      assert.deepEqual(unexpected, []);
+      return;
+    }
+
+    assert.equal(await retry.isVisible(), true);
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    assert.equal(await retry.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return box.width > 0 && box.left >= 0 && box.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth;
+    }), true);
+    await context.setOffline(true);
+    await page.getByText('Browser offline', { exact: true }).waitFor();
+    await context.setOffline(false);
+    await page.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
+    await retry.dispatchEvent('click');
+    assert.deepEqual(attempts, ['boot']);
+    assert.deepEqual(measured, []);
+
+    phase = 'held';
+    await retry.press('Enter');
+    await grabbed.promise;
+    try {
+      assert.equal(await retry.getAttribute('aria-disabled'), 'true');
+      assert.equal(await focusOn(retry), true);
+      await page.keyboard.press('Enter');
+      assert.deepEqual(attempts, ['boot', 'held']);
+      if (mode === 'lock') await page.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    } finally { release.resolve(); }
+    await settled.promise;
+    if (mode === 'lock') {
+      assert.equal(await panel.isVisible(), false);
+      assert.equal(await retry.isVisible(), false);
+      assert.equal(await status.textContent(), '');
+      assert.equal(await source.inputValue(), '');
+      assert.deepEqual(attempts, ['boot', 'held']);
+    } else {
+      await status.getByText(unavailable, { exact: true }).waitFor();
+      assert.equal(await focusOn(retry), true);
+      assert.equal(await retry.getAttribute('aria-disabled'), null);
+      phase = 'ready';
+      await retry.press('Enter');
+      await status.getByText('Private feed saved. Manage automatic checks in Goals.', { exact: true }).waitFor();
+      assert.equal(await retry.isVisible(), false);
+      assert.equal(await focusOn(status), true);
+      assert.equal(await source.inputValue(), '');
+      assert.equal(await panel.locator('#canvas-goal-next').isVisible(), true);
+      assert.deepEqual(attempts, ['boot', 'held', 'ready']);
+    }
+    assert.deepEqual(measured, Array(mode === 'lock' ? 1 : 2).fill(['GET', canvasPath]));
+    assert.deepEqual(unexpected, []);
+  } finally { await context.close(); }
+}
+
 try {
   for (const colorScheme of ['light', 'dark']) await witness(colorScheme, 'recover');
   await witness('light', 'lock');
   await witness('light', 'deny');
   await witnessUnconfirmedSaves();
+  for (const colorScheme of ['light', 'dark']) await witnessCanvasSettings(colorScheme, 'recover');
+  await witnessCanvasSettings('light', 'lock');
+  await witnessCanvasSettings('light', 'deny');
+  console.log('Canvas settings manual retry: 503/429/read-only recovery, 320px/200% focus, no reconnect or duplicate requests, 401 and late Lock.');
   console.log('Goals manual retry: 429/503/transport then real owner GET, no reconnect, duplicate or hidden requests; 320px/200% focus, dirty draft kept, 401 and late Lock remain closed.');
   console.log('Goals unconfirmed Save: one real dropped receipt and one withheld 503; explicit GET reports the actual current schedule, both drafts kept, no replay or storage.');
 } finally { await browser.close(); }
