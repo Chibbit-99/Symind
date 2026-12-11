@@ -9,6 +9,7 @@ import { MAX_FOCUS_MINUTES } from './focus-timer.ts';
 import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS, prepareStudyBlockCalendar,
   studyBlockCalendarTimes } from './manual-deadline-ics.ts';
 import { nextStudyAction } from './next-study-action.ts';
+import { wireDeadlinePaste } from './deadline-paste.ts';
 import { wireDeadlinePrepPlan, wireManualStudyWeek, previewCanvasDateStudySlot, wireStudySlot } from './study-slot.ts';
 import type { CanvasDateStudyPreview, ReviewedCalendarExclusion, TemporaryCalendarConflict } from './study-slot.ts';
 import { summarizeManualSubjects, wireSubjectShelf, wireSubjectsSummary } from './subjects-summary.ts';
@@ -2935,12 +2936,13 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     return 'prepared';
   };
 
-  const clearCopyInspection = wirePlannerCopyInspection(panel, async (rows, mayWrite) => {
-    const stale = 'The deadline copy review is no longer current. Nothing was added.';
+  const appendReviewedDeadlines = async (rows: readonly DraftDetails[], mayWrite: () => boolean) => {
+    const refuse = (message: string) => ({ added: false, message });
+    const stale = refuse('The deadline copy review is no longer current. Nothing was added.');
     if (panel.hidden || !mayWrite()) return stale;
     if (!store || opening || busy || !agendaTasksReady || fieldset.disabled || editing ||
       snoozing !== null || cleanupReview || renameReview) {
-      return 'Finish or cancel open deadline edits, or wait for pending work, then review again. Nothing was added.';
+      return refuse('Finish or cancel open deadline edits, or wait for pending work, then review again. Nothing was added.');
     }
     const attempt = session;
     busy = true;
@@ -2952,10 +2954,10 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       if (attempt !== session || panel.hidden || !mayWrite()) return stale;
       tasks = result;
       draw(true);
-      return `${rows.length} new manual deadline(s) added in this browser.`;
+      return { added: true, message: `${rows.length} new manual deadline(s) added in this browser.` };
     } catch (error) {
       if (attempt !== session || panel.hidden || !mayWrite()) return stale;
-      return error instanceof Error ? error.message : 'Could not add the deadlines. Nothing was added.';
+      return refuse(error instanceof Error ? error.message : 'Could not add the deadlines. Nothing was added.');
     } finally {
       if (attempt === session) {
         busy = false;
@@ -2963,7 +2965,10 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
         updateCleanupControls();
       }
     }
-  }, block => {
+  };
+  const clearDeadlinePaste = wireDeadlinePaste(panel, appendReviewedDeadlines);
+  const clearCopyInspection = wirePlannerCopyInspection(panel, async (rows, mayWrite) =>
+    (await appendReviewedDeadlines(rows, mayWrite)).message, block => {
     const outcome = !store || opening || busy || !agendaTasksReady
       ? 'unavailable' : studyBlocks?.prepare(block, block.title);
     return outcome === 'prepared' ? 'Copied to the new study block form. Nothing was added.' :
@@ -3027,6 +3032,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     updateDeadlineCalendar(null);
     plannerActivity.clear();
     clearCopyInspection();
+    clearDeadlinePaste();
     clearRestore();
     studyHours?.reset();
     studyBlocks?.reset();

@@ -598,6 +598,26 @@
             <p id="manual-planner-copy-more-blocks"></p>
           </details>
         </section>
+        <details id="deadline-paste">
+          <summary>Paste manual deadlines</summary>
+          <p id="deadline-paste-help">Copy one to five rows from a spreadsheet with a header: <code>title</code> then
+            <code>due_date</code> and, optionally, <code>subject</code>. Columns must be separated by tabs. Use dates
+            like 2027-03-10. The preview stays on this device and does not add anything.</p>
+          <label for="deadline-paste-input">Deadline rows with header</label>
+          <textarea id="deadline-paste-input" rows="5" maxlength="1500" spellcheck="false"
+            aria-describedby="deadline-paste-help"></textarea>
+          <button id="deadline-paste-preview" type="button">Review pasted deadlines</button>
+          <p id="deadline-paste-status" role="status"></p>
+          <div id="deadline-paste-review" role="region" aria-labelledby="deadline-paste-review-heading" hidden>
+            <h4 id="deadline-paste-review-heading">Review pasted deadlines</h4>
+            <p>New open deadlines will be added only if the whole reviewed list can be saved.</p>
+            <ul id="deadline-paste-rows"></ul>
+            <div class="draft-controls">
+              <button id="deadline-paste-cancel" type="button" disabled>Cancel pasted deadline review</button>
+              <button id="deadline-paste-confirm" type="button" disabled>Add reviewed deadlines in this browser</button>
+            </div>
+          </div>
+        </details>
         <section id="manual-planner-inspect" aria-labelledby="manual-planner-inspect-heading">
           <h3 id="manual-planner-inspect-heading">Inspect a manual planner JSON copy</h3>
           <p id="manual-planner-inspect-help">Choose the original, unedited export. The browser checks its format and shows a preview.

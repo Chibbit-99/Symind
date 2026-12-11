@@ -115,6 +115,7 @@ test('Worker package rebuilds exact public assets and excludes ambient config, s
   }
   assert.match(contents(files, 'dist/public/apps/web/src/main.js'), /isHealth/);
   assert(files.has('dist/public/packages/shared/src/calendar.js'));
+  assert.match(contents(files, 'dist/public/apps/web/src/deadline-paste.js'), /export function parseManualDeadlinePaste/);
   const migrationNames = await readdir(join(repository, 'migrations'));
   assert.deepEqual([...files.keys()].filter(name => name.startsWith('migrations/')),
     migrationNames.filter(name => name.endsWith('.sql')).sort().map(name => `migrations/${name}`));
