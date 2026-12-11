@@ -158,7 +158,7 @@ const showGoals = wireGoals();
 const { show: showInbox, findVisibleUpdate } = wireInbox(sourceHref => findVisibleDeadline(sourceHref));
 const showActivity = wireCanvasActivity();
 const { show: showCanvasToday, findVisibleDeadline } = wireCanvasToday(planner.prepareCalendarDeadline,
-  findVisibleUpdate, planner.previewCanvasDeadline, planner.prepareCanvasStudyBlock);
+  findVisibleUpdate, planner.previewCanvasDeadline, planner.prepareCanvasStudyBlock, planner.previewCanvasWeek);
 
 async function ownerAccess() {
   const status = document.getElementById('owner-status');

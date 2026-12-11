@@ -11508,10 +11508,52 @@ try {
     await canvasTodayContext.setOffline(false);
     await todayPage.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
     assert.equal(requests.length, beforePreviewRequests);
+
+    await todayPage.clock.setSystemTime(new Date('2027-03-12T08:04:00Z'));
+    const weeklyRows = { ...studyRows, json: { ...studyRows.json, deadlines: [...studyRows.json.deadlines,
+      ...[1, 2, 3, 4].map(index => ({ title: 'Synthetic weekly candidate ' + index,
+        due: { kind: 'date', value: '2027-03-13' }, sourceUrl: `${syntheticSource}-weekly-${index}` })),
+    ] } };
+    await read(weeklyRows, 'Deadlines from the last successful Canvas sync.');
+    const weekRegion = region.getByRole('region', { name: 'Canvas study week preview', exact: true });
+    const previewWeek = weekRegion.getByRole('button', { name: 'Preview Canvas study week', exact: true });
+    const weeklySuggestions = weekRegion.getByRole('list', { name: 'Canvas weekly study suggestions', exact: true });
+    const getWeeklyRows = () => weeklySuggestions.getByRole('listitem');
+    const beforeWeek = { requests: requests.length, storage: await getStorage() };
+    await canvasTodayContext.setOffline(true);
+    await todayPage.getByText('Browser offline', { exact: true }).waitFor();
+    await previewWeek.dispatchEvent('click');
+    assert.equal(await weeklySuggestions.isVisible(), false);
+    await previewWeek.press('Enter');
+    await assertFocused(previewWeek);
+    const weeklyStatus = weekRegion.getByRole('status');
+    assert.match(await weeklyStatus.textContent(), /^4 of 5 date-only deadlines fit.*Other calendars and timed deadlines are not checked\. Nothing was saved\./);
+    assert.equal(await getWeeklyRows().count(), 5);
+    assert.match(await getWeeklyRows().nth(0).textContent(), /09:15–09:40 local time/);
+    assert.match(await getWeeklyRows().nth(1).textContent(), /09:40–10:05 local time/);
+    assert.match(await getWeeklyRows().nth(2).textContent(), /10:05–10:30 local time/);
+    assert.match(await getWeeklyRows().nth(3).textContent(), /10:30–10:55 local time/);
+    assert.match(await getWeeklyRows().nth(4).textContent(), /No 25-minute slot before its due date/);
+    assert.deepEqual(await weeklySuggestions.getByRole('link').evaluateAll(links => links.map(link => link.href)),
+      [`${syntheticSource}-second`, ...[1, 2, 3, 4].map(i => `${syntheticSource}-weekly-${i}`)]);
+    await assertNarrowOwnerReflow(todayPage, [region, weekRegion, weeklySuggestions]);
+    assert.equal(await todayPage.locator('#study-block-list li').count(), 1);
+    assert.deepEqual(await studyDraftValues(), blankBlock);
+    await todayPage.clock.setSystemTime(new Date('2027-03-13T00:00:02Z'));
+    await firstPreview.focus();
+    assert.equal(await weeklySuggestions.isVisible(), false);
+    assert.equal(await weeklyStatus.textContent(), '');
+    assert.equal(await getStorage(), beforeWeek.storage);
+    assert.equal(requests.length, beforeWeek.requests);
+    await canvasTodayContext.setOffline(false);
+    await todayPage.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
+
     const retiredPreview = await secondPreview.elementHandle();
     const retiredTimed = await timedPreview.elementHandle();
     assert.ok(retiredPreview && retiredTimed);
     await read({ status: 503, json: {} }, staleRows);
+    assert.equal(await previewWeek.isVisible(), false);
+    assert.equal(await weeklySuggestions.isVisible(), false);
     assert.equal(await secondPreview.isDisabled(), true);
     assert.equal(await timedPreview.isDisabled(), true);
     assert.equal(await secondResult.textContent(), '');
@@ -11635,6 +11677,7 @@ try {
     await retiredStage.evaluate(button => button.click());
     await retiredStage.dispose();
     assert.equal(await todayPage.locator('#study-block-form [name="title"]').inputValue(), '');
+    assert.equal(await weekRegion.isVisible(), false);
     assert.equal(await todayPage.locator('[data-canvas-study-status]').count(), 0);
     assert.equal(await todayPage.locator('#today-canvas-status').textContent(), '');
     assert.equal(await freshness.textContent(), '');

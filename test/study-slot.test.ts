@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { compareStudySlots, explainManualWeekShortfalls, findStudySlot, manualWeekIsCurrent, previewCanvasDateStudySlot, previewCanvasTimedStudySlot, previewManualStudyWeek, previewPrepSessions, temporaryAllDayDates, temporaryCalendarConflict, weeklyDeadlineMatches } from '../apps/web/src/study-slot.ts';
+import { canvasWeekCandidates, compareStudySlots, explainManualWeekShortfalls, findStudySlot, manualWeekIsCurrent, previewCanvasDateStudySlot, previewCanvasTimedStudySlot, previewCanvasStudyWeek, previewManualStudyWeek, previewPrepSessions, temporaryAllDayDates, temporaryCalendarConflict, weeklyDeadlineMatches } from '../apps/web/src/study-slot.ts';
 import { previewCalendar } from '../packages/shared/src/calendar.ts';
 import type { DraftTask, StudyBlock, StudyHours } from '../apps/web/src/planner-store.ts';
 
@@ -647,4 +647,37 @@ test('Canvas timed previews honor browser-local dates, the missing DST hour and 
   execFileSync(process.execPath, ['--input-type=module', '-e', script], {
     env: { ...process.env, TZ: 'America/Los_Angeles' }, timeout: 5000,
   });
+});
+
+test('Canvas weekly preview selects only distinct linked upcoming date-only records and caps them at five', () => {
+  const now = at('2027-03-12', '08:00:00');
+  const entry = (suffix: string, value = '2027-03-13', kind: 'date' | 'instant' = 'date') =>
+    ({ title: 'Synthetic identical title', due: { kind, value }, sourceUrl: 'https://example.invalid/' + suffix });
+  const input = [entry('later', '2027-03-16'), entry('duplicate'), entry('duplicate', '2027-03-13T09:00:00Z', 'instant'),
+    entry('today', '2027-03-12'), entry('outside-week', '2027-03-19'), entry('invalid', '2027-02-29'),
+    { ...entry('missing'), sourceUrl: null }, { ...entry('credential'), sourceUrl: 'https://test:synthetic@example.invalid/private' },
+    ...['first', 'second', 'third', 'fourth', 'fifth', 'sixth'].map(name => entry(name))];
+  assert.deepEqual(canvasWeekCandidates(input, now).map(({ href }) => href),
+    ['first', 'second', 'third', 'fourth', 'fifth'].map(name => 'https://example.invalid/' + name));
+  assert.deepEqual(canvasWeekCandidates([...input].reverse(), now).map(({ href }) => href),
+    ['sixth', 'fifth', 'fourth', 'third', 'second'].map(name => 'https://example.invalid/' + name));
+});
+
+test('Canvas weekly preview uses temporary nonoverlapping slots and reports shortfalls without modifying saved blocks', () => {
+  const now = at('2027-03-12', '08:00:00');
+  const deadlines = [1, 2, 3].map(id => ({ title: 'Same title', due: { kind: 'date' as const, value: '2027-03-13' },
+    sourceUrl: 'https://example.invalid/' + id }));
+  const busy = [block('09:00', '09:15', '2027-03-12')];
+  const chosenHours = { start: '09:00', end: '10:10' };
+  assert.deepEqual(previewCanvasStudyWeek(deadlines.slice(0, 1), chosenHours, busy, now), { kind: 'insufficient' });
+  const plan = previewCanvasStudyWeek(deadlines, chosenHours, busy, now);
+  assert.equal(plan.kind, 'plan');
+  if (plan.kind !== 'plan') assert.fail();
+  assert.deepEqual(plan.rows.map(row => row.candidate.href), deadlines.map(row => row.sourceUrl));
+  assert.deepEqual(plan.rows.map(row => row.slot), [
+    { kind: 'slot', day: '2027-03-12', start: '09:15', end: '09:40' },
+    { kind: 'slot', day: '2027-03-12', start: '09:40', end: '10:05' },
+    null,
+  ]);
+  assert.deepEqual(busy, [block('09:00', '09:15', '2027-03-12')]);
 });
