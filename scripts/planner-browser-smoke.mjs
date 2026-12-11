@@ -8996,6 +8996,13 @@ try {
       const open = IDBFactory.prototype.open;
       const transaction = IDBDatabase.prototype.transaction;
       window.practiceStorageCalls = 0;
+      window.practiceEnterEvents = [];
+      document.addEventListener('keydown', event => {
+        const control = event.target;
+        if (event.key === 'Enter' && control instanceof HTMLButtonElement && control.closest('#practice-target-controls')) {
+          window.practiceEnterEvents.push([event.isTrusted, event.repeat, control.textContent.trim()]);
+        }
+      }, { capture: true });
       IDBFactory.prototype.open = function (...args) {
         window.practiceStorageCalls++;
         return open.apply(this, args);
@@ -9059,6 +9066,26 @@ try {
       await start.press('Enter');
       await status.getByText('0 of 2 repetitions recorded.', { exact: true }).waitFor();
     };
+    const holdPracticeEnter = async (control, after, expected) => {
+      const initialLabel = (await control.textContent()).trim();
+      const afterLabel = (await after.textContent()).trim();
+      await practicePage.evaluate(() => { window.practiceEnterEvents.length = 0; });
+      await control.focus();
+      try {
+        await practicePage.keyboard.down('Enter');
+        assert.equal(await meter.getAttribute('value'), expected);
+        await assertFocused(after);
+        await practicePage.keyboard.down('Enter');
+        await practicePage.keyboard.down('Enter');
+        assert.equal(await meter.getAttribute('value'), expected);
+        await assertFocused(after);
+        assert.deepEqual(await practicePage.evaluate(() => window.practiceEnterEvents), [
+          [true, false, initialLabel], [true, true, afterLabel], [true, true, afterLabel],
+        ]);
+      } finally {
+        await practicePage.keyboard.up('Enter');
+      }
+    };
     const assertPracticeEmpty = async () => {
       assert.equal(await practicePage.locator('#practice-target-title').inputValue(), '');
       assert.equal(await practicePage.locator('#practice-target-count').inputValue(), '5');
@@ -9096,10 +9123,10 @@ try {
       assert.equal(await meter.getAttribute('max'), '2');
       await assertNarrowOwnerReflow(practicePage, [practice, label]);
       assert.equal(await repeatInDom.count(), 0);
-      await add.press('Enter');
+      await holdPracticeEnter(add, add, '1');
       await status.getByText('1 of 2 repetitions recorded.', { exact: true }).waitFor();
       assert.equal(await repeatInDom.count(), 0);
-      await add.press('Enter');
+      await holdPracticeEnter(add, undo, '2');
       await status.getByText('2 of 2 repetitions recorded. Target reached.', { exact: true }).waitFor();
       await assertFocused(undo);
       assert.equal(await add.isDisabled(), true);
@@ -9124,7 +9151,7 @@ try {
       assert.ok(repeatBox && repeatBox.x >= 0 && repeatBox.x + repeatBox.width <= 320);
       const usedRepeat = await repeat.elementHandle();
       assert.ok(usedRepeat);
-      await practicePage.keyboard.press('Enter');
+      await holdPracticeEnter(repeat, add, '0');
       await status.getByText('0 of 2 repetitions recorded.', { exact: true }).waitFor();
       await assertFocused(add);
       assert.equal(await label.textContent(), titleText);
@@ -9140,8 +9167,8 @@ try {
       await usedRepeat.evaluate(button => button.click());
       assert.equal(await meter.getAttribute('value'), '2');
       await usedRepeat.dispose();
-      await undo.press('Enter');
-      await undo.press('Enter');
+      await holdPracticeEnter(undo, undo, '1');
+      await holdPracticeEnter(undo, add, '0');
       await status.getByText('0 of 2 repetitions recorded.', { exact: true }).waitFor();
       await assertFocused(add);
       assert.equal(await undo.isDisabled(), true);
@@ -9254,7 +9281,7 @@ try {
     await assertOwnerPresentationCleared(practicePage);
     await assertPracticeEmpty();
     assert.deepEqual(outsidePractice, []);
-    console.log('Browser practice target: 320px, offline keyboard progress, undo, repeat and explicit target adjustment, below-progress refusal, equality, lifecycle clear, zero HTTP or IndexedDB.');
+    console.log('Browser practice target: 320px, offline keyboard progress, real held-Enter guards, undo, repeat and explicit target adjustment, below-progress refusal, equality, lifecycle clear, zero HTTP or IndexedDB.');
   } finally {
     await practiceContext.close();
   }
