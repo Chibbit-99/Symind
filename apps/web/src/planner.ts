@@ -1007,7 +1007,23 @@ function wirePlannerCopyDetails(
   const moreBlocks = panel.querySelector<HTMLElement>(`#${prefix}-more-blocks`);
   if (!hours || !deadlines || !blocks || !moreDeadlines || !moreBlocks) return null;
 
+  const range = (count: number, shown: number, noun: string, offset: number) => {
+    if (!count) return '';
+    if (!shown) return `No ${noun}s on this page.`;
+    return shown === 1 ? `Showing ${noun} ${offset + 1} of ${count}.` :
+      `Showing ${noun}s ${offset + 1}–${offset + shown} of ${count}.`;
+  };
+  const drawBlocks = (copy: ManualPlannerInspection, offset?: number) => {
+    const displayed = renderPlannerCopyRows(copy.blocks.map(({ title, day, start, end }) =>
+      `${title} · ${day} · ${start}–${end}`));
+    blocks.replaceChildren(...displayed);
+    const more = copy.blockCount - displayed.length;
+    moreBlocks.textContent = offset !== undefined ? range(copy.blockCount, displayed.length, 'study block', offset) :
+      more ? `${more} more study block(s) not shown.` : '';
+    return displayed;
+  };
   return {
+    drawBlocks,
     clear() {
       hours.textContent = '';
       moreDeadlines.textContent = '';
@@ -1015,30 +1031,18 @@ function wirePlannerCopyDetails(
       deadlines.replaceChildren();
       blocks.replaceChildren();
     },
-    draw(copy: ManualPlannerInspection, offset?: number) {
+    draw(copy: ManualPlannerInspection, offset?: number, blockOffset = offset) {
       const deadlineRows = copy.deadlines.map(({ title, subject, dueDate, completed, snoozedUntil }) =>
         `${title} · Due ${dueDate} · ${subject || 'No subject'} · ` +
         (completed ? 'Completed' : snoozedUntil ? `Snoozed until ${snoozedUntil}` : 'Open'));
-      const blockRows = copy.blocks.map(({ title, day, start, end }) => `${title} · ${day} · ${start}–${end}`);
       deadlines.replaceChildren(...renderPlannerCopyRows(deadlineRows));
-      const displayedBlocks = renderPlannerCopyRows(blockRows);
-      blocks.replaceChildren(...displayedBlocks);
       const moreDeadlineCount = copy.deadlineCount - deadlineRows.length;
-      const moreBlockCount = copy.blockCount - blockRows.length;
-      const range = (count: number, shown: number, noun: string) => {
-        if (offset === undefined || !count) return '';
-        if (!shown) return `No ${noun}s on this page.`;
-        return shown === 1 ? `Showing ${noun} ${offset + 1} of ${count}.` :
-          `Showing ${noun}s ${offset + 1}–${offset + shown} of ${count}.`;
-      };
-      moreDeadlines.textContent = offset !== undefined ? range(copy.deadlineCount, deadlineRows.length, 'deadline') :
+      moreDeadlines.textContent = offset !== undefined ? range(copy.deadlineCount, deadlineRows.length, 'deadline', offset) :
         moreDeadlineCount ? `${moreDeadlineCount} more deadline(s) not shown.` : '';
-      moreBlocks.textContent = offset !== undefined ? range(copy.blockCount, blockRows.length, 'study block') :
-        moreBlockCount ? `${moreBlockCount} more study block(s) not shown.` : '';
       hours.textContent = copy.preferredStudyHours
         ? `Preferred study hours in the file: ${copy.preferredStudyHours.start}–${copy.preferredStudyHours.end}.`
         : 'No preferred study hours in the file.';
-      return displayedBlocks;
+      return drawBlocks(copy, blockOffset);
     },
   };
 }
@@ -1052,6 +1056,7 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
   const result = panel.querySelector<HTMLElement>('#manual-planner-inspect-result');
   const details = wirePlannerCopyDetails(panel, 'manual-planner-inspect');
   const hoursSummary = result?.querySelector<HTMLElement>('#manual-planner-inspect-hours');
+  const blockSummary = result?.querySelector<HTMLElement>('#manual-planner-inspect-more-blocks');
   const selection = panel.querySelector<HTMLFieldSetElement>('#manual-planner-inspect-select');
   const options = panel.querySelector<HTMLElement>('#manual-planner-inspect-options');
   const preview = panel.querySelector<HTMLButtonElement>('#manual-planner-inspect-review-action');
@@ -1059,12 +1064,18 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
   const reviewedRows = panel.querySelector<HTMLElement>('#manual-planner-inspect-review-rows');
   const cancel = panel.querySelector<HTMLButtonElement>('#manual-planner-inspect-review-cancel');
   const confirm = panel.querySelector<HTMLButtonElement>('#manual-planner-inspect-review-confirm');
-  if (!chooser || !dismiss || !status || !result || !details || !hoursSummary ||
+  if (!chooser || !dismiss || !status || !result || !details || !hoursSummary || !blockSummary ||
     !selection || !options || !preview || !reviewPanel || !reviewedRows || !cancel || !confirm) {
     return () => {};
   }
   const hoursAction = document.createElement('div');
   hoursSummary.after(hoursAction);
+  const blockTools = document.createElement('div');
+  blockTools.setAttribute('role', 'group');
+  blockTools.setAttribute('aria-label', 'Study block preview pages');
+  blockTools.hidden = true;
+  blockSummary.after(blockTools);
+  let updateBlockTools = () => {};
 
   let generation = 0;
   let sending = false;
@@ -1082,6 +1093,7 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
     reviewedRows.replaceChildren();
     confirm.disabled = true;
     cancel.disabled = true;
+    updateBlockTools();
   };
   const setSending = (pending: boolean) => {
     sending = pending;
@@ -1091,6 +1103,7 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
     confirm.disabled = pending || !reviewed;
     cancel.disabled = confirm.disabled;
     updateSelection();
+    updateBlockTools();
   };
   const clear = () => {
     generation++;
@@ -1100,6 +1113,12 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
     selection.hidden = true;
     picks = [];
     options.replaceChildren();
+    blockTools.hidden = true;
+    blockTools.className = '';
+    blockTools.replaceChildren();
+    blockSummary.removeAttribute('aria-live');
+    blockSummary.removeAttribute('tabindex');
+    updateBlockTools = () => {};
     clearReview();
     setSending(false);
     status.textContent = '';
@@ -1121,8 +1140,15 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
       if (file.size > MAX_MANUAL_PLANNER_COPY_BYTES) throw new Error('Unverified copy');
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (current !== generation || panel.hidden) return;
-      const copy = inspectManualPlannerCopy(bytes);
-      const blockRows = details.draw(copy);
+      const pages = openManualPlannerRestoreReview(bytes);
+      const first = pages.page(0);
+      if (!first) throw new Error('Unverified copy');
+      const { copy } = first;
+      let blockPage = first;
+      let blockIndex = 0;
+      const hasMoreBlocks = () => blockPage.offset + blockPage.copy.blocks.length < copy.blockCount;
+      const pageableBlocks = hasMoreBlocks();
+      const blockRows = details.draw(copy, undefined, pageableBlocks ? first.offset : undefined);
       const hours = copy.preferredStudyHours;
       if (hours) {
         const draft = document.createElement('button');
@@ -1136,20 +1162,59 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
         });
         hoursAction.append(draft);
       }
-      copy.blocks.forEach((block, index) => {
-        const row = blockRows[index];
-        if (!row) return;
-        const draft = document.createElement('button');
-        draft.type = 'button';
-        draft.textContent = 'Copy to new block draft';
-        draft.setAttribute('aria-label', `Copy to new block draft: ${block.title} · ${block.day} · ${block.start}–${block.end}`);
-        draft.addEventListener('click', event => {
-          if (!event.isTrusted || current !== generation || sending || reviewed || panel.hidden || result.hidden ||
-              document.visibilityState !== 'visible' || !result.contains(draft) || draft.closest('[hidden], [inert]')) return;
-          status.textContent = prepareBlock(block);
+      const bindBlockRows = (page: typeof blockPage, rows: HTMLLIElement[]) => {
+        page.copy.blocks.forEach((block, index) => {
+          const row = rows[index];
+          if (!row) return;
+          const draft = document.createElement('button');
+          draft.type = 'button';
+          draft.textContent = 'Copy to new block draft';
+          draft.setAttribute('aria-label', `Copy to new block draft: ${block.title} · ${block.day} · ${block.start}–${block.end}`);
+          draft.addEventListener('click', event => {
+            if (!event.isTrusted || current !== generation || blockPage !== page || sending || reviewed ||
+                panel.hidden || result.hidden || document.visibilityState !== 'visible' ||
+                !result.contains(draft) || draft.closest('[hidden], [inert]')) return;
+            status.textContent = prepareBlock(block);
+          });
+          row.append(' · ', draft);
         });
-        row.append(' · ', draft);
-      });
+      };
+      bindBlockRows(first, blockRows);
+      if (pageableBlocks) {
+        const previous = document.createElement('button');
+        const next = document.createElement('button');
+        previous.textContent = 'Previous study blocks';
+        next.textContent = 'Next study blocks';
+        for (const button of [previous, next]) {
+          button.type = 'button';
+          button.setAttribute('aria-controls', 'manual-planner-inspect-blocks');
+        }
+        blockSummary.setAttribute('aria-live', 'polite');
+        blockSummary.tabIndex = -1;
+        updateBlockTools = () => {
+          previous.disabled = sending || Boolean(reviewed) || blockIndex === 0;
+          next.disabled = sending || Boolean(reviewed) || !hasMoreBlocks();
+        };
+        const go = (event: MouseEvent, button: HTMLButtonElement, step: number) => {
+          if (!event.isTrusted || current !== generation || sending || reviewed || panel.hidden || result.hidden ||
+              document.visibilityState !== 'visible' || button.disabled || !blockTools.contains(button) ||
+              button.closest('[hidden], [inert]')) return;
+          const page = pages.page(blockIndex + step);
+          if (!page?.copy.blocks.length) return;
+          const handoff = document.activeElement === button;
+          blockPage = page;
+          blockIndex += step;
+          bindBlockRows(page, details.drawBlocks(page.copy, page.offset));
+          updateBlockTools();
+          if (handoff && button.disabled) blockSummary.focus();
+        };
+        previous.addEventListener('click', event => go(event, previous, -1));
+        next.addEventListener('click', event => go(event, next, 1));
+        blockTools.replaceChildren(previous, next);
+        blockTools.className = 'draft-controls';
+        blockTools.hidden = false;
+        updateBlockTools();
+      }
       picks = copy.deadlines.map(({ title, subject, dueDate }, index) => {
         const details = { title, subject, dueDate };
         const label = document.createElement('label');
@@ -1187,6 +1252,7 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
     reviewPanel.hidden = false;
     confirm.disabled = false;
     cancel.disabled = false;
+    updateBlockTools();
     cancel.focus();
   });
   cancel.addEventListener('click', () => {
