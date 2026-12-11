@@ -361,9 +361,11 @@
               up to 240 characters per prompt, answer or hint. Opening a file does not start a review.</p>
             <p id="quick-review-text-help">You can also open a UTF-8 .txt or .tsv file. Use one prompt and answer per line,
               separated by a tab or a spaced pipe. Text files support up to 5000 characters and 10 pairs, with no hints.</p>
+            <p id="quick-review-csv-help">For a UTF-8 spreadsheet CSV, use the header “prompt,answer” or “prompt,answer,hint”.
+              Use one card per line and up to 240 characters per field. Quote fields containing commas, and double any quotes inside them.</p>
             <label for="quick-review-file-input">Open a local review file</label>
-            <input id="quick-review-file-input" type="file" accept=".json,.txt,.tsv,application/json,text/plain,text/tab-separated-values"
-              aria-describedby="quick-review-file-help quick-review-text-help">
+            <input id="quick-review-file-input" type="file" accept=".json,.txt,.tsv,.csv,application/json,text/plain,text/tab-separated-values,text/csv"
+              aria-describedby="quick-review-file-help quick-review-text-help quick-review-csv-help">
             <fieldset id="quick-review-file-range" hidden disabled>
               <legend>Cards to practise</legend>
               <p id="quick-review-file-range-help">All cards are selected unless you choose a first and last card. Both are included.</p>
@@ -390,7 +392,7 @@
             <div id="quick-review-two-files" hidden>
               <p id="quick-review-two-files-help">Add one more file to review all cards from both in first-file then second-file order, up to 10 cards total. A two-file round does not shuffle.</p>
               <button id="quick-review-second-choose" type="button" aria-describedby="quick-review-two-files-help">Choose second file</button>
-              <input id="quick-review-second-input" type="file" accept=".json,.txt,.tsv,application/json,text/plain,text/tab-separated-values" hidden>
+              <input id="quick-review-second-input" type="file" accept=".json,.txt,.tsv,.csv,application/json,text/plain,text/tab-separated-values,text/csv" hidden>
               <p id="quick-review-two-files-status" role="status"></p>
               <button id="quick-review-two-files-start" type="button" aria-describedby="quick-review-two-files-status" hidden disabled>Start two-file review</button>
               <button id="quick-review-second-clear" type="button" hidden>Use first file only</button>

@@ -353,7 +353,8 @@ try {
   const firstOnly = twoFiles.getByRole('button', { name: 'Use first file only', exact: true });
   const pair = async (text, name = 'second-private-fixture.tsv') => {
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'), secondButton.press('Enter')]);
-    await chooser.setFiles({ name, mimeType: 'text/tab-separated-values', buffer: Buffer.from(text) });
+    await chooser.setFiles({ name, mimeType: /\.csv$/i.test(name) ? 'text/csv' : 'text/tab-separated-values',
+      buffer: Buffer.from(text) });
   };
   const pairedCards = [
     { prompt: authored[0].prompt, answer: 'Second file has the same prompt' },
@@ -434,6 +435,55 @@ try {
   }
   await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
 
+  const csvCards = [
+    { prompt: 'Synthetic CSV, "café" <img>', answer: 'Synthetic spreadsheet answer', hint: 'Synthetic spreadsheet hint' },
+    { prompt: 'Synthetic spreadsheet next', answer: 'Synthetic spreadsheet next answer' },
+  ];
+  const csv = '\ufeffprompt,answer,hint\r\n"Synthetic CSV, ""café"" <img>",Synthetic spreadsheet answer,Synthetic spreadsheet hint\r\n' +
+    'Synthetic spreadsheet next,Synthetic spreadsheet next answer,\r\n';
+  const chooseCsv = (name, text) => input.setInputFiles({ name, mimeType: 'text/csv', buffer: Buffer.from(text) });
+  await openTools.press('Enter');
+  await chooseCsv('invalid-spreadsheet.csv', 'prompt,answer\nValid,example\nBroken,"unterminated');
+  await tools.getByText('Choose a UTF-8 CSV with prompt,answer or prompt,answer,hint headers and 1–10 cards, up to 32 KiB.',
+    { exact: true }).waitFor();
+  assert.equal(await start.isVisible(), false);
+  assert.equal(await prompt.textContent(), '');
+  await chooseCsv('spreadsheet.CSV', csv);
+  await range.getByText('2 of 2 cards selected.', { exact: true }).waitFor();
+  await show(1);
+  assert.deepEqual(await rows.allTextContents(), csvCards.map(card => card.prompt));
+  assert.equal(await list.locator('img').count(), 0);
+  assert.doesNotMatch(await tools.innerHTML(), /Synthetic spreadsheet (answer|hint)/);
+  assert.equal(await prompt.textContent(), '');
+  await start.press('Enter');
+  assert.equal(await prompt.textContent(), csvCards[0].prompt);
+  assert.equal(await answer.textContent(), '');
+  await panel.getByRole('button', { name: 'Reveal hint', exact: true }).press('Enter');
+  assert.equal(await hint.textContent(), csvCards[0].hint);
+  assert.equal(await answer.textContent(), '');
+  await panel.getByRole('button', { name: 'Reveal answer', exact: true }).press('Enter');
+  assert.equal(await answer.textContent(), csvCards[0].answer);
+  await panel.getByRole('button', { name: 'Got it', exact: true }).press('Enter');
+  assert.equal(await prompt.textContent(), csvCards[1].prompt);
+  await panel.getByRole('button', { name: 'Clear review', exact: true }).press('Enter');
+
+  await openTools.press('Enter');
+  await chooseReplacement();
+  await range.getByText('3 of 3 cards selected.', { exact: true }).waitFor();
+  await pair(csv, 'paired-spreadsheet.csv');
+  await twoFiles.getByText('First file: 3. Second file: 2. 5 cards ready. No review started.', { exact: true }).waitFor();
+  assert.equal(await prompt.textContent(), '');
+  await startTwo.press('Enter');
+  for (const card of [...later, ...csvCards]) {
+    assert.equal(await prompt.textContent(), card.prompt);
+    assert.equal(await answer.textContent(), '');
+    await panel.getByRole('button', { name: 'Reveal answer', exact: true }).press('Enter');
+    assert.equal(await answer.textContent(), card.answer);
+    await panel.getByRole('button', { name: 'Got it', exact: true }).press('Enter');
+  }
+  await panel.getByText('Review complete. Got it: 5. Needs practice: 0.', { exact: true }).waitFor();
+  await panel.getByRole('button', { name: 'Start over', exact: true }).press('Enter');
+
   await shuffle.press('Space');
   assert.equal(await shuffle.isChecked(), true);
   await openTools.press('Enter');
@@ -485,13 +535,14 @@ try {
     'original.json', 'replacement.tsv', 'original.json', 'original.json', 'original.json',
     'original.json', 'second-private-fixture.tsv', 'second-private-fixture.tsv', 'delayed-pair.tsv',
     'second-private-fixture.tsv', 'second-private-fixture.tsv', 'original.json', 'second-private-fixture.tsv',
+    'invalid-spreadsheet.csv', 'spreadsheet.CSV', 'replacement.tsv', 'paired-spreadsheet.csv',
     'original.json', 'second-private-fixture.tsv',
   ]);
   assert.deepEqual(await page.evaluate(() => globalThis.questionPreviewStorageCalls), []);
   assert.deepEqual(requests, []);
   assert.deepEqual(blocked, []);
   assert.deepEqual(errors, []);
-  console.log('Offline Chromium selected Quick Review questions: literal numbered prompts, optional non-adjacent card choice, no answers/hints, keyboard/pointer disclosure, explicit one-round shuffle, authored-order retry and two-file preview, invalid/swap/replace/close/start/lock guards with same-task closed-state proof and no extra file/network/storage calls.');
+  console.log('Offline Chromium selected Quick Review questions: literal numbered prompts, optional non-adjacent card choice, no answers/hints, keyboard/pointer disclosure, explicit one-round shuffle, authored-order retry, CSV and two-file preview, invalid/swap/replace/close/start/lock guards with same-task closed-state proof and no extra file/network/storage calls.');
 } finally {
   await browser.close();
 }
