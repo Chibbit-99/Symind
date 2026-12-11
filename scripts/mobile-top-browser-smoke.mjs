@@ -81,6 +81,14 @@ try {
       const owner = page.getByRole('link', { name: 'Owner access', exact: true });
       const skip = page.getByRole('link', { name: 'Skip to study workspace', exact: true });
       const planner = page.locator('#planner');
+      const desktopNav = page.locator('.desk-view-tabs');
+      const anyCurrent = page.locator('#desk-nav [aria-current], .desk-view-tabs [aria-current]');
+      const assertCurrent = (mobile, desktop = []) => page.waitForFunction(([mobile, desktop]) => {
+        const get = selector => [...document.querySelectorAll(`${selector} a[aria-current="location"]`)]
+          .map(link => link.hash);
+        const rails = get('#desk-nav'), tabs = get('.desk-view-tabs');
+        return rails.join() === mobile.join() && tabs.join() === desktop.join();
+      }, [mobile, desktop]);
       const appearance = page.getByRole('button', { name: 'Appearance', exact: true });
       const status = page.locator('#service-status');
       const retry = page.getByRole('button', { name: 'Recheck Worker status', exact: true });
@@ -88,6 +96,7 @@ try {
       assert.equal(await nav.isVisible(), false);
       assert.equal(await owner.isVisible(), false);
       assert.equal(await skip.count(), 0, 'Signed-out users cannot tab into private workspace navigation.');
+      assert.equal(await anyCurrent.count(), 0);
       const requestsReady = Promise.all(ownerReads.map(path => page.waitForResponse(origin.origin + path)));
       await page.getByLabel('Owner access token').evaluate((input, secret) => { input.value = secret; }, token);
       await page.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
@@ -95,6 +104,8 @@ try {
       await page.getByText('Signed in as the owner.', { exact: true }).waitFor();
       await page.getByText('Worker connected', { exact: true }).waitFor();
       assert.deepEqual(await nav.getByRole('link').evaluateAll(links => links.map(link => link.hash)), destinations);
+      await assertCurrent(['#planner']);
+      assert.equal(await desktopNav.isVisible(), false);
       const title = page.locator('#draft-form input[name="title"]');
       await title.fill('Synthetic unsaved mobile navigation draft');
       const requestHistory = [];
@@ -192,8 +203,10 @@ try {
         await page.keyboard.press('Enter');
         await page.waitForURL(url => url.hash === '#subjects');
         assert.equal(await page.locator('#subjects').evaluate(node => node === document.activeElement), true);
+        await assertCurrent(['#subjects']);
         await nav.getByRole('link', { name: 'Today', exact: true }).press('Enter');
         await page.waitForURL(url => url.hash === '#planner');
+        await assertCurrent(['#planner']);
         await owner.press('Enter');
         await page.waitForURL(url => url.hash === '#owner-heading');
         assert.equal(await page.locator('#owner-heading').evaluate(node => node === document.activeElement), true);
@@ -203,16 +216,58 @@ try {
       for (const [width, rail] of [[851, 192], [1360, 234]]) {
         const m = await layoutAt(width, 100, '');
         assert.deepEqual([m.width, m.header, m.railWidth, m.navRows, m.headingY, m.navInset], [width, 67, rail, 7, 150, 15]);
-        if (width === 851) await skipIntoWorkspace();
+        if (width === 851) {
+          await skipIntoWorkspace();
+          await assertCurrent(['#planner'], ['#planner']);
+          await nav.getByRole('link', { name: 'Inbox', exact: true }).press('Enter');
+          await page.waitForURL(url => url.hash === '#inbox');
+          await assertCurrent(['#inbox'], ['#inbox']);
+          await nav.getByRole('link', { name: 'Connections', exact: true }).press('Enter');
+          await page.waitForURL(url => url.hash === '#canvas-connection');
+          await assertCurrent(['#canvas-connection'], ['#canvas-connection']);
+          await nav.getByRole('link', { name: 'Today', exact: true }).press('Enter');
+          await page.waitForURL(url => url.hash === '#planner');
+        }
       }
       await layoutAt(320, 200, 'DejaVu Sans');
+      await assertCurrent(['#planner']);
+      assert.equal(await desktopNav.isVisible(), false, 'Only the mobile rail is exposed.');
+      await planner.locator('a[href="#draft-form"]').first().press('Enter');
+      await page.waitForURL(url => url.hash === '#draft-form');
+      await assertCurrent(['#planner']);
+      await nav.getByRole('link', { name: 'Inbox', exact: true }).press('Enter');
+      await page.waitForURL(url => url.hash === '#inbox');
+      await assertCurrent(['#inbox']);
+      await nav.getByRole('link', { name: 'Connections', exact: true }).press('Enter');
+      await page.waitForURL(url => url.hash === '#canvas-connection');
+      await assertCurrent(['#canvas-connection']);
+      await page.goBack();
+      await page.waitForURL(url => url.hash === '#inbox');
+      await assertCurrent(['#inbox']);
+      await page.goBack();
+      await page.waitForURL(url => url.hash === '#draft-form');
+      await assertCurrent(['#planner']);
+      await page.goForward();
+      await page.waitForURL(url => url.hash === '#inbox');
+      await assertCurrent(['#inbox']);
+      await page.evaluate(() => { location.hash = '#offline-local-heading'; });
+      await page.waitForURL(url => url.hash === '#offline-local-heading');
+      await assertCurrent([]);
+      await nav.getByRole('link', { name: 'Today', exact: true }).press('Enter');
+      await page.waitForURL(url => url.hash === '#planner');
+      await assertCurrent(['#planner']);
+      // Native fragment navigation scrolled to Today. Measure the top chrome
+      // at the same scroll origin as the stock mobile geometry checks.
+      await page.evaluate(() => scrollTo({ top: 0, left: 0, behavior: 'instant' }));
+      assert.equal(await page.evaluate(() => scrollY), 0);
       await context.setOffline(true);
       await page.getByText('Browser offline', { exact: true }).waitFor();
       assert.equal(await retry.isVisible(), false);
       assert.ok((await metrics(page)).fits);
       await context.setOffline(false);
       await page.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
-      assert.ok((await metrics(page)).hits && (await metrics(page)).fits);
+      const reconnected = await metrics(page);
+      assert.ok(reconnected.hits && reconnected.fits, JSON.stringify(reconnected));
       assert.equal(await title.inputValue(), 'Synthetic unsaved mobile navigation draft');
       assert.equal(await page.evaluate(() => globalThis.mobileTopIO), 0);
       assert.deepEqual(requestHistory, [], 'Navigation, appearance disclosure and connectivity must not send requests.');
@@ -241,6 +296,7 @@ try {
       assert.equal(await nav.isVisible(), false);
       assert.equal(await owner.isVisible(), false);
       assert.equal(await skip.count(), 0, 'Lock removes the skip link from the accessible owner shell.');
+      assert.equal(await anyCurrent.count(), 0, 'Lock also clears current-location metadata.');
       assert.equal(await appearance.isVisible(), true);
       assert.equal(await title.inputValue(), '');
       assert.deepEqual(requestHistory, ['GET /api/health', 'GET /api/health'], 'Lock is still local.');
