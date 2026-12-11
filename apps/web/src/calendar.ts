@@ -4,7 +4,7 @@ import { calendarStorage } from './calendar-import-store.ts';
 import type { ImportedItem, SavedCalendar } from './calendar-import-store.ts';
 import type { PrepareCalendarDeadline } from './planner.ts';
 import { isLocalDay, localDay } from './planner-store.ts';
-import { temporaryCalendarConflict } from './study-slot.ts';
+import { temporaryAllDayDates, temporaryCalendarConflict } from './study-slot.ts';
 import type { ReviewedCalendarExclusion, TemporaryCalendarConflict } from './study-slot.ts';
 
 function label(time: CalendarTime): string {
@@ -25,7 +25,13 @@ function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd
     const li = document.createElement('li');
     const when = showPreviewEnd && item.when.kind === 'date' && item.allDayLastDate
       ? `${item.when.value} through ${item.allDayLastDate} (all day)` : label(item.when);
-    li.textContent = `${item.title} · ${item.kind === 'deadline' ? 'Due ' : ''}${when}`;
+    const allDay = avoid && temporaryAllDayDates(item, new Date());
+    const description = `${item.title} · ${item.kind === 'deadline' ? 'Due ' : ''}${when}`;
+    if (allDay) {
+      const summary = document.createElement('span');
+      summary.textContent = description;
+      li.append(summary);
+    } else li.textContent = description;
     if (showPreviewEnd && item.explicitUtcEnd) {
       const end = document.createElement('time');
       end.dateTime = item.explicitUtcEnd.value;
@@ -57,8 +63,10 @@ function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd
       });
       li.append(' · ', action);
     }
-    if (avoid && temporaryCalendarConflict(item, new Date())) {
-      for (const [target, label] of [['slot', 'Avoid in study slots'], ['week', 'Avoid in weekly preview']] as const) {
+    if (avoid) {
+      const choices = allDay ? [['week', 'Avoid all-day dates in weekly preview']] as const :
+        temporaryCalendarConflict(item, new Date()) ? [['slot', 'Avoid in study slots'], ['week', 'Avoid in weekly preview']] as const : [];
+      for (const [target, label] of choices) {
         const action = document.createElement('button');
         action.type = 'button';
         action.textContent = label;
@@ -810,21 +818,29 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
         const timing = { kind: item.kind, when: item.when,
           ...(item.explicitUtcEnd ? { explicitUtcEnd: item.explicitUtcEnd } : {}) };
         const interval = temporaryCalendarConflict(timing, new Date());
+        const dates = { kind: item.kind, when: item.when, allDayLastDate: item.allDayLastDate };
         if (target === 'slot') {
           if (!interval || !avoid(interval)) {
             status.textContent = 'This time cannot be used in the study-slot finder right now. Nothing was saved.';
           }
           return;
         }
+        const allDay = temporaryAllDayDates(dates, new Date());
         const isCurrent = (now: Date) => {
-          if (!interval || !currentSource()) return false;
+          if (!currentSource()) return false;
+          if (allDay) {
+            const live = temporaryAllDayDates(dates, now);
+            return live?.day === allDay.day && live.lastDay === allDay.lastDay;
+          }
+          if (!interval) return false;
           const live = temporaryCalendarConflict(timing, now);
           return !!live && live.day === interval.day && live.endDay === interval.endDay &&
             live.start === interval.start && live.end === interval.end;
         };
         const identity = weeklyIdentities.get(control) ?? {};
         weeklyIdentities.set(control, identity);
-        if (!interval || !avoidWeekly({ interval, isCurrent, source: weeklySource, identity })) {
+        const exclusion = allDay ?? interval;
+        if (!exclusion || !avoidWeekly({ interval: exclusion, isCurrent, source: weeklySource, identity })) {
           status.textContent = 'Could not add this time. The weekly preview keeps up to two exclusions. Nothing was saved.';
         }
       }));
