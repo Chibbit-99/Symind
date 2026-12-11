@@ -3980,7 +3980,8 @@ try {
     await from.fill('09:35');
     const oldPast = rows.getByRole('listitem').filter({ hasText: past });
     const detachedControls = await oldPast.getByRole('button').elementHandles();
-    assert.equal(detachedControls.length, 4);
+    assert.equal(await oldPast.getByRole('button', { name: `Prepare calendar file: ${past} · 2027-03-09 · 08:00–08:30`, exact: true }).count(), 1);
+    assert.equal(detachedControls.length, 5);
     await blockFilterContext.setOffline(true);
     await page.getByText('Browser offline', { exact: true }).waitFor();
     const requests = [];
@@ -4023,6 +4024,8 @@ try {
       }
       assert.equal(await edit.isVisible(), false);
       assert.equal(await copy.isVisible(), false);
+      assert.equal(await page.locator('#study-block-calendar-review').isVisible(), false);
+      assert.equal(await page.locator('#study-block-calendar-download').getAttribute('href'), null);
       assert.equal(await page.locator('#focus-time').textContent(), '25:00');
       assert.deepEqual(dialogs, []);
       assert.deepEqual(await rows.locator('.study-block-warning').allTextContents(), ['Overlaps ' + overlap, 'Overlaps ' + today]);
