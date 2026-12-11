@@ -11339,7 +11339,8 @@ try {
     const studyRows = { status: 200, json: { ...empty, deadlines: [
       { title: duplicate, due: { kind: 'date', value: '2027-03-12' }, sourceUrl: `${syntheticSource}-first` },
       { title: duplicate, due: { kind: 'date', value: '2027-03-13' }, sourceUrl: `${syntheticSource}-second` },
-      { title: 'Synthetic timed source', due: { kind: 'instant', value: '2027-03-13T00:10:00Z' }, sourceUrl: syntheticSource },
+      { title: 'Synthetic timed source', due: { kind: 'instant', value: '2027-03-12T09:40:01Z' }, sourceUrl: syntheticSource },
+      { title: 'Synthetic timed source', due: { kind: 'instant', value: '2027-03-12T09:40:00Z' }, sourceUrl: `${syntheticSource}-equal` },
       { title: 'Synthetic date without source', due: { kind: 'date', value: '2027-03-13' }, sourceUrl: null },
     ] } };
     await read(studyRows, 'Deadlines from the last successful Canvas sync.');
@@ -11351,7 +11352,18 @@ try {
     const secondPreview = secondRow.getByRole('button', previewNamed('2027-03-13'));
     const firstResult = firstRow.locator('[data-canvas-study-status]');
     const secondResult = secondRow.locator('[data-canvas-study-status]');
-    assert.equal(await list.locator('[data-canvas-study-preview]').count(), 2);
+    const timedNamed = instant => ({ name: `Preview study time: Synthetic timed source · Due ${instant}`, exact: true });
+    const timed = timedNamed('2027-03-12T09:40:01Z');
+    const equal = timedNamed('2027-03-12T09:40:00Z');
+    const timedRow = list.locator('li').filter({ has: todayPage.getByRole('button', timed) });
+    const equalRow = list.locator('li').filter({ has: todayPage.getByRole('button', equal) });
+    const timedPreview = timedRow.getByRole('button', timed);
+    const equalPreview = equalRow.getByRole('button', equal);
+    const timedResult = timedRow.locator('[data-canvas-study-status]');
+    const equalResult = equalRow.locator('[data-canvas-study-status]');
+    assert.equal(await list.locator('[data-canvas-study-preview]').count(), 4);
+    assert.equal(await timedRow.getByRole('link', { name: 'Open in Canvas' }).getAttribute('href'), syntheticSource);
+    assert.equal(await equalRow.getByRole('link', { name: 'Open in Canvas' }).getAttribute('href'), `${syntheticSource}-equal`);
     assert.equal(await firstRow.count(), 1);
     assert.equal(await secondRow.count(), 1);
     assert.equal(await firstRow.getByRole('link', { name: 'Open in Canvas' }).getAttribute('href'), `${syntheticSource}-first`);
@@ -11393,6 +11405,21 @@ try {
     await firstPreview.press('Enter');
     assert.match(await firstResult.textContent(), /^No 25-minute study time fits/);
     assert.equal(await secondResult.textContent(), '');
+    await timedPreview.press('Enter');
+    await assertFocused(timedPreview);
+    assert.match(await timedResult.textContent(), /2027-03-12 · 09:15–09:40 local time, before Canvas due time 2027-03-12T09:40:01Z/);
+    assert.match(await timedResult.textContent(), /Other calendars are not checked\. Nothing was saved\./);
+    await assertNarrowOwnerReflow(todayPage, [region, timedRow]);
+    assert.equal(await equalResult.textContent(), '');
+    await equalPreview.press('Enter');
+    assert.match(await equalResult.textContent(), /^No 25-minute study time fits.*09:40:00Z/);
+    assert.equal(await timedResult.textContent(), '');
+    await timedPreview.press('Enter');
+    await todayPage.clock.setSystemTime(new Date('2027-03-12T09:40:02Z'));
+    await firstPreview.focus();
+    assert.equal(await timedResult.textContent(), '', 'Exact timed Canvas cutoff clears the receipt without waiting for midnight.');
+    await timedPreview.press('Enter');
+    assert.match(await timedResult.textContent(), /^No 25-minute study time fits.*09:40:01Z/);
     await secondPreview.press('Enter');
     await todayPage.clock.setSystemTime(new Date('2027-03-13T00:00:02Z'));
     await firstPreview.focus();
@@ -11409,10 +11436,13 @@ try {
     await todayPage.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
     assert.equal(requests.length, beforePreviewRequests);
     const retiredPreview = await secondPreview.elementHandle();
-    assert.ok(retiredPreview);
+    const retiredTimed = await timedPreview.elementHandle();
+    assert.ok(retiredPreview && retiredTimed);
     await read({ status: 503, json: {} }, staleRows);
     assert.equal(await secondPreview.isDisabled(), true);
+    assert.equal(await timedPreview.isDisabled(), true);
     assert.equal(await secondResult.textContent(), '');
+    assert.equal(await timedResult.textContent(), '');
     const storage = await getStorage();
     const unavailable = { status: 503, json: {} };
     const syncedWithoutDeadlines = { status: 200, json: empty };
@@ -11527,6 +11557,8 @@ try {
     await assertOwnerPresentationCleared(todayPage);
     await retiredPreview.evaluate(button => button.click());
     await retiredPreview.dispose();
+    await retiredTimed.evaluate(button => button.click());
+    await retiredTimed.dispose();
     assert.equal(await todayPage.locator('[data-canvas-study-status]').count(), 0);
     assert.equal(await todayPage.locator('#today-canvas-status').textContent(), '');
     assert.equal(await freshness.textContent(), '');

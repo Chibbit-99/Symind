@@ -10,8 +10,8 @@ import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS, prepar
   studyBlockCalendarTimes } from './manual-deadline-ics.ts';
 import { nextStudyAction } from './next-study-action.ts';
 import { wireDeadlinePaste } from './deadline-paste.ts';
-import { wireDeadlinePrepPlan, wireManualStudyWeek, previewCanvasDateStudySlot, wireStudySlot } from './study-slot.ts';
-import type { CanvasDateStudyPreview, ReviewedCalendarExclusion, TemporaryCalendarConflict } from './study-slot.ts';
+import { wireDeadlinePrepPlan, wireManualStudyWeek, previewCanvasDateStudySlot, previewCanvasTimedStudySlot, wireStudySlot } from './study-slot.ts';
+import type { CanvasStudyPreview, ReviewedCalendarExclusion, TemporaryCalendarConflict } from './study-slot.ts';
 import { summarizeManualSubjects, wireSubjectShelf, wireSubjectsSummary } from './subjects-summary.ts';
 import { manualAgendaForWeek, wireWeeklyAgenda } from './weekly-agenda.ts';
 import type { AgendaHours } from './weekly-agenda.ts';
@@ -1851,7 +1851,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     return {
       show: (_visible: boolean) => {},
       prepareCalendarDeadline: (): 'unavailable' => 'unavailable',
-      previewCanvasDate: (): CanvasDateStudyPreview => ({ kind: 'unavailable' }),
+      previewCanvasDeadline: (): CanvasStudyPreview => ({ kind: 'unavailable' }),
       avoidCalendarEvent: (_interval: TemporaryCalendarConflict) => false,
       avoidWeeklyCalendarEvent: (_exclusion: ReviewedCalendarExclusion) => false,
       clearCalendarConflict: () => {},
@@ -3087,10 +3087,11 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   return {
     show,
     prepareCalendarDeadline,
-    previewCanvasDate(due: string, now: Date): CanvasDateStudyPreview {
+    previewCanvasDeadline(due: string | number, now: Date): CanvasStudyPreview {
       if (panel.hidden || opening || busy || !store || !agendaHours ||
           typeof agendaHours !== 'object' || !agendaBlocks || !canvasBlocksReady) return { kind: 'unavailable' };
-      return previewCanvasDateStudySlot(agendaHours, agendaBlocks, due, now);
+      return typeof due === 'number' ? previewCanvasTimedStudySlot(agendaHours, agendaBlocks, due, now) :
+        previewCanvasDateStudySlot(agendaHours, agendaBlocks, due, now);
     },
     avoidCalendarEvent(interval: TemporaryCalendarConflict) { return slot?.avoidCalendarEvent(interval) ?? false; },
     avoidWeeklyCalendarEvent(exclusion: ReviewedCalendarExclusion) { return manualWeek?.avoidCalendarEvent(exclusion) ?? false; },
