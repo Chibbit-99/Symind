@@ -256,13 +256,18 @@ try {
       await nav.getByRole('link', { name: 'Today', exact: true }).press('Enter');
       await page.waitForURL(url => url.hash === '#planner');
       await assertCurrent(['#planner']);
+      // Native fragment navigation scrolled to Today. Measure the top chrome
+      // at the same scroll origin as the stock mobile geometry checks.
+      await page.evaluate(() => scrollTo({ top: 0, left: 0, behavior: 'instant' }));
+      assert.equal(await page.evaluate(() => scrollY), 0);
       await context.setOffline(true);
       await page.getByText('Browser offline', { exact: true }).waitFor();
       assert.equal(await retry.isVisible(), false);
       assert.ok((await metrics(page)).fits);
       await context.setOffline(false);
       await page.getByText('Browser online; Worker not rechecked', { exact: true }).waitFor();
-      assert.ok((await metrics(page)).hits && (await metrics(page)).fits);
+      const reconnected = await metrics(page);
+      assert.ok(reconnected.hits && reconnected.fits, JSON.stringify(reconnected));
       assert.equal(await title.inputValue(), 'Synthetic unsaved mobile navigation draft');
       assert.equal(await page.evaluate(() => globalThis.mobileTopIO), 0);
       assert.deepEqual(requestHistory, [], 'Navigation, appearance disclosure and connectivity must not send requests.');
