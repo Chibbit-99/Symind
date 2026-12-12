@@ -8,6 +8,7 @@ export function wireAppearance() {
   const current = menu?.querySelector('#desk-theme-current');
   if (!menu || !trigger || !options || !current) return;
   const system = matchMedia('(prefers-color-scheme: dark)');
+  const compact = matchMedia('(max-width: 850px)');
   const hint = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   let theme: Theme = 'system';
 
@@ -38,6 +39,12 @@ export function wireAppearance() {
     event.preventDefault();
     show(false);
     trigger.focus();
+  });
+  menu.addEventListener('focusout', event => {
+    if (!compact.matches || options.hidden || (event.relatedTarget instanceof Node && menu.contains(event.relatedTarget))) return;
+    // The compact panel overlays the navigation below it. Leave focus on its
+    // native destination, but remove the panel so that destination is visible.
+    show(false);
   });
   system.addEventListener('change', paint);
   paint();
