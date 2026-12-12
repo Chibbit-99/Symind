@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 
 const origin = new URL(process.env.SYMIND_SMOKE_ORIGIN || 'http://127.0.0.1:8787');
@@ -497,17 +498,39 @@ try {
     await fill(false, true);
     await hintFirst.check();
     await button('Start review').press('Enter');
-    for (const choice of ['Needs practice', 'Got it', 'Needs practice']) {
+    const privateScratch = 'Synthetic private scratch not in missed export';
+    for (const [index, choice] of ['Needs practice', 'Got it', 'Needs practice'].entries()) {
+      if (index === 2) await typeScratch(privateScratch);
       await button('Reveal hint').press('Enter');
       await reveal.press('Enter');
+      if (index === 2) assert.equal(await comparison.textContent(), 'Your answer: ' + privateScratch);
       await button(choice).press('Enter');
     }
     await expectText(panel, 'Review complete. Got it: 1. Needs practice: 2.');
+    let focusedRoundDownloads = 0;
+    page.on('download', () => { focusedRoundDownloads++; });
+    const prepareFocusedCopy = button('Prepare missed cards file');
+    const downloadFocusedCopy = panel.getByRole('link', { name: 'Download missed cards JSON', exact: true });
+    await prepareFocusedCopy.press('Enter');
+    await downloadFocusedCopy.waitFor();
+    assert.equal(focusedRoundDownloads, 0, 'Preparing a Blob cannot be mistaken for a download.');
+    const [missedDownload] = await Promise.all([page.waitForEvent('download'), downloadFocusedCopy.press('Enter')]);
+    assert.equal(await missedDownload.failure(), null);
+    const savedMisses = await readFile(await missedDownload.path(), 'utf8');
+    assert.deepEqual(JSON.parse(savedMisses), { kind: 'symind-quick-review', version: 1,
+      cards: [0, 2].map(index => ({ prompt: prompts[index], answer: answers[index], hint: hints[index] })) });
+    assert.equal(savedMisses.includes(privateScratch), false);
+    assert.equal(focusedRoundDownloads, 1);
+    await prepareFocusedCopy.press('Enter');
+    const prepareOnlyUrl = await downloadFocusedCopy.getAttribute('href');
+    assert.ok(prepareOnlyUrl?.startsWith('blob:'));
+    assert.equal(focusedRoundDownloads, 1);
     await inspectMissed.press('Enter');
     const retryThree = missedInspection.getByRole('button', { name: 'Retry only card 3', exact: true });
     await retryThree.waitFor();
     assert.equal(await retryThree.getAttribute('aria-describedby'), 'quick-review-missed-inspection-help');
     assert.match(await missedInspectionDOM.textContent(), /replaces these results and discards the other retained misses/);
+    assert.match(await missedInspectionDOM.textContent(), /Prepare missed cards file, then Download missed cards JSON before retrying/);
     await retryThree.dispatchEvent('click');
     assert.equal(await missedInspection.isVisible(), true);
     await missedInspection.getByRole('button', { name: 'Show answer for missed card 3', exact: true }).press('Enter');
@@ -520,6 +543,10 @@ try {
     assert.equal(await prompt.textContent(), prompts[2]);
     assert.equal(await isFocused(prompt), true);
     assert.equal(await missedInspectionDOM.textContent(), '');
+    assert.equal(await downloadFocusedCopy.isVisible(), false);
+    assert.equal(await missedLink.getAttribute('href'), null);
+    assert.equal(await page.evaluate(url => globalThis.missedFixtureRevocations.includes(url), prepareOnlyUrl), true);
+    assert.equal(focusedRoundDownloads, 1, 'Retry must not save the prepared-only copy.');
     assert.equal(await answer.textContent(), '');
     assert.equal(await hint.textContent(), '');
     assert.equal(await reveal.isDisabled(), true);

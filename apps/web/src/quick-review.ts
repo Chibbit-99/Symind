@@ -632,7 +632,7 @@ export function wireQuickReview() {
     if (!completed || !missed.length) return;
     inspectedReview = completed;
     inspectionHelp.textContent = 'Retrying one card replaces these results and discards the other retained misses. ' +
-      'You can prepare a local copy first.';
+      'To keep them, choose Prepare missed cards file, then Download missed cards JSON before retrying.';
     inspectionRows.replaceChildren(...missed.map(entry => {
       const { card: { prompt, answer }, position } = entry;
       const row = document.createElement('li');
