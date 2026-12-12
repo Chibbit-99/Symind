@@ -18,12 +18,13 @@ const workerModules = [
   'scheduled-dispatch.ts', 'scheduler-gate.ts', 'school-day-goal.ts',
 ];
 const sharedModules = ['calendar.ts', 'contracts.ts', 'weekday-schedule.ts'];
+const webOnlySharedModules = ['connector-read.ts', 'connector-read-baseline.mts'];
 const publicFiles = [
   'index.html', 'style.css', '_headers', 'symind-sw.js', 'manifest.webmanifest',
   'icons/symind-192.png', 'icons/symind-512.png',
 ];
 const webModules = [
-  'appearance.ts', 'calendar-import-store.ts', 'calendar.ts', 'canvas-activity.ts', 'canvas-today.ts',
+  'appearance.ts', 'calendar-date-comparison.ts', 'calendar-import-store.ts', 'calendar.ts', 'canvas-activity.ts', 'canvas-today.ts',
   'canvas.ts', 'deadline-paste.ts', 'focus-timer.ts', 'goals.ts', 'inbox.ts', 'main.ts', 'manual-deadline-ics.ts', 'next-study-action.ts', 'owner-initial-fragment.ts', 'planner-store.ts', 'planner.ts', 'practice-target.ts', 'quick-review.ts', 'study-slot.ts', 'subjects-summary.ts', 'weekly-agenda.ts',
 ];
 
@@ -68,7 +69,9 @@ async function emittedFiles(root, path) {
     if (!safePart(entry.name)) throw new Error('Unexpected compiled web asset name.');
     const name = `${path}/${entry.name}`;
     if (entry.isDirectory()) files.push(...await emittedFiles(root, name));
-    else if (entry.isFile() && extname(entry.name) === '.js') files.push(name);
+    else if (entry.isFile() && (extname(entry.name) === '.js' || name === 'packages/shared/src/connector-read-baseline.mjs')) {
+      files.push(name);
+    }
     else throw new Error('Unexpected compiled web asset type.');
   }
   return files;
@@ -136,7 +139,7 @@ export async function packageWorkerZip(output, { sourceRoot = repository } = {})
     for (const name of [
       'tsconfig.json', 'tsconfig.web.json',
       ...webModules.map(file => `apps/web/src/${file}`),
-      ...sharedModules.map(file => `packages/shared/src/${file}`),
+      ...[...sharedModules, ...webOnlySharedModules].map(file => `packages/shared/src/${file}`),
     ]) {
       const staged = join(scratch, name);
       await mkdir(dirname(staged), { recursive: true });

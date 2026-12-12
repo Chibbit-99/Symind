@@ -5,6 +5,7 @@ import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { localWorkerConfig, maxZipBytes, packageWorkerZip, repository, wranglerVersion } from './package-worker-zip.mjs';
 
 if (process.platform !== 'linux') throw new Error('Run the extraction smoke on Linux with /usr/bin/unzip.');
@@ -193,6 +194,16 @@ async function runSmoke(root) {
   }
   assert.deepEqual(found.sort(), receipt.files);
   assert.deepEqual(JSON.parse(await readFile(join(unpack, 'wrangler.json'), 'utf8')), localWorkerConfig);
+  const dateComparisonModule = pathToFileURL(join(unpack, 'dist/public/apps/web/src/calendar-date-comparison.js'));
+  const { compareCalendarDeadlineDates } = await import(dateComparisonModule.href);
+  const calendarFixture = date => new TextEncoder().encode([
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VTODO', 'UID:synthetic-package-test',
+    'SUMMARY:Synthetic deadline', 'DUE;VALUE=DATE:' + date, 'END:VTODO', 'END:VCALENDAR', '',
+  ].join('\r\n'));
+  assert.deepEqual(await compareCalendarDeadlineDates(calendarFixture('20270403'), calendarFixture('20270405'),
+    '2027-04-01', '2027-04-07'), { kind: 'compared', matched: 1, moves: [
+    { title: 'Synthetic deadline', from: '2027-04-03', to: '2027-04-05' },
+  ] });
 
   const options = { cwd: unpack, timeout: 60_000, stdio: 'pipe', env, encoding: 'utf8' };
   const config = ['--config', join(unpack, 'wrangler.json'), '--persist-to', state];
@@ -235,6 +246,10 @@ async function runSmoke(root) {
     await sameBody(base, unpack, '/style.css', 'dist/public/style.css', /^text\/css/);
     await sameBody(base, unpack, '/apps/web/src/main.js', 'dist/public/apps/web/src/main.js', /javascript/);
     await sameBody(base, unpack, '/packages/shared/src/calendar.js', 'dist/public/packages/shared/src/calendar.js', /javascript/);
+    for (const asset of ['apps/web/src/calendar-date-comparison.js', 'packages/shared/src/connector-read.js',
+      'packages/shared/src/connector-read-baseline.mjs']) {
+      await sameBody(base, unpack, `/${asset}`, `dist/public/${asset}`, /javascript/);
+    }
     const notFound = await request('/api/not-a-real-route');
     assert.equal(notFound.status, 404);
     assert.deepEqual(await notFound.json(), { error: 'not_found' });

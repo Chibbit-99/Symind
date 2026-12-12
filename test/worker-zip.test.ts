@@ -113,7 +113,16 @@ test('Worker package rebuilds exact public assets and excludes ambient config, s
     assert.equal(bytes.readUInt32BE(16), size);
     assert.equal(bytes.readUInt32BE(20), size);
   }
-  assert.match(contents(files, 'dist/public/apps/web/src/main.js'), /isHealth/);
+  const main = contents(files, 'dist/public/apps/web/src/main.js');
+  assert.match(main, /isHealth/);
+  assert(main.includes("'./calendar-date-comparison.js'"));
+  const dateComparison = contents(files, 'dist/public/apps/web/src/calendar-date-comparison.js');
+  assert(dateComparison.includes("'../../../packages/shared/src/connector-read-baseline.mjs'"));
+  assert(dateComparison.includes("'../../../packages/shared/src/connector-read.js'"));
+  assert(files.has('dist/public/packages/shared/src/connector-read-baseline.mjs'));
+  assert(files.has('dist/public/packages/shared/src/connector-read.js'));
+  assert(!files.has('packages/shared/src/connector-read-baseline.mts'));
+  assert(!files.has('packages/shared/src/connector-read.ts'));
   assert(files.has('dist/public/packages/shared/src/calendar.js'));
   assert.match(contents(files, 'dist/public/apps/web/src/deadline-paste.js'), /export function parseManualDeadlinePaste/);
   const migrationNames = await readdir(join(repository, 'migrations'));
