@@ -316,7 +316,9 @@ export function previewManualStudyWeek(
 }
 
 type CanvasWeekDeadlines = CanvasToday['deadlines'];
-type CanvasWeekCandidate = { title: string; dueDate: string; href: string; order: number };
+type CanvasWeekCandidate = {
+  title: string; dueDate: string; dueValue: string; cutoff: number | null; href: string; order: number;
+};
 export type CanvasWeekPreview = { kind: 'unavailable' | 'insufficient' } |
   { kind: 'plan'; rows: { candidate: CanvasWeekCandidate; slot: ProposedSlot | null }[]; expiresAt: number };
 
@@ -331,11 +333,23 @@ export function canvasWeekCandidates(deadlines: CanvasWeekDeadlines, now: Date):
   for (const href of hrefs) if (href) counts.set(href, (counts.get(href) ?? 0) + 1);
   const today = localDay(now);
   const last = localDay(now, 6);
-  return deadlines.flatMap(({ title, due }, order) => {
+  return deadlines.flatMap<CanvasWeekCandidate>(({ title, due }, order) => {
     const href = hrefs[order];
-    return due.kind === 'date' && href && counts.get(href) === 1 && title.trim() && title.length <= 160 && !/\p{Cc}/u.test(title) &&
-      isLocalDay(due.value) && due.value > today && due.value <= last ? [{ title, dueDate: due.value, href, order }] : [];
-  }).sort((a, b) => a.dueDate < b.dueDate ? -1 : a.dueDate > b.dueDate ? 1 : a.order - b.order)
+    if (!href || counts.get(href) !== 1 || !title.trim() || title.length > 160 || /\p{Cc}/u.test(title)) return [];
+    const dueValue = due.value;
+    if (due.kind === 'date') {
+      return isLocalDay(dueValue) && dueValue > today && dueValue <= last
+        ? [{ title, dueDate: dueValue, dueValue, cutoff: null, href, order }] : [];
+    }
+    if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(dueValue)) return [];
+    const cutoff = Date.parse(dueValue);
+    if (!Number.isFinite(cutoff) || cutoff <= now.getTime() || new Date(cutoff).toISOString() !==
+        (dueValue.length === 20 ? dueValue.slice(0, -1) + '.000Z' : dueValue)) return [];
+    const dueDate = localDay(new Date(cutoff));
+    return dueDate >= today && dueDate <= last ? [{ title, dueDate, dueValue, cutoff, href, order }] : [];
+  }).sort((a, b) => a.dueDate < b.dueDate ? -1 : a.dueDate > b.dueDate ? 1 :
+    Number(a.cutoff !== null) - Number(b.cutoff !== null) ||
+    (a.cutoff ?? 0) - (b.cutoff ?? 0) || a.order - b.order)
     .slice(0, MAX_WEEK_DEADLINES);
 }
 
@@ -345,27 +359,32 @@ export function previewCanvasStudyWeek(
 ): CanvasWeekPreview {
   const candidates = canvasWeekCandidates(deadlines, now);
   if (candidates.length < 2) return { kind: 'insufficient' };
-  // Ephemeral ordinals preserve source order for ties. No source URLs or
-  // pseudo-identities are written to the manual planner.
-  const tasks = candidates.map(({ title, dueDate }, index) => ({
-    id: String(index).padStart(2, '0'), title, dueDate, subject: '', completed: false, snoozedUntil: null,
-  }));
+  if (blocks.length > MAX_STUDY_BLOCKS) return { kind: 'unavailable' };
   // Weekly results expire as the first session starts. Even at an exact
   // minute, do not produce a result that has already reached that boundary.
   const afterNow = new Date(now.getTime() + 1);
   const today = localDay(now);
   if (localDay(afterNow) !== today) return { kind: 'unavailable' };
-  const plan = previewManualStudyWeek(tasks, tasks.map(({ id }) => id), hours, blocks, 25, afterNow,
-    '', [], [], exclusion);
-  if (!plan || plan.length !== candidates.length) return { kind: 'unavailable' };
-  const slots = new Map(plan.map(({ task, slot }) => [task.id, slot]));
-  const rows = candidates.map((candidate, index) => ({
-    candidate, slot: slots.get(tasks[index]?.id ?? '') ?? null,
-  }));
+  const availableDates = Array.from({ length: 7 }, (_, offset) => localDay(now, offset));
+  const reserved = [...blocks];
+  const conflicts = exclusion ? [exclusion] : [];
+  const rows = candidates.map((candidate, index) => {
+    const { dueDate, cutoff } = candidate;
+    const last = cutoff === null ? availableDates.findLast(date => date < dueDate) : dueDate;
+    const choices = last ? scanStudySlots(hours, reserved, 25, last, afterNow, '', '', 1, undefined, conflicts,
+      cutoff === null ? undefined : { notBefore: afterNow.getTime(), before: cutoff }) : null;
+    const slot = choices?.kind === 'choices' ? choices.slots[0] ?? null : null;
+    if (slot) {
+      // Reserve the display-only session for this scan, never in the planner.
+      reserved.push({ id: `canvas-week-${index}`, title: '', day: slot.day, start: slot.start, end: slot.end });
+    }
+    return { candidate, slot };
+  });
   const tomorrow = localDay(now, 1);
   const nextDayOffset = new Date(`${tomorrow}T12:00:00`).getTimezoneOffset();
   let expiresAt = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
-  for (const { slot } of rows) {
+  for (const { candidate, slot } of rows) {
+    if (candidate.cutoff !== null) expiresAt = Math.min(expiresAt, candidate.cutoff);
     if (slot?.day !== today) continue;
     const start = checkedInstant(today, minutesOf(slot.start), nextDayOffset);
     if (start === null || start <= now.getTime()) return { kind: 'unavailable' };

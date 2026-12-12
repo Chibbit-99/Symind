@@ -649,7 +649,7 @@ test('Canvas timed previews honor browser-local dates, the missing DST hour and 
   });
 });
 
-test('Canvas weekly preview selects only distinct linked upcoming date-only records and caps them at five', () => {
+test('Canvas weekly preview caps distinct safely linked deadlines at five even with an ambiguous timed record', () => {
   const now = at('2027-03-12', '08:00:00');
   const entry = (suffix: string, value = '2027-03-13', kind: 'date' | 'instant' = 'date') =>
     ({ title: 'Synthetic identical title', due: { kind, value }, sourceUrl: 'https://example.invalid/' + suffix });
@@ -731,4 +731,56 @@ test('Canvas weekly preview optionally avoids one selected timed interval or all
   assert.deepEqual(allDay.rows.map(({ slot }) => slot?.day), ['2027-03-14', '2027-03-14']);
   assert.equal(allDay.expiresAt, at('2027-03-13').getTime());
   assert.deepEqual(busy, [block('09:00', '09:15', '2027-03-12')]);
+});
+
+test('Canvas weekly preview prioritizes exact UTC instants without changing date-only cutoffs or identities', () => {
+  const now = at('2027-03-12', '08:00:00');
+  const dueEqual = at('2027-03-12', '09:40:00');
+  const dueAfter = new Date(dueEqual.getTime() + 1);
+  const item = (id: string, value: string, kind: 'date' | 'instant' = 'instant') =>
+    ({ title: 'Synthetic same-title', due: { kind, value }, sourceUrl: 'https://example.invalid/' + id });
+  const later = item('later', '2027-03-13', 'date');
+  const mixed = [later,
+    item('fit', dueAfter.toISOString()), item('equal', dueEqual.toISOString().replace('.000Z', 'Z')),
+    item('expired', now.toISOString()), item('invalid', '2027-02-30T09:40:00Z'),
+    item('floating', '2027-03-12T09:40:00'), item('offset', '2027-03-12T09:40:00+00:00'),
+    item('outside', at('2027-03-19', '09:40:00').toISOString())];
+  const candidates = canvasWeekCandidates(mixed, now);
+  assert.deepEqual(candidates.map(({ href }) => href.split('/').at(-1)), ['equal', 'fit', 'later']);
+  const busy = [block('09:00', '09:15', '2027-03-12')];
+  const plan = previewCanvasStudyWeek(mixed, hours, busy, now);
+  if (plan.kind !== 'plan') assert.fail();
+  assert.deepEqual(plan.rows.map(({ slot }) => slot?.start), [undefined, '09:15', '09:40']);
+  assert.equal(plan.expiresAt, at('2027-03-12', '09:15:00').getTime());
+
+  const afterOpen = previewCanvasStudyWeek(mixed, { start: '10:00', end: '11:00' }, busy, now);
+  if (afterOpen.kind !== 'plan') assert.fail();
+  assert.deepEqual(afterOpen.rows.map(({ slot }) => slot?.start), [undefined, undefined, '10:00']);
+  assert.equal(afterOpen.expiresAt, dueEqual.getTime(), 'A no-fit deadline still expires at its exact due instant.');
+  assert.deepEqual(canvasWeekCandidates(mixed, dueEqual).map(({ href }) => href.split('/').at(-1)), ['fit', 'later']);
+  assert.deepEqual(canvasWeekCandidates(mixed, dueAfter).map(({ href }) => href.split('/').at(-1)), ['later']);
+  const tomorrowTimed = item('tomorrow-time', at('2027-03-13', '00:00:00').toISOString());
+  assert.deepEqual(canvasWeekCandidates([tomorrowTimed, later], now).map(({ href }) => href.split('/').at(-1)),
+    ['later', 'tomorrow-time'], 'Same-day date-only cutoffs precede any known time that day.');
+});
+
+test('Canvas weekly timed cutoffs require valid absolute end times through a DST jump or fold', () => {
+  const script = `
+    import assert from 'node:assert/strict';
+    import { previewCanvasStudyWeek } from ${JSON.stringify(new URL('../apps/web/src/study-slot.ts', import.meta.url).href)};
+    const prove = (now, opening, equal, beforeEnd) => {
+      const boundary = new Date(equal);
+      const deadlines = ['equal', 'fit'].map((id, index) => ({ title: 'Same title',
+        due: { kind: 'instant', value: new Date(boundary.getTime() + index).toISOString() },
+        sourceUrl: 'https://example.invalid/' + id }));
+      const plan = previewCanvasStudyWeek(deadlines, { start: opening, end: '04:00' }, [], new Date(now));
+      assert.equal(plan.kind, 'plan');
+      assert.deepEqual(plan.rows.map(({slot}) => slot?.start), [undefined, beforeEnd]);
+    };
+    prove('2027-03-14T09:45:00Z', '01:30', '2027-03-14T10:25:00Z', '03:00');
+    prove('2027-11-07T09:15:00Z', '00:30', '2027-11-07T10:25:00Z', '02:00');
+  `;
+  execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, TZ: 'America/Los_Angeles' }, timeout: 5000,
+  });
 });

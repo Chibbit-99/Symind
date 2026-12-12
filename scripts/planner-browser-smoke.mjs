@@ -11527,15 +11527,15 @@ try {
     await previewWeek.press('Enter');
     await assertFocused(previewWeek);
     const weeklyStatus = weekRegion.getByRole('status');
-    assert.match(await weeklyStatus.textContent(), /^4 of 5 date-only deadlines fit.*Other calendars and timed deadlines are not checked\. Nothing was saved\./);
+    assert.match(await weeklyStatus.textContent(), /^4 of 5 Canvas deadlines fit.*UTC.*Other calendars are not checked\. Nothing was saved\./);
     assert.equal(await getWeeklyRows().count(), 5);
-    assert.match(await getWeeklyRows().nth(0).textContent(), /09:15–09:40 local time/);
-    assert.match(await getWeeklyRows().nth(1).textContent(), /09:40–10:05 local time/);
-    assert.match(await getWeeklyRows().nth(2).textContent(), /10:05–10:30 local time/);
-    assert.match(await getWeeklyRows().nth(3).textContent(), /10:30–10:55 local time/);
-    assert.match(await getWeeklyRows().nth(4).textContent(), /No 25-minute slot before its due date/);
+    assert.match(await getWeeklyRows().nth(0).textContent(), /09:40:00Z \(UTC\).*No 25-minute slot before its due time/);
+    assert.match(await getWeeklyRows().nth(1).textContent(), /09:40:01Z \(UTC\).*09:15–09:40 local time/);
+    assert.match(await getWeeklyRows().nth(2).textContent(), /09:40–10:05 local time/);
+    assert.match(await getWeeklyRows().nth(3).textContent(), /10:05–10:30 local time/);
+    assert.match(await getWeeklyRows().nth(4).textContent(), /10:30–10:55 local time/);
     assert.deepEqual(await weeklySuggestions.getByRole('link').evaluateAll(links => links.map(link => link.href)),
-      [`${syntheticSource}-second`, ...[1, 2, 3, 4].map(i => `${syntheticSource}-weekly-${i}`)]);
+      [`${syntheticSource}-equal`, syntheticSource, `${syntheticSource}-second`, ...[1, 2].map(i => `${syntheticSource}-weekly-${i}`)]);
     await assertNarrowOwnerReflow(todayPage, [region, weekRegion, weeklySuggestions]);
     const firstWeekSource = getWeeklyRows().first().getByRole('link');
     await firstWeekSource.focus();
@@ -11547,8 +11547,9 @@ try {
     assert.equal(await weeklyStatus.textContent(), '');
     await assertFocused(previewWeek);
     await previewWeek.press('Enter');
-    assert.match(await weeklyStatus.textContent(), /^4 of 5 date-only deadlines fit/);
-    assert.match(await getWeeklyRows().nth(0).textContent(), /09:16–09:41 local time/);
+    assert.match(await weeklyStatus.textContent(), /^3 of 5 Canvas deadlines fit/);
+    assert.match(await getWeeklyRows().nth(1).textContent(), /09:40:01Z \(UTC\).*No 25-minute slot before its due time/);
+    assert.match(await getWeeklyRows().nth(2).textContent(), /09:16–09:41 local time/);
     assert.doesNotMatch(await weeklySuggestions.textContent(), /09:15–09:40/);
     await todayPage.getByText('No open, unsnoozed manual deadlines are due later in these seven local dates.',
       { exact: true }).waitFor();
@@ -11578,13 +11579,13 @@ try {
     await overlappingTime.press('Enter');
     assert.equal(await overlappingTime.getAttribute('aria-pressed'), 'true');
     assert.equal(await outsideTime.getAttribute('aria-pressed'), 'false');
-    assert.match(await weeklyStatus.textContent(), /^4 of 5 date-only deadlines fit/);
-    assert.match(await getWeeklyRows().nth(1).textContent(), /09:41–10:06 local time/);
+    assert.match(await weeklyStatus.textContent(), /^3 of 5 Canvas deadlines fit/);
+    assert.match(await getWeeklyRows().nth(3).textContent(), /09:41–10:06 local time/);
     await protectedWeek.press('Enter');
     await assertFocused(protectedWeek);
-    assert.match(await weeklyStatus.textContent(), /^2 of 5 date-only deadlines fit.*not complete calendar availability/);
-    assert.match(await getWeeklyRows().nth(0).textContent(), /09:16–09:41 local time/);
-    assert.match(await getWeeklyRows().nth(1).textContent(), /10:30–10:55 local time/);
+    assert.match(await weeklyStatus.textContent(), /^2 of 5 Canvas deadlines fit.*not complete calendar availability/);
+    assert.match(await getWeeklyRows().nth(2).textContent(), /09:16–09:41 local time/);
+    assert.match(await getWeeklyRows().nth(3).textContent(), /10:30–10:55 local time/);
     assert.doesNotMatch(await weeklySuggestions.textContent(), /09:41–10:06/);
     await assertNarrowOwnerReflow(todayPage, [weekRegion, weeklySuggestions]);
 
@@ -11593,13 +11594,13 @@ try {
     assert.equal(await overlappingTime.getAttribute('aria-pressed'), 'false');
     assert.equal(await weeklySuggestions.isVisible(), false, 'Changing the selected record revokes, not replans.');
     await protectedWeek.press('Enter');
-    assert.match(await weeklyStatus.textContent(), /^4 of 5 date-only deadlines fit/);
+    assert.match(await weeklyStatus.textContent(), /^3 of 5 Canvas deadlines fit/);
     await calendarWeek.getByRole('button', { name: 'Clear preview', exact: true }).press('Enter');
     assert.equal(await protectedWeek.isVisible(), false);
     assert.equal(await weeklySuggestions.isVisible(), false);
     assert.equal(await weeklyStatus.textContent(), '');
     await previewWeek.press('Enter');
-    assert.match(await weeklyStatus.textContent(), /^4 of 5 date-only deadlines fit.*Other calendars and timed deadlines are not checked/);
+    assert.match(await weeklyStatus.textContent(), /^3 of 5 Canvas deadlines fit.*Other calendars are not checked/);
     assert.equal(await todayPage.locator('#study-block-list li').count(), 1);
     assert.deepEqual(await studyDraftValues(), blankBlock);
     await todayPage.clock.setSystemTime(new Date('2027-03-13T00:00:02Z'));
