@@ -370,13 +370,13 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
   .desk-layout:has(#desk-nav:not([hidden])) .desk-owner { margin-inline: 14px; }
 }
 @media (max-width: 580px) {
-  .desk-topbar { flex-wrap: wrap; padding: 2px 14px; }
+  .desk-topbar { flex-wrap: wrap; padding: 2px 14px; column-gap: 4px; }
   .desk-topbar .brand {
     flex: 1 1 0; min-inline-size: min(100%, 8.25rem); gap: 8px; font-size: 1.08rem; line-height: 1.1;
   }
   .desk-topbar .brand-mark { flex: 0 0 40px; inline-size: 40px; block-size: 40px; }
   .desk-topbar .brand > :last-child { min-inline-size: 0; overflow-wrap: anywhere; }
-  .desk-topbar .brand small { margin-block-start: 3px; font-size: .73rem; line-height: 1.1; }
+  .desk-topbar .brand small { margin-block-start: 3px; font-size: .73rem; font-weight: 500; line-height: 1.1; }
   /* Keep status separate from the two actions. Longer states and enlarged text can reflow. */
   .desk-topbar-controls {
     flex: none; max-inline-size: min(100%, max(47vw, 9.125rem)); flex-direction: column;

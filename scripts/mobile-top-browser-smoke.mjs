@@ -21,7 +21,13 @@ const metrics = page => page.evaluate(() => {
   const appearance = document.querySelector('.desk-theme-button');
   const retry = document.querySelector('#service-recheck');
   const heading = document.querySelector('.desk-overview-heading h1');
+  const subtitle = header.querySelector('.brand small');
   const box = node => node.getBoundingClientRect();
+  const subtitleRange = document.createRange();
+  subtitleRange.selectNodeContents(subtitle);
+  const subtitleParts = [...subtitleRange.getClientRects()];
+  const subtitleBox = box(subtitle);
+  const headerBox = box(header);
   const textFits = node => {
     const rect = box(node);
     const range = document.createRange();
@@ -41,7 +47,11 @@ const metrics = page => page.evaluate(() => {
   const ink = luminance(getComputedStyle(badge).color);
   const bg = luminance(getComputedStyle(header).backgroundColor);
   return {
-    width: document.documentElement.scrollWidth, header: box(header).height, nav: box(nav).height,
+    width: document.documentElement.scrollWidth, header: headerBox.height, nav: box(nav).height,
+    subtitleText: subtitle.textContent, subtitleLines: new Set(subtitleParts.map(part => part.top)).size,
+    subtitleFits: subtitleParts.length > 0 && subtitleParts.every(part =>
+      part.left >= subtitleBox.left - 1 && part.right <= subtitleBox.right + 1 &&
+      part.top >= headerBox.top - 1 && part.bottom <= headerBox.bottom + 1),
     headingY: box(heading).top + scrollY, navRows: new Set(links.map(link => box(link).top)).size,
     sameActionRow: Math.abs(box(owner).top - box(appearance).top) <= 2 && box(owner).right <= box(appearance).left + 1,
     distinctStatus: box(badge).bottom <= box(owner).top && box(badge).bottom <= box(appearance).top,
@@ -178,9 +188,14 @@ try {
             JSON.stringify({ colorScheme, width, font, m }));
           assert.ok(m.sameActionRow && m.distinctStatus && m.hits && m.fits && m.actionHeights.every(h => h >= 32));
           assert.ok(m.statusContrast >= 4.5);
+          assert.ok(m.subtitleFits, JSON.stringify({ colorScheme, width, font, m }));
+          if (width === 390) {
+            assert.equal(m.subtitleText, 'Personal study workspace');
+            assert.equal(m.subtitleLines, 1, JSON.stringify({ colorScheme, width, font, m }));
+          }
         }
         const m = await layoutAt(320, 200, font);
-        assert.ok(m.width === 320 && m.distinctStatus && m.hits && m.fits && m.statusContrast >= 4.5,
+        assert.ok(m.width === 320 && m.subtitleFits && m.distinctStatus && m.hits && m.fits && m.statusContrast >= 4.5,
           JSON.stringify({ colorScheme, font, m }));
         await skipIntoWorkspace();
         await owner.focus();
