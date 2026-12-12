@@ -77,6 +77,9 @@ try {
     const hintFirst = panel.getByRole('checkbox', { name: 'Reveal the hint before the answer', exact: true });
     const optIntoUndo = panel.getByRole('checkbox', { name: 'Allow undo for the last rating', exact: true });
     const undoRating = button('Undo last rating');
+    const inspectMissed = button('Inspect missed cards');
+    const missedInspection = panel.getByRole('region', { name: 'Missed cards from this review', exact: true });
+    const missedInspectionDOM = panel.locator('#quick-review-missed-inspection');
     const draft = page.getByRole('form', { name: 'Add a manual deadline', exact: true }).getByLabel('Title', { exact: true });
     const fill = async (recallFirst, keepMissed = false) => {
       await input.fill(prompts.map((p, i) => p + ' | ' + answers[i]).join('\n'));
@@ -207,6 +210,25 @@ try {
     assert.equal(await comparison.textContent(), '');
     await button('Got it').press('Enter');
     await expectText(panel, 'Review complete. Got it: 2. Needs practice: 1.');
+    await inspectMissed.press('Enter');
+    await missedInspection.waitFor();
+    await missedInspection.getByRole('button', { name: 'Show answer for missed card 2', exact: true }).press('Enter');
+    assert.equal(await panel.locator('#quick-review-missed-answer-2').textContent(), answers[1]);
+    const backToReview = await page.evaluate(() => location.hash);
+    assert.notEqual(backToReview, '#activity');
+    await page.locator('#desk-nav a[href="#activity"]').press('Enter');
+    await page.waitForURL(url => url.hash === '#activity');
+    // URL changes can be observed before the browser delivers hashchange.
+    await page.waitForFunction(() => {
+      const inspection = document.getElementById('quick-review-missed-inspection');
+      return inspection?.hidden === true && inspection.textContent === '';
+    });
+    assert.equal(await inspectMissed.getAttribute('aria-expanded'), 'false');
+    assert.equal(await missedInspection.isVisible(), false);
+    assert.equal(await missedInspectionDOM.textContent(), '');
+    await page.goBack({ waitUntil: 'commit' });
+    await page.waitForURL(url => url.hash === backToReview);
+    assert.equal(await missedInspection.isVisible(), false, 'Navigation is not implicit consent to reopen missed content.');
     await button('Prepare missed cards file').press('Enter');
     const missedCopy = await page.evaluate(async () => Promise.all(globalThis.missedFixtureFiles));
     assert.deepEqual(missedCopy.map(JSON.parse), [
@@ -423,6 +445,28 @@ try {
     await reveal.press('Enter');
     await button('Needs practice').press('Enter');
     await expectText(panel, 'Review complete. Got it: 1. Needs practice: 2. Undo last rating is available.');
+    assert.equal(await missedInspectionDOM.textContent(), '');
+    await inspectMissed.dispatchEvent('click');
+    assert.equal(await missedInspection.isVisible(), false);
+    await fit(inspectMissed);
+    await inspectMissed.press('Enter');
+    assert.equal(await inspectMissed.getAttribute('aria-expanded'), 'true');
+    assert.deepEqual(await missedInspection.getByRole('listitem').evaluateAll(rows =>
+      rows.map(row => [row.value, row.querySelector('p').textContent])), [[2, prompts[1]], [3, prompts[2]]]);
+    assert.doesNotMatch(await missedInspectionDOM.textContent(), /Private fixture (?:answer|hint)|Synthetic previous attempt/);
+    const missedTwo = missedInspection.getByRole('button', { name: 'Show answer for missed card 2', exact: true });
+    const missedThree = missedInspection.getByRole('button', { name: 'Show answer for missed card 3', exact: true });
+    await missedTwo.dispatchEvent('click');
+    assert.equal(await panel.locator('#quick-review-missed-answer-2').textContent(), '');
+    await page.keyboard.press('Tab');
+    assert.equal(await isFocused(missedTwo), true);
+    await fit(missedTwo);
+    await page.keyboard.press('Enter');
+    assert.equal(await panel.locator('#quick-review-missed-answer-2').textContent(), answers[1]);
+    assert.equal(await panel.locator('#quick-review-missed-answer-3').textContent(), '');
+    await missedThree.press('Enter');
+    assert.equal(await panel.locator('#quick-review-missed-answer-2').textContent(), '');
+    assert.equal(await panel.locator('#quick-review-missed-answer-3').textContent(), answers[2]);
     await button('Prepare missed cards file').press('Enter');
     const missedLink = panel.locator('#quick-review-missed-download');
     const obsoleteUrl = await missedLink.getAttribute('href');
@@ -432,6 +476,8 @@ try {
     assert.equal(await answer.textContent(), answers[2]);
     assert.equal(await missedLink.getAttribute('href'), null);
     assert.equal(await missedLink.isVisible(), false);
+    assert.equal(await missedInspection.isVisible(), false, 'Undo retires the inspected completed-round snapshot.');
+    assert.equal(await missedInspectionDOM.textContent(), '');
     assert.equal(await page.evaluate(url => globalThis.missedFixtureRevocations.includes(url), obsoleteUrl), true);
     await button('Got it').press('Enter');
     await expectText(panel, 'Review complete. Got it: 2. Needs practice: 1. Undo last rating is available.');
@@ -443,6 +489,8 @@ try {
     await expectText(panel, 'Review complete. Got it: 0. Needs practice: 1.');
     assert.equal(await undoRating.count(), 0);
     assert.equal(await button('Retry missed cards').isVisible(), false);
+    assert.equal(await inspectMissed.isVisible(), false);
+    assert.equal(await missedInspectionDOM.textContent(), '');
     await button('Start over').press('Enter');
     assert.equal(await optIntoUndo.isChecked(), false);
 
@@ -498,7 +546,7 @@ try {
     assert.equal(errors, 0);
     await context.close();
   }
-  console.log('Offline Quick Review: typed comparison, silent Previous and pre-feedback Revisit, native 320px/200% keyboard and pointer, no early answer or scoring, scratch cleared on navigation/card/lock, unchanged missed-card export, zero additional I/O.');
+  console.log('Offline Quick Review: typed comparison, silent Previous and pre-feedback Revisit, native 320px/200% keyboard and pointer, no early answer or scoring, scratch cleared on navigation/card/lock, opt-in missed-card inspection and unchanged export, zero additional I/O.');
 } finally {
   await browser.close();
 }
