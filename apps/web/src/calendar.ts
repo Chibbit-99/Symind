@@ -4,7 +4,7 @@ import { calendarStorage } from './calendar-import-store.ts';
 import type { ImportedItem, SavedCalendar } from './calendar-import-store.ts';
 import type { PrepareCalendarDeadline } from './planner.ts';
 import { isLocalDay, localDay } from './planner-store.ts';
-import { temporaryAllDayDates, temporaryCalendarConflict } from './study-slot.ts';
+import { MAX_WEEK_CALENDAR_EXCLUSIONS, temporaryAllDayDates, temporaryCalendarConflict } from './study-slot.ts';
 import type { ReviewedCalendarExclusion, TemporaryCalendarConflict } from './study-slot.ts';
 
 function label(time: CalendarTime): string {
@@ -434,7 +434,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   if (!section || !input || !status || !list || !save || !clear || !compare || !comparison || !remove || !review || !confirmRemoval ||
     !cancelRemoval || !savedMeta || !savedItems || !storageStatus || !reviewSaved ||
     !retention || !retentionDates || !useRange || !first || !last || !reviewRange || !retentionStatus) {
-    return { show: (_visible: boolean) => {}, currentCanvasWeekExclusion: (_now: Date) => null };
+    return { show: (_visible: boolean) => {}, currentCanvasWeekExclusions: (_now: Date): readonly ReviewedCalendarExclusion[] => [] };
   }
 
   const findTools = document.createElement('div');
@@ -480,21 +480,23 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     closeComparison();
   };
   type CanvasSelection = { control: HTMLButtonElement; exclusion: ReviewedCalendarExclusion };
-  let canvasSelection: CanvasSelection | null = null;
-  const setCanvasSelection = (next: CanvasSelection | null) => {
-    if (canvasSelection === next) return;
-    canvasSelection?.control.setAttribute('aria-pressed', 'false');
-    canvasSelection = next;
-    next?.control.setAttribute('aria-pressed', 'true');
+  let canvasSelections: readonly CanvasSelection[] = [];
+  let canvasExclusions: readonly ReviewedCalendarExclusion[] = [];
+  const setCanvasSelections = (next: readonly CanvasSelection[]) => {
+    if (canvasSelections.length === next.length && canvasSelections.every((item, index) => item === next[index])) return;
+    for (const item of canvasSelections) if (!next.includes(item)) item.control.setAttribute('aria-pressed', 'false');
+    for (const item of next) item.control.setAttribute('aria-pressed', 'true');
+    canvasSelections = next;
+    canvasExclusions = next.map(item => item.exclusion);
     document.dispatchEvent(new Event('symind-canvas-week-calendar'));
   };
-  const currentCanvasWeekExclusion = (now: Date) =>
-    canvasSelection?.exclusion.isCurrent(now) ? canvasSelection.exclusion : null;
-  document.addEventListener('focusin', () => {
-    if (canvasSelection && !currentCanvasWeekExclusion(new Date())) setCanvasSelection(null);
-  });
+  const currentCanvasWeekExclusions = (now: Date) =>
+    canvasExclusions.every(item => item.isCurrent(now)) ? canvasExclusions : [];
+  const pruneCanvasSelections = (now: Date) =>
+    setCanvasSelections(canvasSelections.filter(item => item.exclusion.isCurrent(now)));
+  document.addEventListener('focusin', () => pruneCanvasSelections(new Date()));
   const resetPreview = () => {
-    setCanvasSelection(null);
+    setCanvasSelections([]);
     clearRangeReview();
     useRange.checked = false;
     first.value = last.value = '';
@@ -865,12 +867,19 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
         weeklyIdentities.set(control, identity);
         const exclusion = allDay ?? interval;
         if (target === 'canvas-week') {
-          if (canvasSelection?.control === control) {
-            setCanvasSelection(null);
+          const now = new Date();
+          pruneCanvasSelections(now);
+          if (canvasSelections.some(item => item.control === control)) {
+            setCanvasSelections(canvasSelections.filter(item => item.control !== control));
             status.textContent = 'Temporary calendar time removed from Canvas week. Nothing was saved.';
-          } else if (exclusion && isCurrent(new Date())) {
-            setCanvasSelection({ control, exclusion: { interval: exclusion, isCurrent, source: weeklySource, identity } });
-            status.textContent = 'One temporary calendar time is ready for Canvas week. Nothing was saved.';
+          } else if (exclusion && isCurrent(now)) {
+            if (canvasSelections.length >= MAX_WEEK_CALENDAR_EXCLUSIONS) {
+              status.textContent = 'Canvas week keeps up to two calendar times. Remove one before choosing another. Nothing was saved.';
+            } else {
+              setCanvasSelections([...canvasSelections, { control,
+                exclusion: { interval: exclusion, isCurrent, source: weeklySource, identity } }]);
+              status.textContent = `${canvasSelections.length} temporary calendar time(s) ready for Canvas week. Nothing was saved.`;
+            }
           } else {
             status.textContent = 'This time is no longer current. Nothing was set aside or saved.';
           }
@@ -1069,5 +1078,5 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     controls();
     if (visible) void store(db => db.read(), '');
   };
-  return { show, currentCanvasWeekExclusion };
+  return { show, currentCanvasWeekExclusions };
 }

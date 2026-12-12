@@ -11,7 +11,7 @@ import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS, prepar
   studyBlockCalendarTimes } from './manual-deadline-ics.ts';
 import { nextStudyAction, remainingBlockFocusMinutes } from './next-study-action.ts';
 import { wireDeadlinePaste } from './deadline-paste.ts';
-import { wireDeadlinePrepPlan, wireManualStudyWeek, previewCanvasDateStudySlot, previewCanvasTimedStudySlot, previewCanvasStudyWeek, wireStudySlot } from './study-slot.ts';
+import { MAX_WEEK_CALENDAR_EXCLUSIONS, wireDeadlinePrepPlan, wireManualStudyWeek, previewCanvasDateStudySlot, previewCanvasTimedStudySlot, previewCanvasStudyWeek, wireStudySlot } from './study-slot.ts';
 import type { CanvasStudyPreview, CanvasWeekPreview, ReviewedCalendarExclusion, TemporaryCalendarConflict } from './study-slot.ts';
 import { summarizeManualSubjects, wireSubjectShelf, wireSubjectsSummary } from './subjects-summary.ts';
 import { manualAgendaForWeek, wireWeeklyAgenda } from './weekly-agenda.ts';
@@ -3169,11 +3169,13 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
         previewCanvasDateStudySlot(agendaHours, agendaBlocks, due, now);
     },
     previewCanvasWeek(deadlines: CanvasToday['deadlines'], now: Date,
-      exclusion?: ReviewedCalendarExclusion): CanvasWeekPreview {
+      exclusions: readonly ReviewedCalendarExclusion[] = []): CanvasWeekPreview {
       if (panel.hidden || opening || busy || !store || !agendaHours ||
           typeof agendaHours !== 'object' || !agendaBlocks || !canvasBlocksReady) return { kind: 'unavailable' };
-      if (exclusion && !exclusion.isCurrent(now)) return { kind: 'unavailable' };
-      return previewCanvasStudyWeek(deadlines, agendaHours, agendaBlocks, now, exclusion?.interval);
+      if (exclusions.length > MAX_WEEK_CALENDAR_EXCLUSIONS ||
+          new Set(exclusions.map(value => value.identity)).size !== exclusions.length ||
+          exclusions.some(value => value.source !== exclusions[0]?.source || !value.isCurrent(now))) return { kind: 'unavailable' };
+      return previewCanvasStudyWeek(deadlines, agendaHours, agendaBlocks, now, exclusions.map(value => value.interval));
     },
     avoidCalendarEvent(interval: TemporaryCalendarConflict) { return slot?.avoidCalendarEvent(interval) ?? false; },
     avoidWeeklyCalendarEvent(exclusion: ReviewedCalendarExclusion) { return manualWeek?.avoidCalendarEvent(exclusion) ?? false; },
