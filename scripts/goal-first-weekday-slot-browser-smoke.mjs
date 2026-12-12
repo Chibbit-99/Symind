@@ -109,13 +109,24 @@ async function witness(colorScheme) {
   await page.clock.setFixedTime(new Date('2027-03-15T11:45:00Z'));
   assert.equal(await displayed.getAttribute('datetime'), '2027-03-15T11:45:00.000Z');
   await sameInstant('2027-03-15T11:45:00.000Z', /Monday.*11:45\s*AM/);
-  await cancel.press('Enter');
-  await noDeviceSlot();
-  assert.equal(await displayed.count(), 0);
-  assert.equal(await slot.textContent(), '');
-  assert.equal(await startReview.evaluate(node => node === document.activeElement), true);
-  assert.equal(await time.inputValue(), '07:45');
-  assert.equal(await zone.inputValue(), 'America/New_York');
+  const refuseChangedSlot = async () => {
+    await confirm.press('Enter');
+    await goals.getByText('The first future weekday slot changed. Review the schedule again before saving.',
+      { exact: true }).waitFor();
+    assert.equal(await review.isVisible(), false);
+    await noDeviceSlot();
+    assert.equal(await displayed.count(), 0);
+    assert.equal(await slot.textContent(), '');
+    assert.equal(await startReview.evaluate(node => node === document.activeElement), true);
+    assert.deepEqual([await time.inputValue(), await zone.inputValue()], ['07:45', 'America/New_York']);
+    assert.deepEqual(requests, []);
+  };
+  await refuseChangedSlot(); // Equality at the old slot already means it is not in the future.
+  await first('2027-03-16T11:45:00.000Z', 'Tuesday');
+  await page.clock.setFixedTime(new Date('2027-03-15T11:44:59.999Z'));
+  assert.equal(await displayed.getAttribute('datetime'), '2027-03-16T11:45:00.000Z');
+  await refuseChangedSlot(); // A backwards clock adjustment changed the next slot too.
+  await page.clock.setFixedTime(new Date('2027-03-15T11:45:00Z'));
   await first('2027-03-16T11:45:00.000Z', 'Tuesday');
 
   // Bypass input events to verify the existing confirm-time stale draft guard.

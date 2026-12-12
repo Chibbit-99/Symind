@@ -1,11 +1,19 @@
 import { nextWeekdayOccurrence, weekdaySchedule } from '../../../packages/shared/src/weekday-schedule.ts';
+import type { WeekdaySchedule } from '../../../packages/shared/src/weekday-schedule.ts';
 
 const path = '/api/owner/goals/school-day';
 const goalReviewHeader = 'X-Symind-Goal-Review';
 type Goal = { localTime: string; timeZone: string; status: 'active' | 'paused'; nextRunAt: number | null };
 type State = { sourceReady: boolean; dispatchEnabled: boolean; goal: Goal | null };
 type Save = { action: 'save'; localTime: string; timeZone: string };
-type Review = { change: Readonly<Save>; state: State; rawZone: string; version: string };
+type Review = {
+  change: Readonly<Save>;
+  state: State;
+  rawZone: string;
+  version: string;
+  schedule: Readonly<WeekdaySchedule>;
+  firstSlot: number | null;
+};
 const saveLabel = (goal: Goal | null | undefined) =>
   goal?.status === 'paused' ? 'Resume weekday schedule' :
     goal?.status === 'active' ? 'Update weekday schedule' : 'Arm weekday schedule';
@@ -283,11 +291,11 @@ export function wireGoals() {
       return;
     }
     unchanged.remove();
-    review = { change, state: last, rawZone, version: reviewVersion };
+    const next = nextWeekdayOccurrence(Date.now(), interpreted);
+    review = { change, state: last, rawZone, version: reviewVersion, schedule: interpreted, firstSlot: next };
     const zone = interpreted.timeZone === change.timeZone ? interpreted.timeZone :
       `${interpreted.timeZone} (entered as ${change.timeZone})`;
     reviewedSchedule.textContent = `Monday to Friday at ${interpreted.localTime} in ${zone}. School holidays are not skipped.`;
-    const next = nextWeekdayOccurrence(Date.now(), interpreted);
     if (next === null) {
       firstSlot.textContent = 'A future weekday slot could not be calculated on this device.';
     } else {
@@ -342,6 +350,14 @@ export function wireGoals() {
       dismissForEdit();
       if (!submit.disabled && !fields.disabled) submit.focus();
       else panel.focus();
+      return;
+    }
+    // The preview is deliberately frozen on screen. Recheck only on Confirm:
+    // a passed slot or clock adjustment must not silently change what was reviewed.
+    if (nextWeekdayOccurrence(Date.now(), shown.schedule) !== shown.firstSlot) {
+      clearReview(false);
+      status.textContent = 'The first future weekday slot changed. Review the schedule again before saving.';
+      submit.focus();
       return;
     }
     void request(shown.change, shown.version);
