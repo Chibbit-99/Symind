@@ -1,9 +1,9 @@
 import {
-  DeadlineReviewConflict, inspectManualPlannerCopy, isLocalDay, localDay, MAX_DEADLINES_FROM_COPY, MAX_DRAFTS, MAX_MANUAL_PLANNER_COPY_BYTES, MAX_STUDY_BLOCKS,
+  DeadlineReviewConflict, inspectManualPlannerCopy, isLocalDay, localDay, MAX_DEADLINES_FROM_COPY, MAX_DRAFTS, MAX_MANUAL_PLANNER_COPY_BYTES, MAX_STUDY_BLOCKS, MAX_STUDY_BLOCKS_FROM_COPY,
   openDraftStore, openManualPlannerRestoreReview, orderedStudyBlocks, overlappingStudyBlocks, tasksForView, validateSubjectRename, weeklyStudyBlockCopyDates,
 } from './planner-store.ts';
 import type { ManualRestoreDestination } from './planner-store.ts';
-import type { DraftChange, DraftDetails, DraftTask, ReviewedSubjectRename, StudyBlock, StudyBlockChange, StudyHours } from './planner-store.ts';
+import type { DraftChange, DraftDetails, DraftTask, ReviewedSubjectRename, StudyBlock, StudyBlockChange, StudyBlockDetails, StudyHours } from './planner-store.ts';
 import type { SavedFileDeadlineScope } from './calendar.ts';
 import type { CanvasToday } from '../../../packages/shared/src/contracts.ts';
 import { MAX_FOCUS_MINUTES } from './focus-timer.ts';
@@ -1322,7 +1322,8 @@ function wirePlannerCopyDetails(
 
 function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlines,
   prepareBlock: (block: ManualPlannerInspection['blocks'][number]) => string,
-  prepareHours: (hours: StudyHours) => string) {
+  prepareHours: (hours: StudyHours) => string,
+  appendBlocks: (rows: readonly StudyBlockDetails[], mayWrite: () => boolean) => Promise<{ added: boolean; message: string }>) {
   const chooser = panel.querySelector<HTMLInputElement>('#manual-planner-inspect-file');
   const dismiss = panel.querySelector<HTMLButtonElement>('#manual-planner-inspect-clear');
   const status = panel.querySelector<HTMLElement>('#manual-planner-inspect-status');
@@ -1349,6 +1350,28 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
   blockTools.setAttribute('aria-label', 'Study block preview pages');
   blockTools.hidden = true;
   blockSummary.after(blockTools);
+  const blockRecovery = document.createElement('div');
+  blockRecovery.hidden = true;
+  const blockSelectionStatus = document.createElement('p');
+  blockSelectionStatus.setAttribute('aria-live', 'polite');
+  const reviewBlocks = document.createElement('button');
+  reviewBlocks.type = 'button';
+  reviewBlocks.textContent = 'Review selected study blocks';
+  const blockReviewPanel = document.createElement('section');
+  blockReviewPanel.setAttribute('aria-label', 'Review new local study blocks');
+  blockReviewPanel.hidden = true;
+  const blockReviewHelp = document.createElement('p');
+  blockReviewHelp.textContent = 'These are new blocks with new local IDs. A duplicate or overlap prevents the whole selection from being added.';
+  const blockReviewRows = document.createElement('ul');
+  const cancelBlocks = document.createElement('button');
+  cancelBlocks.type = 'button';
+  cancelBlocks.textContent = 'Cancel study block recovery';
+  const confirmBlocks = document.createElement('button');
+  confirmBlocks.type = 'button';
+  confirmBlocks.textContent = 'Add reviewed study blocks';
+  blockReviewPanel.append(blockReviewHelp, blockReviewRows, cancelBlocks, ' ', confirmBlocks);
+  blockRecovery.append(blockSelectionStatus, reviewBlocks, blockReviewPanel);
+  blockTools.after(blockRecovery);
   const deadlineTools = document.createElement('div');
   deadlineTools.setAttribute('role', 'group');
   deadlineTools.setAttribute('aria-label', 'Deadline preview pages');
@@ -1362,6 +1385,24 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
   let picks: { ordinal: number; checked: HTMLInputElement; details: DraftDetails }[] = [];
   let otherPages = new Map<number, DraftDetails>();
   let reviewed: DraftDetails[] | null = null;
+  const pickedBlocks = new Map<number, StudyBlockDetails>();
+  let blockButtons: { ordinal: number; button: HTMLButtonElement }[] = [];
+  let reviewedBlocks: readonly StudyBlockDetails[] | null = null;
+  const describeBlock = ({ title, day, start, end }: StudyBlockDetails) => `${title} · ${day} · ${start}–${end}`;
+  const selectedBlocks = () => [...pickedBlocks].sort(([a], [b]) => a - b).map(([, block]) => block);
+  const blockAvailable = () => !panel.hidden && !result.hidden && !blockRecovery.hidden && !document.hidden;
+  const refreshBlockSelection = () => {
+    const locked = sending || reviewed !== null || reviewedBlocks !== null;
+    reviewBlocks.disabled = locked || pickedBlocks.size === 0;
+    confirmBlocks.disabled = cancelBlocks.disabled = sending || reviewedBlocks === null;
+    for (const { ordinal, button } of blockButtons) {
+      const selected = pickedBlocks.has(ordinal);
+      button.disabled = locked;
+      button.setAttribute('aria-pressed', String(selected));
+    }
+    const text = `${pickedBlocks.size} of ${MAX_STUDY_BLOCKS_FROM_COPY} study blocks selected for recovery. Nothing was saved.`;
+    if (!blockRecovery.hidden && blockSelectionStatus.textContent !== text) blockSelectionStatus.textContent = text;
+  };
   // The ordinal belongs only to this loaded copy, never to a title or an ID
   // in the destination. Preserve selections on pages no longer visible.
   const selectedRows = () => {
@@ -1376,12 +1417,17 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
   const available = () => !panel.hidden && !result.hidden && !selection.hidden && document.visibilityState === 'visible';
   const updateSelection = () => {
     const count = selected().length;
-    preview.disabled = sending || count < 1 || count > MAX_DEADLINES_FROM_COPY;
+    preview.disabled = sending || reviewedBlocks !== null || count < 1 || count > MAX_DEADLINES_FROM_COPY;
+    refreshBlockSelection();
   };
   const clearReview = () => {
     reviewed = null;
+    reviewedBlocks = null;
     reviewPanel.hidden = true;
     reviewedRows.replaceChildren();
+    blockReviewPanel.hidden = true;
+    blockReviewRows.replaceChildren();
+    updateSelection();
     confirm.disabled = true;
     cancel.disabled = true;
     updateBlockTools();
@@ -1414,6 +1460,10 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
     blockTools.hidden = true;
     blockTools.className = '';
     blockTools.replaceChildren();
+    blockRecovery.hidden = true;
+    pickedBlocks.clear();
+    blockButtons = [];
+    blockSelectionStatus.textContent = '';
     blockSummary.removeAttribute('aria-live');
     blockSummary.removeAttribute('tabindex');
     updateBlockTools = () => {};
@@ -1454,13 +1504,14 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
         draft.textContent = 'Copy hours to planner form';
         draft.setAttribute('aria-describedby', hoursSummary.id);
         draft.addEventListener('click', event => {
-          if (!event.isTrusted || current !== generation || sending || reviewed || panel.hidden || result.hidden ||
+          if (!event.isTrusted || current !== generation || sending || reviewed || reviewedBlocks || panel.hidden || result.hidden ||
               document.visibilityState !== 'visible' || !hoursAction.contains(draft) || draft.closest('[hidden], [inert]')) return;
           status.textContent = prepareHours(hours);
         });
         hoursAction.append(draft);
       }
       const bindBlockRows = (page: typeof blockPage, rows: HTMLLIElement[]) => {
+        blockButtons = [];
         page.copy.blocks.forEach((block, index) => {
           const row = rows[index];
           if (!row) return;
@@ -1469,14 +1520,34 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
           draft.textContent = 'Copy to new block draft';
           draft.setAttribute('aria-label', `Copy to new block draft: ${block.title} · ${block.day} · ${block.start}–${block.end}`);
           draft.addEventListener('click', event => {
-            if (!event.isTrusted || current !== generation || blockPage !== page || sending || reviewed ||
+            if (!event.isTrusted || current !== generation || blockPage !== page || sending || reviewed || reviewedBlocks ||
                 panel.hidden || result.hidden || document.visibilityState !== 'visible' ||
                 !result.contains(draft) || draft.closest('[hidden], [inert]')) return;
             status.textContent = prepareBlock(block);
           });
-          row.append(' · ', draft);
+          const pick = document.createElement('button');
+          pick.type = 'button';
+          pick.textContent = 'Select block for recovery';
+          pick.setAttribute('aria-label', `Select block for recovery: ${describeBlock(block)}`);
+          const ordinal = page.offset + index;
+          blockButtons.push({ ordinal, button: pick });
+          pick.addEventListener('click', event => {
+            if (!event.isTrusted || current !== generation || blockPage !== page || sending || reviewed || reviewedBlocks ||
+                !blockAvailable() || !result.contains(pick) || pick.closest('[hidden], [inert]')) return;
+            if (!pickedBlocks.delete(ordinal)) {
+              if (pickedBlocks.size === MAX_STUDY_BLOCKS_FROM_COPY) {
+                status.textContent = 'Choose no more than five study blocks. Nothing was saved.';
+                return;
+              }
+              pickedBlocks.set(ordinal, block);
+            }
+            refreshBlockSelection();
+          });
+          row.append(' · ', draft, ' · ', pick);
         });
+        refreshBlockSelection();
       };
+      blockRecovery.hidden = !blockRows.length;
       bindBlockRows(first, blockRows);
       if (pageableBlocks) {
         const previous = document.createElement('button');
@@ -1490,11 +1561,11 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
         blockSummary.setAttribute('aria-live', 'polite');
         blockSummary.tabIndex = -1;
         updateBlockTools = () => {
-          previous.disabled = sending || Boolean(reviewed) || blockIndex === 0;
-          next.disabled = sending || Boolean(reviewed) || !hasMoreBlocks();
+          previous.disabled = sending || Boolean(reviewed || reviewedBlocks) || blockIndex === 0;
+          next.disabled = sending || Boolean(reviewed || reviewedBlocks) || !hasMoreBlocks();
         };
         const go = (event: MouseEvent, button: HTMLButtonElement, step: number) => {
-          if (!event.isTrusted || current !== generation || sending || reviewed || panel.hidden || result.hidden ||
+          if (!event.isTrusted || current !== generation || sending || reviewed || reviewedBlocks || panel.hidden || result.hidden ||
               document.visibilityState !== 'visible' || button.disabled || !blockTools.contains(button) ||
               button.closest('[hidden], [inert]')) return;
           const page = pages.page(blockIndex + step);
@@ -1545,11 +1616,11 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
           button.setAttribute('aria-controls', 'manual-planner-inspect-deadlines manual-planner-inspect-options');
         }
         updateDeadlineTools = () => {
-          previous.disabled = sending || Boolean(reviewed) || pageIndex === 0;
-          next.disabled = sending || Boolean(reviewed) || page.offset + page.copy.deadlines.length >= copy.deadlineCount;
+          previous.disabled = sending || Boolean(reviewed || reviewedBlocks) || pageIndex === 0;
+          next.disabled = sending || Boolean(reviewed || reviewedBlocks) || page.offset + page.copy.deadlines.length >= copy.deadlineCount;
         };
         const go = (event: MouseEvent, button: HTMLButtonElement, step: number) => {
-          if (!event.isTrusted || current !== generation || sending || reviewed || !available() || button.disabled ||
+          if (!event.isTrusted || current !== generation || sending || reviewed || reviewedBlocks || !available() || button.disabled ||
               !deadlineTools.contains(button) || button.closest('[hidden], [inert]')) return;
           const target = pages.page(pageIndex + step);
           if (!target?.copy.deadlines.length) return;
@@ -1592,6 +1663,7 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
     const rows = selected();
     if (!available() || sending || preview.disabled || rows.length < 1 || rows.length > MAX_DEADLINES_FROM_COPY) return;
     reviewed = rows;
+    refreshBlockSelection();
     reviewedRows.replaceChildren(...renderPlannerCopyRows(rows.map(describeDeadline)));
     reviewPanel.hidden = false;
     confirm.disabled = false;
@@ -1629,6 +1701,43 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
     setSending(false);
     status.textContent = message;
     if (focused === confirm || focused === document.body) preview.focus();
+  });
+  reviewBlocks.addEventListener('click', event => {
+    if (!event.isTrusted || !blockAvailable() || reviewBlocks.disabled || sending || reviewed || reviewedBlocks) return;
+    reviewedBlocks = selectedBlocks();
+    status.textContent = '';
+    blockReviewRows.replaceChildren(...renderPlannerCopyRows(reviewedBlocks.map(describeBlock)));
+    blockReviewPanel.hidden = false;
+    updateSelection();
+    updateBlockTools();
+    cancelBlocks.focus();
+  });
+  cancelBlocks.addEventListener('click', event => {
+    if (!event.isTrusted || !blockAvailable() || sending || !reviewedBlocks) return;
+    clearReview();
+    status.textContent = 'Study block recovery canceled. Nothing was saved.';
+    reviewBlocks.focus();
+  });
+  confirmBlocks.addEventListener('click', async event => {
+    const rows = reviewedBlocks;
+    const at = generation;
+    // The picker resets when inspection begins. Review is bound to the
+    // loaded generation and exact preview rows, not the empty native input.
+    const stillReviewed = () => {
+      if (!rows || rows !== reviewedBlocks || at !== generation || !blockAvailable() || blockReviewPanel.hidden) return false;
+      const selected = selectedBlocks();
+      return rows.length === selected.length && rows.every((block, index) => block === selected[index]);
+    };
+    if (!event.isTrusted || !rows || sending || confirmBlocks.disabled || !stillReviewed()) return;
+    setSending(true);
+    const outcome = await appendBlocks(rows, stillReviewed);
+    if (at !== generation || !blockAvailable() || reviewedBlocks !== rows) return;
+    if (outcome.added) pickedBlocks.clear();
+    clearReview();
+    setSending(false);
+    status.textContent = outcome.message;
+    if (reviewBlocks.disabled) chooser.focus();
+    else reviewBlocks.focus();
   });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) return;
@@ -3048,6 +3157,38 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       }
     }
   };
+  const appendReviewedStudyBlocks = async (rows: readonly StudyBlockDetails[], mayWrite: () => boolean) => {
+    const stale = { added: false, message: 'The study block copy review is no longer current. No blocks were added.' };
+    if (panel.hidden || !mayWrite()) return stale;
+    if (!store || opening || busy || !agendaTasksReady || !studyBlocks?.restoreReady() || studyBlocks.dirty()) {
+      return { added: false, message: 'Finish or clear the current study block draft, then review again. No blocks were added.' };
+    }
+    const attempt = session;
+    const destination = store;
+    const sameSession = () => attempt === session && !panel.hidden && store === destination;
+    const current = () => sameSession() && mayWrite() && !studyBlocks.dirty();
+    busy = true;
+    studyBlocks.lockRestore(true);
+    try {
+      let next: StudyBlock[];
+      try {
+        next = await destination.appendStudyBlocksFromCopy(rows.map(block => ({ ...block, id: crypto.randomUUID() })), current);
+      } catch (error) {
+        if (!current()) return stale;
+        return { added: false, message: error instanceof Error ? error.message : 'Could not recover the selected blocks.' };
+      }
+      // The store resolves only after commit. Retiring the local review may
+      // prevent a write, but cannot undo an acknowledged transaction.
+      if (sameSession()) studyBlocks.acceptSavedBlocks(next);
+      return { added: true, message: `${rows.length} recovered study block(s) added in this browser. Existing blocks were not replaced.` };
+    } finally {
+      if (attempt === session) {
+        busy = false;
+        studyBlocks.lockRestore(false);
+        updateCleanupControls();
+      }
+    }
+  };
   const clearDeadlinePaste = wireDeadlinePaste(panel, appendReviewedDeadlines);
   const clearCopyInspection = wirePlannerCopyInspection(panel, async (rows, mayWrite) =>
     (await appendReviewedDeadlines(rows, mayWrite)).message, block => {
@@ -3062,7 +3203,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       outcome === 'unchanged' ? 'Those study hours are already saved in this browser. Nothing was changed.' :
         outcome === 'dirty' ? 'Finish or clear your unsaved study hours first. Nothing was changed.' :
           'The Preferred study hours form is unavailable. Nothing was changed.';
-  });
+  }, appendReviewedStudyBlocks);
 
   const clearRestore = wireManualPlannerRestore(panel, async (bytes, includesSubjects) => {
     if (panel.hidden) return 'stale';

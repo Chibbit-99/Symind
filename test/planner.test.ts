@@ -1228,6 +1228,31 @@ test('opt-in planner copies restore saved subject names without overwriting a sh
   } finally { source.close(); target.close(); occupied.close(); stale.close(); }
 });
 
+test('selected study blocks from a planner copy append atomically without replacing existing data', async () => {
+  const target = await openDraftStore(new IDBFactory());
+  const seed = { id: 'kept', title: 'Already saved', day: '2027-03-10', start: '09:30', end: '10:00' };
+  const first = { ...seed, id: 'new-first', title: 'Recovered first', start: '08:45', end: '09:15' };
+  const next = { ...seed, id: 'new-second', title: 'Recovered second', start: '10:00', end: '10:30' };
+  try {
+    await target.updateStudyBlocks({ kind: 'add', block: seed });
+    await target.writeStudyHours({ start: '08:00', end: '12:00' }, null, () => true);
+    await target.update(make('retained-deadline'));
+    const before = await target.prepareManualCopy();
+    await assert.rejects(target.appendStudyBlocksFromCopy([first, { ...next, start: '09:59' }], () => true),
+      /overlaps another block/);
+    await assert.rejects(target.appendStudyBlocksFromCopy([first, { ...first, id: 'other' }], () => true), /duplicates/);
+    await assert.rejects(target.appendStudyBlocksFromCopy([first], () => false), /no longer current/);
+    assert.deepEqual(await target.prepareManualCopy(), before);
+    const saved = await target.appendStudyBlocksFromCopy([first, next], () => true);
+    assert.deepEqual(saved, [seed, first, next]);
+    assert.deepEqual(await target.readStudyBlocks(), [seed, first, next]);
+    assert.deepEqual(await target.readStudyHours(), { start: '08:00', end: '12:00' });
+    assert.deepEqual((await target.read()).map(task => task.id), ['retained-deadline']);
+    await assert.rejects(target.appendStudyBlocksFromCopy([{ ...first, id: 'replayed' }], () => true), /duplicates/);
+    assert.deepEqual(await target.readStudyBlocks(), saved);
+  } finally { target.close(); }
+});
+
 test('a present manual planner key blocks restore even if the record is empty or undefined', async () => {
   const source = await openDraftStore(new IDBFactory());
   try {

@@ -44,7 +44,8 @@ function checkedSavedSubjects(value: unknown): SavedSubject[] {
   return value;
 }
 export const MAX_STUDY_BLOCKS = 100;
-type StudyBlockDetails = StudyHours & { title: string; day: string };
+export type StudyBlockDetails = StudyHours & { title: string; day: string };
+export const MAX_STUDY_BLOCKS_FROM_COPY = 5;
 export type StudyBlock = StudyBlockDetails & { id: string };
 export type StudyBlockChange =
   | { kind: 'add'; block: StudyBlock }
@@ -67,7 +68,8 @@ export type ReviewedWeeklyStudyBlockCopy = {
 const MAX_WEEKLY_COPIES = 4;
 type StudyBlockMutation = StudyBlockChange |
   ({ kind: 'copy'; mayWrite: () => boolean } & ReviewedStudyBlockCopy) |
-  ({ kind: 'copy-weekly'; mayWrite: () => boolean } & ReviewedWeeklyStudyBlockCopy);
+  ({ kind: 'copy-weekly'; mayWrite: () => boolean } & ReviewedWeeklyStudyBlockCopy) |
+  { kind: 'append-from-copy'; reviewed: readonly StudyBlock[]; mayWrite: () => boolean };
 const wallTime = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
 export function validateStudyHours({ start, end }: StudyHours): StudyHours {
@@ -158,6 +160,24 @@ function copyReviewedWeeklyStudyBlock(blocks: StudyBlock[], review: ReviewedWeek
     return copy;
   });
   return [...blocks, ...copies];
+}
+
+function appendStudyBlockCopies(blocks: StudyBlock[], reviewed: readonly StudyBlock[]): StudyBlock[] {
+  try {
+    if (!Array.isArray(blocks) || blocks.length > MAX_STUDY_BLOCKS ||
+        new Set(blocks.map(block => block.id)).size !== blocks.length ||
+        blocks.some(block => !sameBlockDetails(block, validateStudyBlock(block)))) throw new Error();
+  } catch { throw new Error('The saved study block list could not be verified. No blocks were added.'); }
+  if (blocks.length + reviewed.length > MAX_STUDY_BLOCKS) throw new Error('Not enough room for every selected block. No blocks were added.');
+  const next = [...blocks];
+  for (const block of reviewed) {
+    if (next.some(existing => existing.id === block.id || sameBlockDetails(existing, block)) ||
+        overlappingStudyBlocks(block, next).length) {
+      throw new Error('A selected block duplicates or overlaps another block. No blocks were added.');
+    }
+    next.push(block);
+  }
+  return next;
 }
 
 function applyStudyBlockChange(blocks: StudyBlock[], change: StudyBlockChange): StudyBlock[] {
@@ -576,6 +596,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
   restoreManualCopy: (bytes: Uint8Array, mayWrite?: () => boolean) => Promise<ManualPlannerRestore>;
   readStudyBlocks: () => Promise<StudyBlock[]>;
   updateStudyBlocks: (change: StudyBlockChange) => Promise<StudyBlock[]>;
+  appendStudyBlocksFromCopy: (reviewed: readonly StudyBlock[], mayWrite: () => boolean) => Promise<StudyBlock[]>;
   copyStudyBlock: (review: ReviewedStudyBlockCopy, mayWrite: () => boolean) => Promise<StudyBlock[]>;
   copyWeeklyStudyBlock: (review: ReviewedWeeklyStudyBlockCopy, mayWrite: () => boolean) => Promise<StudyBlock[]>;
   saveStudyWeek: (review: ReviewedStudyWeek, mayWrite: () => boolean) => Promise<SaveStudyWeekResult>;
@@ -678,13 +699,17 @@ export function openDraftStore(factory: IDBFactory): Promise<{
         return new Promise((finish, fail) => {
           const tx = db.transaction('planner', change ? 'readwrite' : 'readonly');
           const table = tx.objectStore('planner');
-          const request = table.get(studyBlocksKey);
+          const append = change?.kind === 'append-from-copy';
+          const request = append ? table.openCursor(studyBlocksKey) : table.get(studyBlocksKey);
           let output: StudyBlock[] = [];
           tx.oncomplete = () => finish(output);
           tx.onabort = () => fail(new Error('Could not use study blocks in this browser.'));
           request.onsuccess = () => {
-            const current: StudyBlock[] = request.result ?? [];
+            const current: StudyBlock[] = append ? (request.result === null ? [] : request.result.value) : (request.result ?? []);
             try {
+              if (change?.kind === 'append-from-copy' && !change.mayWrite()) {
+                throw new Error('The study block copy review is no longer current. No blocks were added.');
+              }
               if (change?.kind === 'remove' && !change.mayWrite()) {
                 throw new Error('The removal review is no longer current. Nothing was removed.');
               }
@@ -696,6 +721,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
               }
               output = change?.kind === 'copy' ? copyReviewedStudyBlock(current, change) :
                 change?.kind === 'copy-weekly' ? copyReviewedWeeklyStudyBlock(current, change) :
+                change?.kind === 'append-from-copy' ? appendStudyBlockCopies(current, change.reviewed) :
                 change ? applyStudyBlockChange(current, change) : current;
               if (change && output !== current) table.put(output, studyBlocksKey);
             } catch (error) {
@@ -871,6 +897,12 @@ export function openDraftStore(factory: IDBFactory): Promise<{
           });
         },
         readStudyBlocks: () => accessStudyBlocks(),
+        appendStudyBlocksFromCopy: async (reviewed, mayWrite) => {
+          if (!Array.isArray(reviewed) || !reviewed.length || reviewed.length > MAX_STUDY_BLOCKS_FROM_COPY) {
+            throw new Error('Choose one to five study blocks. No blocks were added.');
+          }
+          return accessStudyBlocks({ kind: 'append-from-copy', reviewed: reviewed.map(validateStudyBlock), mayWrite });
+        },
         updateStudyBlocks: change => accessStudyBlocks(change.kind === 'remove' || change.kind === 'undo-remove'
           ? { ...change, reviewed: { ...change.reviewed } } : change),
         copyStudyBlock: ({ source, day, id }, mayWrite) =>

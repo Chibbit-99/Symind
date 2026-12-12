@@ -7439,6 +7439,21 @@ try {
         const transaction = IDBDatabase.prototype.transaction;
         const get = IDBObjectStore.prototype.get;
         const put = IDBObjectStore.prototype.put;
+        const cursor = IDBObjectStore.prototype.openCursor;
+        let retire = null;
+        let retired = false;
+        const markHidden = () => {
+          retire = null;
+          retired = true;
+          Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+          document.dispatchEvent(new Event('visibilitychange'));
+        };
+        const restoreVisibility = () => {
+          if (!retired) return;
+          delete document.hidden;
+          retired = false;
+          document.dispatchEvent(new Event('visibilitychange'));
+        };
         const open = IDBFactory.prototype.open;
         const fileRead = File.prototype.arrayBuffer;
         const previousFileRead = Object.getOwnPropertyDescriptor(File.prototype, 'arrayBuffer');
@@ -7459,11 +7474,22 @@ try {
         };
         IDBObjectStore.prototype.put = function (value, key) {
           records.get(this.transaction)?.put.push(key);
-          return put.call(this, value, key);
+          const request = put.call(this, value, key);
+          if (retire === 'after-put' && key === 'study-blocks') markHidden();
+          return request;
+        };
+        IDBObjectStore.prototype.openCursor = function (...args) {
+          const request = cursor.apply(this, args);
+          if (retire === 'before-guard' && args[0] === 'study-blocks') request.addEventListener('success', markHidden, { once: true });
+          return request;
         };
         IDBFactory.prototype.open = function (...args) { operations.push('open'); return open.apply(this, args); };
         return { operations: () => operations.slice(), fileReads: () => fileReads,
-          reset: () => { operations.length = 0; }, restore: () => {
+          reset: () => { operations.length = 0; },
+          retireReviewAt: stage => { retire = stage; }, retired: () => retired, restoreVisibility,
+          restore: () => {
+          restoreVisibility();
+          IDBObjectStore.prototype.openCursor = cursor;
           IDBDatabase.prototype.transaction = transaction;
           IDBObjectStore.prototype.get = get;
           IDBObjectStore.prototype.put = put;
@@ -7679,6 +7705,66 @@ try {
         assert.deepEqual({ ...added, id: lastBlockId }, { ...lastBlock, id: lastBlockId });
         assert.deepEqual(await readOps(), [{ name: 'symind-browser-drafts', mode: 'readwrite',
           get: ['study-blocks'], put: ['study-blocks'] }]);
+        assert.deepEqual(await values(), ['', lastBlock.day, '', ''], 'The exact conflict fixture requires a clean block draft after Add.');
+        await pick();
+        const recoveryPick = block => blockRows.getByRole('button', { name: `Select block for recovery: ${block.title} · ${block.day} · ${block.start}–${block.end}`, exact: true });
+        const reviewBlocks = section.getByRole('button', { name: 'Review selected study blocks', exact: true });
+        const blockReview = section.getByRole('region', { name: 'Review new local study blocks', exact: true });
+        const addReviewedBlocks = blockReview.getByRole('button', { name: 'Add reviewed study blocks', exact: true });
+        await recoveryPick(sourceBlock).press('Enter');
+        await next.press('Enter');
+        await recoveryPick(lastBlock).press('Enter');
+        await trace.evaluate(log => log.reset());
+        await reviewBlocks.press('Enter');
+        assert.equal(await blockReview.getByRole('listitem').count(), 2);
+        assert.equal(await chooser.inputValue(), '', 'Inspection resets the native picker but keeps the reviewed file snapshot.');
+        await assertFocused(blockReview.getByRole('button', { name: 'Cancel study block recovery', exact: true }));
+        assert.equal(await addReviewedBlocks.isEnabled(), true);
+        assert.deepEqual(await readOps(), []);
+        await addReviewedBlocks.press('Enter');
+        await blockReview.waitFor({ state: 'hidden' }).catch(async error => {
+          throw new Error(`Study block conflict review did not finish. Status: ${await status.textContent()}; trace: ${JSON.stringify(await readOps())}`,
+            { cause: error });
+        });
+        assert.equal(await status.textContent(), 'A selected block duplicates or overlaps another block. No blocks were added.',
+          `Unexpected conflict outcome; trace: ${JSON.stringify(await readOps())}`);
+        assert.deepEqual((await snapshot()).blocks, blocks);
+        assert.deepEqual(await readOps(), [{ name: 'symind-browser-drafts', mode: 'readwrite', get: [], put: [] }]);
+
+        await recoveryPick(lastBlock).press('Enter');
+        const currentBlockFieldset = targetBlocks.locator('fieldset');
+        await trace.evaluate(log => { log.reset(); log.retireReviewAt('before-guard'); });
+        await reviewBlocks.press('Enter');
+        assert.deepEqual(await blockReview.getByRole('listitem').allTextContents(),
+          [`${sourceBlock.title} · ${sourceBlock.day} · ${sourceBlock.start}–${sourceBlock.end}`]);
+        await addReviewedBlocks.press('Enter');
+        await blockReview.waitFor({ state: 'hidden' });
+        await target.waitForFunction(() => !document.querySelector('#study-block-form fieldset').disabled);
+        assert.equal(await currentBlockFieldset.isEnabled(), true);
+        assert.equal(await trace.evaluate(log => log.retired()), true);
+        assert.deepEqual((await snapshot()).blocks, blocks);
+        assert.deepEqual(await readOps(), [{ name: 'symind-browser-drafts', mode: 'readwrite', get: [], put: [] }]);
+        await trace.evaluate(log => { log.restoreVisibility(); log.reset(); log.retireReviewAt('after-put'); });
+
+        await reviewBlocks.press('Enter');
+        await addReviewedBlocks.press('Enter');
+        await blockReview.waitFor({ state: 'hidden' });
+        const recoveredControl = target.getByRole('button', { name: `Edit study block: ${sourceBlock.title} · ${sourceBlock.day} · ${sourceBlock.start}–${sourceBlock.end}`, exact: true });
+        await recoveredControl.waitFor();
+        assert.equal(await trace.evaluate(log => log.retired()), true);
+        await trace.evaluate(log => log.restoreVisibility());
+        assert.doesNotMatch(await status.textContent(), /Nothing was added|No blocks were added/);
+        const recovered = await snapshot();
+        assert.deepEqual(recovered.blocks.slice(0, blocks.length), blocks);
+        const restoredBlock = recovered.blocks.at(-1);
+        assert.ok(restoredBlock);
+        const { id: restoredId, ...restoredValues } = restoredBlock;
+        assert.match(restoredId, /^[0-9a-f-]{36}$/);
+        assert.deepEqual(restoredValues, sourceBlock);
+        assert.deepEqual(recovered.drafts, after.drafts);
+        assert.deepEqual(recovered.hours, after.hours);
+        assert.equal(await dirty.inputValue(), 'Still unsaved after copying from backup');
+        assert.deepEqual(await readOps(), [{ name: 'symind-browser-drafts', mode: 'readwrite', get: [], put: ['study-blocks'] }]);
         assert.deepEqual(await readFile(await selectiveFile.path()), selectiveBytes);
         assert.deepEqual(calls, []);
         await targetContext.setOffline(false);
