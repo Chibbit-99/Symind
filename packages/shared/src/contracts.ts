@@ -14,6 +14,8 @@ export type InboxEntry = {
   createdAt: number;
   readAt: number | null;
   sourceUrl: string | null;
+  /** Scheduled instant of the linked completed Canvas check, when available. */
+  canvasCheckScheduledAt?: number;
 };
 
 export type InboxPage = { entries: InboxEntry[]; nextBefore: string | null };

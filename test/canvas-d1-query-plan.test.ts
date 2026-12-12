@@ -39,7 +39,9 @@ function fixture() {
     insertRun.run(pilotRun, SCHOOL_DAY_GOAL_ID, pilotTime, pilotTime, pilotTime, 'no_change');
     insertRun.run(`synthetic-sibling-${i}`, siblingGoal, siblingTime, siblingTime, siblingTime, 'deadline_moved');
     // Deliberately put 48 IDs at one timestamp across the 30-entry page boundary.
-    insertNotice.run(noticeID(i), pilotRun, `synthetic-change-${i}`, i < 48 ? newest : pilotTime);
+    // An unrelated goal with a coincident instant must not acquire Canvas provenance.
+    insertNotice.run(noticeID(i), i === 0 ? 'synthetic-sibling-0' : pilotRun,
+      `synthetic-change-${i}`, i < 48 ? newest : pilotTime);
   }
   const runIndex = sqlite.prepare(`
     SELECT indexes.name FROM pragma_index_list('run_history') AS indexes
@@ -87,6 +89,8 @@ test('local Inbox reads use the recent index and keep pagination stable across a
   assert(first !== 'invalid' && first.nextBefore !== null);
   assert.deepEqual(first.entries.map(item => item.id), Array.from({ length: 30 }, (_, i) => noticeID(i)));
   assert.equal(first.nextBefore, noticeID(29));
+  assert.deepEqual(first.entries.map(item => item.canvasCheckScheduledAt),
+    Array.from({ length: 30 }, (_, i) => i === 0 ? undefined : newest - i * 1000));
   const firstRead = observed.shift();
   assert(firstRead);
   assert.equal(firstRead.rows, 31); // page plus one lookahead
@@ -98,11 +102,17 @@ test('local Inbox reads use the recent index and keep pagination stable across a
   assert(next !== 'invalid');
   assert.deepEqual(next.entries.map(item => item.id), Array.from({ length: 30 }, (_, i) => noticeID(i + 30)));
   assert.equal(next.nextBefore, noticeID(59));
+  assert.deepEqual(next.entries.map(item => item.canvasCheckScheduledAt),
+    Array.from({ length: 30 }, (_, i) => newest - (i + 30) * 1000));
   assert.deepEqual(observed.map(read => read.rows), [1, 31]); // cursor lookup, page
   const [cursorRead, olderRead] = observed;
   assert(cursorRead && olderRead);
   assert(cursorRead.plan.some(line => /SEARCH inbox_items USING (?:COVERING )?INDEX .*id\s*=\s*\?/i.test(line)));
   assert(olderRead.plan.some(line => /SEARCH inbox_items USING (?:COVERING )?INDEX inbox_recent_idx\b.*created_at\s*<=?\s*\?/i.test(line)));
+  for (const read of [firstRead, olderRead]) {
+    assert(read.plan.some(line => /SEARCH run_history USING (?:COVERING )?INDEX .*\bid\s*=\s*\?/i.test(line)),
+      'Each scheduled time must come from an indexed exact run ID lookup.');
+  }
   withoutSort(olderRead.plan);
   t.diagnostic('Inbox: newest 1 statement → 31 rows, cursor page 2 statements → 1 + 31 rows; 30 delivered per page.');
 });
