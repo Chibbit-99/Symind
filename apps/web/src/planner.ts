@@ -1721,10 +1721,10 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
   confirmBlocks.addEventListener('click', async event => {
     const rows = reviewedBlocks;
     const at = generation;
-    const file = chooser.files?.[0];
+    // The picker resets when inspection begins. Review is bound to the
+    // loaded generation and exact preview rows, not the empty native input.
     const stillReviewed = () => {
-      if (!rows || rows !== reviewedBlocks || at !== generation || !blockAvailable() || blockReviewPanel.hidden ||
-          !file || chooser.files?.[0] !== file) return false;
+      if (!rows || rows !== reviewedBlocks || at !== generation || !blockAvailable() || blockReviewPanel.hidden) return false;
       const selected = selectedBlocks();
       return rows.length === selected.length && rows.every((block, index) => block === selected[index]);
     };

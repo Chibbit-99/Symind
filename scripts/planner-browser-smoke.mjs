@@ -7717,6 +7717,9 @@ try {
         await trace.evaluate(log => log.reset());
         await reviewBlocks.press('Enter');
         assert.equal(await blockReview.getByRole('listitem').count(), 2);
+        assert.equal(await chooser.inputValue(), '', 'Inspection resets the native picker but keeps the reviewed file snapshot.');
+        await assertFocused(blockReview.getByRole('button', { name: 'Cancel study block recovery', exact: true }));
+        assert.equal(await addReviewedBlocks.isEnabled(), true);
         assert.deepEqual(await readOps(), []);
         await addReviewedBlocks.press('Enter');
         await blockReview.waitFor({ state: 'hidden' }).catch(async error => {
