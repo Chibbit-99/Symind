@@ -40,12 +40,18 @@ async function exercise() {
 
   const fixture = join(root, 'recovery-fixtures');
   const source = join(fixture, 'synthetic-notes.json');
+  const plannerCopy = join(fixture, 'synthetic-planner.json');
   const destination = join(fixture, 'recovered', 'native-recovered.sqlite');
   const currentPath = desktopArchivePath({ env: { XDG_DATA_HOME: join(root, 'data') } });
   await mkdir(dirname(currentPath), { recursive: true, mode: 0o700 });
   assert.equal(await realpath(dirname(currentPath)), join(root, 'data', 'symind'));
   await mkdir(fixture, { mode: 0o700 });
   await mkdir(dirname(destination), { mode: 0o700 });
+  const plannerBytes = JSON.stringify({ kind: 'symind-manual-planner-copy', version: 1,
+    deadlines: [{ id: 'synthetic-deadline', title: 'Synthetic browser-only deadline', subject: 'General',
+      dueDate: '2027-03-10', completed: false, snoozedUntil: null }], studyBlocks: [], preferredStudyHours: null,
+  }, null, 2) + '\n';
+  await writeFile(plannerCopy, plannerBytes, { flag: 'wx', mode: 0o600 });
   await writeFile(currentPath, '', { flag: 'wx', mode: 0o600 });
   const current = openStudyStore(currentPath);
   let unrelated;
@@ -65,6 +71,7 @@ async function exercise() {
   // Test-only chooser adapter. The staged archive window still owns the
   // sandbox, bundled renderer, native sender validation, IPC and storage worker.
   let owner;
+  let choosingPlannerCopy = false;
   const pickerOutcomes = [];
   const live = () => {
     assert(owner && !owner.isDestroyed());
@@ -85,12 +92,13 @@ async function exercise() {
         return null;
       }
       assert.equal(filePaths.length, 1);
-      const picked = await disposableExportSelection(source, filePaths[0]);
+      const picked = await disposableExportSelection(choosingPlannerCopy ? plannerCopy : source, filePaths[0]);
       assert((await lstat(picked)).isFile() && await realpath(picked) === picked);
-      pickerOutcomes.push('open-selected');
+      pickerOutcomes.push(choosingPlannerCopy ? 'open-planner-copy' : 'open-selected');
       return picked;
     },
     async saveFile({ title, detail, suggestedName, extensions }) {
+      assert.equal(choosingPlannerCopy, false, 'A browser planner copy must never open the desktop Save dialog.');
       assert.equal(title, 'Save the recovered notes to a new Symind archive');
       assert.deepEqual(extensions, ['sqlite', 'sqlite3', 'db']);
       assert.deepEqual(await readdir(dirname(destination)), []);
@@ -140,16 +148,26 @@ async function exercise() {
     assert.deepEqual(await readFile(currentPath), original);
     assert.deepEqual(await readFile(source), portable);
     console.log('Real GTK JSON source chooser cancelled without changing either input or writing recovery output.');
+    phase = 'rejecting a genuine browser planner copy selected in native GTK Open';
+    choosingPlannerCopy = true;
+    await run('gtk-wrong-format-ready', 'Choose a valid Symind notes JSON export of at most 16 MiB. No new archive was created.');
+    choosingPlannerCopy = false;
+    assert.deepEqual(pickerOutcomes, ['open-cancelled', 'open-planner-copy']);
+    assert.deepEqual(await readdir(dirname(destination)), []);
+    assert.deepEqual(await readFile(currentPath), original);
+    assert.deepEqual(await readFile(source), portable);
+    assert.equal(await readFile(plannerCopy, 'utf8'), plannerBytes);
+    console.log('Real GTK Open rejected the browser planner copy without launching Save or changing any archive.');
     phase = 'opening the exact JSON and cancelling the parented native Save dialog';
     await run('gtk-cancel-save-ready', 'Cancelled. No changes were made.');
-    assert.deepEqual(pickerOutcomes, ['open-cancelled', 'open-selected', 'save-cancelled']);
+    assert.deepEqual(pickerOutcomes, ['open-cancelled', 'open-planner-copy', 'open-selected', 'save-cancelled']);
     assert.deepEqual(await readdir(dirname(destination)), []);
     assert.deepEqual(await readFile(currentPath), original);
     assert.deepEqual(await readFile(source), portable);
     console.log('Real GTK JSON destination chooser cancelled after selecting a valid source; no output or input changes.');
     phase = 'opening the exact JSON again and saving an exclusive new SQLite archive';
     await run('gtk-open-ready', 'Recovered 1 note to a separate archive. Your current archive is unchanged.');
-    assert.deepEqual(pickerOutcomes, ['open-cancelled', 'open-selected', 'save-cancelled', 'open-selected', 'save-selected']);
+    assert.deepEqual(pickerOutcomes, ['open-cancelled', 'open-planner-copy', 'open-selected', 'save-cancelled', 'open-selected', 'save-selected']);
     assert.deepEqual(await readdir(dirname(destination)), [basename(destination)]);
     assert((await lstat(destination)).isFile() && await realpath(destination) === destination);
     const restored = openStudyStore(destination, { readOnly: true });
@@ -161,6 +179,7 @@ async function exercise() {
     } finally { restored.close(); }
     assert.deepEqual(await readFile(currentPath), original);
     assert.deepEqual(await readFile(source), portable);
+    assert.equal(await readFile(plannerCopy, 'utf8'), plannerBytes);
     console.log('Real GTK JSON Open and Save recovered an exact searchable revision into a new archive; both inputs stayed unchanged.');
   } finally { await preview.close(); }
 }
