@@ -318,10 +318,13 @@ type DraftMutation = DraftChange | { kind: 'remove-completed'; reviewed: readonl
   { kind: 'restore-removed'; reviewed: DraftTask; mayWrite: () => boolean } |
   ({ kind: 'rename-subject'; mayWrite: () => boolean } & ReviewedSubjectRename);
 
-function appendReviewedCopy(drafts: DraftTask[], reviewed: readonly DraftInput[]): DraftTask[] {
-  if (!Array.isArray(drafts) || drafts.length > MAX_DRAFTS || [...drafts].some(task => !task || typeof task.id !== 'string')) {
-    throw new Error('The saved deadline list is unavailable. Nothing was added.');
+function appendReviewedCopy(drafts: unknown, reviewed: readonly DraftInput[]): DraftTask[] {
+  const unavailable = 'The saved deadline list is unavailable. Nothing was added.';
+  if (!Array.isArray(drafts) || drafts.length > MAX_DRAFTS || Object.keys(drafts).length !== drafts.length) {
+    throw new Error(unavailable);
   }
+  try { exportArray(drafts, MAX_DRAFTS, normalizeSavedDeadline); }
+  catch { throw new Error(unavailable); }
   if (drafts.length + reviewed.length > MAX_DRAFTS) {
     throw new Error('Not enough room for every selected deadline. Nothing was added.');
   }
@@ -686,12 +689,15 @@ export function openDraftStore(factory: IDBFactory): Promise<{
         return new Promise((finish, fail) => {
           const tx = db.transaction('planner', change ? 'readwrite' : 'readonly');
           const table = tx.objectStore('planner');
-          const request = table.get('drafts');
+          // A present undefined value is corruption, not an empty destination.
+          const destination = change?.kind === 'append-from-copy' ? table.openCursor('drafts') : null;
+          const request = destination ?? table.get('drafts');
           let output: DraftTask[] = [];
           tx.oncomplete = () => finish(output);
           tx.onabort = () => fail(new Error('Could not finish using browser storage. Try refreshing.'));
           request.onsuccess = () => {
-            const current: DraftTask[] = request.result ?? [];
+            const saved = destination ? destination.result ? destination.result.value : [] : request.result;
+            const current: DraftTask[] = saved ?? [];
             try {
               if (change?.kind === 'rename-subject' && !change.mayWrite()) {
                 throw new Error('The rename review is no longer current. Nothing was renamed.');
@@ -705,7 +711,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
               if (change?.kind === 'append-from-copy' && !change.mayWrite()) {
                 throw new Error('The deadline copy review is no longer current. Nothing was added.');
               }
-              output = change?.kind === 'append-from-copy' ? appendReviewedCopy(current, change.reviewed) :
+              output = change?.kind === 'append-from-copy' ? appendReviewedCopy(saved, change.reviewed) :
                 change?.kind === 'remove-reviewed' ? removeReviewedDeadline(current, change.reviewed) :
                 change?.kind === 'restore-removed' ? restoreRemovedDeadline(request.result, change.reviewed) :
                 change?.kind === 'remove-completed' ? removeReviewedCompleted(current, change.reviewed) :

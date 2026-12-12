@@ -239,6 +239,45 @@ test('reviewed backup deadlines append atomically as new open tasks into occupie
   }
 });
 
+test('selected deadline append accepts an absent key but refuses present unreadable values without replacing them', async t => {
+  const factory = new IDBFactory();
+  const store = await openDraftStore(factory);
+  const raw = await new Promise<IDBDatabase>((resolve, reject) => {
+    const open = factory.open('symind-browser-drafts');
+    open.onsuccess = () => resolve(open.result);
+    open.onerror = reject;
+  });
+  t.after(() => { raw.close(); store.close(); });
+  const candidate = make('accepted', '2027-03-11').input;
+  const original = { ...candidate, completed: false, snoozedUntil: null };
+  assert.deepEqual(await store.appendDeadlinesFromCopy([candidate], () => true), [original]);
+  assert.deepEqual(tasksForView([original], '2027-03-10').later, [original]);
+  const seed = (value: unknown) => new Promise<void>((resolve, reject) => {
+    const tx = raw.transaction('planner', 'readwrite');
+    tx.objectStore('planner').put(value, 'drafts');
+    tx.oncomplete = () => resolve();
+    tx.onabort = reject;
+  });
+  const rawValue = () => new Promise<{ value: unknown } | null>((resolve, reject) => {
+    const tx = raw.transaction('planner', 'readonly');
+    const request = tx.objectStore('planner').openCursor('drafts');
+    request.onsuccess = () => resolve(request.result ? { value: request.result.value } : null);
+    tx.onabort = reject;
+  });
+  const later = make('after-corruption', '2027-03-13').input;
+  const sparse = Array(2);
+  sparse[1] = original;
+  for (const invalid of [undefined, null, { ...original }, [{ id: 'partially-readable' }], [original, original], sparse]) {
+    await seed(invalid);
+    assert.deepEqual(await rawValue(), { value: invalid });
+    await assert.rejects(store.appendDeadlinesFromCopy([later], () => true), /saved deadline list is unavailable/);
+    assert.deepEqual(await rawValue(), { value: invalid }, 'The exact damaged value, including present undefined, must remain.');
+  }
+  await seed([original]);
+  await assert.rejects(store.appendDeadlinesFromCopy([later], () => false), /review is no longer current/);
+  assert.deepEqual(await rawValue(), { value: [original] });
+});
+
 test('backup deadline append refuses a batch that only partly fits without changing the draft list', async () => {
   const store = await openDraftStore(new IDBFactory());
   try {

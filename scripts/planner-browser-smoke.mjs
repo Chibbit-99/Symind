@@ -7550,7 +7550,7 @@ try {
         const operations = [];
         IDBDatabase.prototype.transaction = function (...args) {
           const tx = transaction.apply(this, args);
-          const record = { name: this.name, mode: tx.mode, get: [], put: [] };
+          const record = { name: this.name, mode: tx.mode, get: [], cursors: [], put: [] };
           records.set(tx, record);
           operations.push(record);
           return tx;
@@ -7562,18 +7562,27 @@ try {
         IDBObjectStore.prototype.put = function (value, key) {
           records.get(this.transaction)?.put.push(key);
           const request = put.call(this, value, key);
-          if (retire === 'after-put' && key === 'study-blocks') markHidden();
+          if (retire?.key === key) {
+            if (retire.stage === 'after-put') markHidden();
+            else if (retire.stage === 'lock-after-put') {
+              retire = null;
+              document.getElementById('owner-lock')?.click();
+            }
+          }
           return request;
         };
         IDBObjectStore.prototype.openCursor = function (...args) {
           const request = cursor.apply(this, args);
-          if (retire === 'before-guard' && args[0] === 'study-blocks') request.addEventListener('success', markHidden, { once: true });
+          records.get(this.transaction)?.cursors.push(args[0]);
+          if (retire?.stage === 'before-guard' && retire.key === args[0]) {
+            request.addEventListener('success', markHidden, { once: true });
+          }
           return request;
         };
         IDBFactory.prototype.open = function (...args) { operations.push('open'); return open.apply(this, args); };
         return { operations: () => operations.slice(), fileReads: () => fileReads,
           reset: () => { operations.length = 0; },
-          retireReviewAt: stage => { retire = stage; }, retired: () => retired, restoreVisibility,
+          retireReviewAt: (stage, key = 'study-blocks') => { retire = { stage, key }; }, retired: () => retired, restoreVisibility,
           restore: () => {
           restoreVisibility();
           IDBObjectStore.prototype.openCursor = cursor;
@@ -7586,7 +7595,10 @@ try {
         } };
       });
       const readOps = () => trace.evaluate(log => log.operations());
-      const record = put => [{ name: 'symind-browser-drafts', mode: 'readwrite', get: ['drafts'], put }];
+      const record = put => [{ name: 'symind-browser-drafts', mode: 'readwrite', get: [], cursors: ['drafts'], put }];
+      const filler = index => section.getByRole('checkbox', {
+        name: `${index + 3}. ${fillerDeadlines[index].title} · Due 2027-03-12 · Backup`, exact: true,
+      });
       const pick = async () => {
         await chooser.setInputFiles({ name: 'synthetic-selective-recovery.json', mimeType: 'application/json', buffer: selectiveBytes });
         await first.waitFor();
@@ -7667,7 +7679,7 @@ try {
         await trace.evaluate(log => log.reset());
         await confirm.press('Enter');
         await status.getByText('2 new manual deadline(s) added in this browser.', { exact: true }).waitFor();
-        const after = await snapshot();
+        let after = await snapshot();
         assert.deepEqual(after.drafts.slice(0, 1), before.drafts);
         assert.deepEqual(after.drafts.slice(1).map(({ id: newId, ...task }, index) => {
           assert.match(newId, /^[0-9a-f-]{36}$/);
@@ -7681,6 +7693,34 @@ try {
         assert.deepEqual(after.hours, before.hours);
         assert.equal(await dirty.inputValue(), 'Still unsaved after copying from backup');
         assert.deepEqual(await readOps(), record(['drafts']));
+
+        await pick();
+        await filler(0).check();
+        await preview.press('Enter');
+        await trace.evaluate(log => { log.reset(); log.retireReviewAt('before-guard', 'drafts'); });
+        await confirm.press('Enter');
+        await review.waitFor({ state: 'hidden' });
+        await target.waitForFunction(() => !document.querySelector('#draft-form fieldset').disabled);
+        assert.equal(await trace.evaluate(log => log.retired()), true);
+        assert.deepEqual(await readOps(), record([]));
+        assert.deepEqual(await snapshot(), after, 'Retiring the review before the draft guard must not write.');
+        await trace.evaluate(log => { log.restoreVisibility(); log.reset(); log.retireReviewAt('after-put', 'drafts'); });
+        await preview.press('Enter');
+        await confirm.press('Enter');
+        await review.waitFor({ state: 'hidden' });
+        await target.getByRole('button', { name: 'Mark done: ' + fillerDeadlines[0].title, exact: true }).waitFor();
+        assert.equal(await trace.evaluate(log => log.retired()), true);
+        await trace.evaluate(log => log.restoreVisibility());
+        assert.doesNotMatch(await status.textContent(), /Nothing was added/);
+        const recoveredDeadline = await snapshot();
+        const { id: recoveredId, ...recoveredValues } = recoveredDeadline.drafts.at(-1);
+        assert.match(recoveredId, /^[0-9a-f-]{36}$/);
+        assert.notEqual(recoveredId, sourceRows[2].id);
+        assert.deepEqual(recoveredValues, { ...fillerDeadlines[0], completed: false, snoozedUntil: null });
+        assert.deepEqual({ ...recoveredDeadline, drafts: recoveredDeadline.drafts.slice(0, -1) }, after);
+        assert.deepEqual(await readOps(), record(['drafts']));
+        assert.equal(await dirty.inputValue(), 'Still unsaved after copying from backup');
+        after = recoveredDeadline;
 
         // A selected block from the same genuine export can be prepared in an
         // already-populated planner, without using or weakening full Restore.
@@ -7791,7 +7831,7 @@ try {
         assert.ok(added && added.id !== lastBlockId);
         assert.deepEqual({ ...added, id: lastBlockId }, { ...lastBlock, id: lastBlockId });
         assert.deepEqual(await readOps(), [{ name: 'symind-browser-drafts', mode: 'readwrite',
-          get: ['study-blocks'], put: ['study-blocks'] }]);
+          get: ['study-blocks'], cursors: [], put: ['study-blocks'] }]);
         assert.deepEqual(await values(), ['', lastBlock.day, '', ''], 'The exact conflict fixture requires a clean block draft after Add.');
         await pick();
         const recoveryPick = block => blockRows.getByRole('button', { name: `Select block for recovery: ${block.title} · ${block.day} · ${block.start}–${block.end}`, exact: true });
@@ -7816,7 +7856,7 @@ try {
         assert.equal(await status.textContent(), 'A selected block duplicates or overlaps another block. No blocks were added.',
           `Unexpected conflict outcome; trace: ${JSON.stringify(await readOps())}`);
         assert.deepEqual((await snapshot()).blocks, blocks);
-        assert.deepEqual(await readOps(), [{ name: 'symind-browser-drafts', mode: 'readwrite', get: [], put: [] }]);
+        assert.deepEqual(await readOps(), [{ name: 'symind-browser-drafts', mode: 'readwrite', get: [], cursors: ['study-blocks'], put: [] }]);
 
         await recoveryPick(lastBlock).press('Enter');
         const currentBlockFieldset = targetBlocks.locator('fieldset');
@@ -7830,7 +7870,7 @@ try {
         assert.equal(await currentBlockFieldset.isEnabled(), true);
         assert.equal(await trace.evaluate(log => log.retired()), true);
         assert.deepEqual((await snapshot()).blocks, blocks);
-        assert.deepEqual(await readOps(), [{ name: 'symind-browser-drafts', mode: 'readwrite', get: [], put: [] }]);
+        assert.deepEqual(await readOps(), [{ name: 'symind-browser-drafts', mode: 'readwrite', get: [], cursors: ['study-blocks'], put: [] }]);
         await trace.evaluate(log => { log.restoreVisibility(); log.reset(); log.retireReviewAt('after-put'); });
 
         await reviewBlocks.press('Enter');
@@ -7851,20 +7891,22 @@ try {
         assert.deepEqual(recovered.drafts, after.drafts);
         assert.deepEqual(recovered.hours, after.hours);
         assert.equal(await dirty.inputValue(), 'Still unsaved after copying from backup');
-        assert.deepEqual(await readOps(), [{ name: 'symind-browser-drafts', mode: 'readwrite', get: [], put: ['study-blocks'] }]);
+        assert.deepEqual(await readOps(), [{ name: 'symind-browser-drafts', mode: 'readwrite', get: [], cursors: ['study-blocks'], put: ['study-blocks'] }]);
         assert.deepEqual(await readFile(await selectiveFile.path()), selectiveBytes);
         assert.deepEqual(calls, []);
         await targetContext.setOffline(false);
 
         await pick();
         await next.press('Enter');
-        await select();
-        await trace.evaluate(log => log.reset());
+        await filler(1).check();
+        await preview.press('Enter');
+        await trace.evaluate(log => { log.reset(); log.retireReviewAt('lock-after-put', 'drafts'); });
         const staleConfirm = await confirm.elementHandle();
         const staleBlock = await shortcut.elementHandle();
         const stalePager = await previous.elementHandle();
         try {
-          await target.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+          await confirm.press('Enter');
+          await target.getByText(/This tab is locked locally/).waitFor();
           await assertOwnerPresentationCleared(target);
           assert.deepEqual(await staleConfirm.evaluate(el => ({
             attached: el.isConnected, hidden: Boolean(el.closest('[hidden]')), disabled: el.disabled,
@@ -7880,7 +7922,15 @@ try {
           await staleBlock.dispose();
           await stalePager.dispose();
         }
-        assert.deepEqual(await readOps(), []);
+        assert.deepEqual(await readOps(), record(['drafts']));
+        const lockedSnapshot = await snapshot();
+        const { id: lockedId, ...lockedValues } = lockedSnapshot.drafts.at(-1);
+        assert.match(lockedId, /^[0-9a-f-]{36}$/);
+        assert.notEqual(lockedId, sourceRows[3].id);
+        assert.deepEqual(lockedValues, { ...fillerDeadlines[1], completed: false, snoozedUntil: null });
+        assert.deepEqual(lockedSnapshot.drafts.slice(0, -1), after.drafts);
+        assert.equal(await target.getByRole('button', { name: 'Mark done: ' + fillerDeadlines[1].title, exact: true }).count(), 0);
+        assert.deepEqual(await readFile(await selectiveFile.path()), selectiveBytes);
         assert.deepEqual(calls, []);
       } finally {
         await trace.evaluate(log => log.restore());
@@ -7892,6 +7942,7 @@ try {
       await target.getByRole('button', { name: 'Mark done: ' + label, exact: true }).waitFor();
       await target.getByRole('button', { name: 'Mark done: ' + lateLabel, exact: true }).waitFor();
       await target.getByRole('button', { name: 'Mark done: ' + kept.title, exact: true }).waitFor();
+      await target.getByRole('button', { name: 'Mark done: ' + fillerDeadlines[1].title, exact: true }).waitFor();
       assert.equal(await target.getByRole('button', { name: 'Mark done: ' + excludedLabel, exact: true }).count(), 0);
     });
     console.log('Browser selected backup data: true downloaded input, two-page deadline review/late duplicate and paged exact block draft at 320px, only explicit local writes, stale/Lock refusal, other records and source bytes retained.');
