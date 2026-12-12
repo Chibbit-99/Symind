@@ -11,3 +11,22 @@ The tests exercise the public functions with local synthetic data only. They ver
 The in-memory day comparator keeps one baseline per exact scope, including the configuration revision. An explicitly approved replacement starts a new silent baseline; an earlier receipt cannot be relabeled as a new revision. Matching-item date changes have stable keys scoped to source ID and revision, not durable exactly-once delivery. A disposable SQLite fixture demonstrates the revision column with two synthetic rows and independently supplied test approvals; it does not authorize a connector.
 
 Any future notice adapter must recheck live owner approval, enabled source ID and configuration revision, and the exact consumed baseline in the same atomic commit as deduplication and notice insertion. Source IDs must not be reused after deletion, and replacement or revocation must advance the retained generation. The parser and comparator do not perform those checks, persist a receipt, send a notice, or enable a second scheduled lane.
+
+## Additional all-day iCalendar bytes (local adapter only)
+
+`observeAllDayCalendarBytes` accepts bytes from a caller-supplied local
+iCalendar fixture, one independently supplied v2 source/revision scope, and an
+attempt time. It uses the existing strict 24 KiB / 48-item parser, projects only
+all-day starts (events) or all-day due dates (deadlines) within that inclusive
+window, and maps provider UIDs to stable SHA-256 comparison IDs scoped to the
+source, revision and read kind. These IDs are not a privacy guarantee or an
+authentication mechanism. The adapter never emits raw UIDs, feed URLs, or links;
+the scope must set `referenceOrigin` to `null`. Titles remain local fixture
+data and must fit the connector receipt contract.
+
+Unsupported timed or floating records of the selected type, skipped components,
+and malformed input do not advance a comparison baseline. Capacity exhaustion
+is a separate typed result. Synthetic tests exercise two local byte sources
+with identical provider UIDs; one exact date move and its quiet replay never
+alter the other baseline. Nothing registers a live connector, downloads bytes,
+adds a scheduled lane, persists data, or publishes an Inbox notice.

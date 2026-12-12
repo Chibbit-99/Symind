@@ -1,3 +1,4 @@
+import { CalendarBudgetError, parseCalendarSnapshot } from './calendar.ts';
 import type { ConnectorReadObservation } from './contracts.ts';
 
 /** Passive connector data, not a grant, a credential, a tool name or a transport. */
@@ -143,4 +144,47 @@ export function connectorReadFreshness(receipt: Pick<ConnectorReadReceipt, 'last
   if (!epoch(at) || !epoch(now) || now < at || !Number.isInteger(maxAgeMs) ||
       maxAgeMs < 1 || maxAgeMs > MAX_RANGE_DAYS * DAY_MS) return 'unknown';
   return now - at < maxAgeMs ? 'fresh' : 'stale';
+}
+
+/** Read already-supplied iCalendar bytes, not a URL or a grant to fetch. */
+export async function observeAllDayCalendarBytes(scopeInput: unknown, bytes: Uint8Array,
+  attemptedAt: number): Promise<ConnectorReadReceipt | null> {
+  const scope = parseConnectorReadScope(scopeInput);
+  // Provider URLs are not reviewed references. No URL from this adapter can
+  // be opened, and it does not infer a date for floating or timed items.
+  if (!scope || scope.referenceOrigin !== null || !epoch(attemptedAt)) return null;
+  const report = (
+    outcome: 'available' | 'capacity' | 'failed',
+    error: ConnectorReadError | null,
+    records: readonly ConnectorReadRecord[] = [],
+  ) => parseConnectorReadReceipt({
+    version: 2, sourceId: scope.sourceId, sourceRevision: scope.sourceRevision, read: scope.read,
+    attemptedAt, lastSuccess: outcome === 'available' ? attemptedAt : null, outcome, error, records,
+  }, scope);
+  let snapshot: ReturnType<typeof parseCalendarSnapshot>;
+  try { snapshot = parseCalendarSnapshot(bytes, 'pilot'); }
+  catch (error) {
+    return error instanceof CalendarBudgetError ? report('capacity', 'resource-limit') : report('failed', 'bad-source-data');
+  }
+  // Never turn a partial parse into an empty/new baseline or a deletion. The
+  // caller can retain its last complete receipt without copying it into errors.
+  const expected = scope.read === 'calendar-events' ? 'event' : 'deadline';
+  const items = snapshot.items.filter(item => item.kind === expected);
+  if (snapshot.skipped || items.some(item => item.when.kind !== 'date')) return report('failed', 'bad-source-data');
+
+  const records: ConnectorReadRecord[] = [];
+  const encoder = new TextEncoder();
+  for (const item of items) {
+    const date = item.when.value;
+    if (date < scope.startDay || date > scope.endDay) continue;
+    // UIDs may contain provider identifiers or addresses. Keep a stable
+    // per-source/per-revision comparison ID without returning the raw UID.
+    const material = JSON.stringify(['symind-all-day-ical-v1', scope.sourceId, scope.sourceRevision, scope.read, item.uid]);
+    let digest: ArrayBuffer;
+    try { digest = await crypto.subtle.digest('SHA-256', encoder.encode(material)); }
+    catch { return report('failed', 'temporarily-unavailable'); }
+    const itemId = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+    records.push({ title: item.title, day: date, source: { sourceId: scope.sourceId, itemId, link: null } });
+  }
+  return report('available', null, records) ?? report('failed', 'bad-source-data');
 }
