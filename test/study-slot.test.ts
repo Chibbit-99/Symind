@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { compareStudySlots, explainManualWeekShortfalls, findStudySlot, manualWeekIsCurrent, previewCanvasDateStudySlot, previewCanvasTimedStudySlot, previewManualStudyWeek, previewPrepSessions, temporaryAllDayDates, temporaryCalendarConflict, weeklyDeadlineMatches } from '../apps/web/src/study-slot.ts';
+import { canvasWeekCandidates, compareStudySlots, explainManualWeekShortfalls, findStudySlot, manualWeekIsCurrent, previewCanvasDateStudySlot, previewCanvasTimedStudySlot, previewCanvasStudyWeek, previewManualStudyWeek, previewPrepSessions, temporaryAllDayDates, temporaryCalendarConflict, weeklyDeadlineMatches } from '../apps/web/src/study-slot.ts';
 import { previewCalendar } from '../packages/shared/src/calendar.ts';
 import type { DraftTask, StudyBlock, StudyHours } from '../apps/web/src/planner-store.ts';
 
@@ -643,6 +643,68 @@ test('Canvas timed previews honor browser-local dates, the missing DST hour and 
     assert.deepEqual(preview(fold, '2027-11-07T10:25:00Z', '2027-11-07T09:15:00Z'), { kind: 'no-fit' });
     assert.deepEqual(preview(fold, '2027-11-07T10:25:00.001Z', '2027-11-07T09:15:00Z'),
       { kind: 'slot', day: '2027-11-07', start: '02:00', end: '02:25' });
+  `;
+  execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, TZ: 'America/Los_Angeles' }, timeout: 5000,
+  });
+});
+
+test('Canvas weekly preview selects only distinct linked upcoming date-only records and caps them at five', () => {
+  const now = at('2027-03-12', '08:00:00');
+  const entry = (suffix: string, value = '2027-03-13', kind: 'date' | 'instant' = 'date') =>
+    ({ title: 'Synthetic identical title', due: { kind, value }, sourceUrl: 'https://example.invalid/' + suffix });
+  const input = [entry('later', '2027-03-16'), entry('duplicate'), entry('duplicate', '2027-03-13T09:00:00Z', 'instant'),
+    entry('today', '2027-03-12'), entry('outside-week', '2027-03-19'), entry('invalid', '2027-02-29'),
+    { ...entry('missing'), sourceUrl: null }, { ...entry('credential'), sourceUrl: 'https://test:synthetic@example.invalid/private' },
+    ...['first', 'second', 'third', 'fourth', 'fifth', 'sixth'].map(name => entry(name))];
+  assert.deepEqual(canvasWeekCandidates(input, now).map(({ href }) => href),
+    ['first', 'second', 'third', 'fourth', 'fifth'].map(name => 'https://example.invalid/' + name));
+  assert.deepEqual(canvasWeekCandidates([...input].reverse(), now).map(({ href }) => href),
+    ['sixth', 'fifth', 'fourth', 'third', 'second'].map(name => 'https://example.invalid/' + name));
+});
+
+test('Canvas weekly preview uses temporary nonoverlapping slots and reports shortfalls without modifying saved blocks', () => {
+  const now = at('2027-03-12', '08:00:00');
+  const deadlines = [1, 2, 3].map(id => ({ title: 'Same title', due: { kind: 'date' as const, value: '2027-03-13' },
+    sourceUrl: 'https://example.invalid/' + id }));
+  const busy = [block('09:00', '09:15', '2027-03-12')];
+  const chosenHours = { start: '09:00', end: '10:10' };
+  assert.deepEqual(previewCanvasStudyWeek(deadlines.slice(0, 1), chosenHours, busy, now), { kind: 'insufficient' });
+  const plan = previewCanvasStudyWeek(deadlines, chosenHours, busy, now);
+  assert.equal(plan.kind, 'plan');
+  if (plan.kind !== 'plan') assert.fail();
+  assert.deepEqual(plan.rows.map(row => row.candidate.href), deadlines.map(row => row.sourceUrl));
+  assert.deepEqual(plan.rows.map(row => row.slot), [
+    { kind: 'slot', day: '2027-03-12', start: '09:15', end: '09:40' },
+    { kind: 'slot', day: '2027-03-12', start: '09:40', end: '10:05' },
+    null,
+  ]);
+  assert.equal(plan.expiresAt, at('2027-03-12', '09:15:00').getTime());
+  assert.deepEqual(busy, [block('09:00', '09:15', '2027-03-12')]);
+  const atBoundary = previewCanvasStudyWeek(deadlines, chosenHours, busy, at('2027-03-12', '09:15:00'));
+  if (atBoundary.kind !== 'plan') assert.fail();
+  assert.equal(atBoundary.rows[0]?.slot?.start, '09:16');
+  assert.equal(atBoundary.expiresAt, at('2027-03-12', '09:16:00').getTime());
+  const noFits = previewCanvasStudyWeek(deadlines, chosenHours, busy, at('2027-03-12', '10:10:00'));
+  if (noFits.kind !== 'plan') assert.fail();
+  assert.ok(noFits.rows.every(({ slot }) => slot === null));
+  assert.equal(noFits.expiresAt, at('2027-03-13', '00:00:00').getTime());
+});
+
+test('Canvas week expiry uses a real unambiguous start after DST gaps and folds', () => {
+  const script = `
+    import assert from 'node:assert/strict';
+    import { previewCanvasStudyWeek } from ${JSON.stringify(new URL('../apps/web/src/study-slot.ts', import.meta.url).href)};
+    const preview = (due, instant, start, wanted, cutoff) => {
+      const deadlines = ['one', 'two'].map(key => ({ title: key, due: { kind: 'date', value: due },
+        sourceUrl: 'https://example.invalid/' + key }));
+      const plan = previewCanvasStudyWeek(deadlines, { start, end: '04:00' }, [], new Date(instant));
+      assert.equal(plan.kind, 'plan');
+      assert.equal(plan.rows[0].slot.start, wanted);
+      assert.equal(plan.expiresAt, Date.parse(cutoff));
+    };
+    preview('2027-03-15', '2027-03-14T09:45:00Z', '01:30', '03:00', '2027-03-14T10:00:00Z');
+    preview('2027-11-08', '2027-11-07T09:15:00Z', '00:30', '02:00', '2027-11-07T10:00:00Z');
   `;
   execFileSync(process.execPath, ['--input-type=module', '-e', script], {
     env: { ...process.env, TZ: 'America/Los_Angeles' }, timeout: 5000,

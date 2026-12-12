@@ -1,4 +1,5 @@
 import type { CalendarPreviewItem } from '../../../packages/shared/src/calendar.ts';
+import type { CanvasToday } from '../../../packages/shared/src/contracts.ts';
 import { isLocalDay, localDay, MAX_DRAFTS, MAX_STUDY_BLOCKS, MAX_WEEK_DEADLINES, orderedStudyBlocks, tasksForView, validateStudyHours } from './planner-store.ts';
 import type { DraftTask, ReviewedStudyWeek, StudyBlock, StudyHours } from './planner-store.ts';
 
@@ -312,6 +313,63 @@ export function previewManualStudyWeek(
     }
     return { task, slot };
   });
+}
+
+type CanvasWeekDeadlines = CanvasToday['deadlines'];
+type CanvasWeekCandidate = { title: string; dueDate: string; href: string; order: number };
+export type CanvasWeekPreview = { kind: 'unavailable' | 'insufficient' } |
+  { kind: 'plan'; rows: { candidate: CanvasWeekCandidate; slot: ProposedSlot | null }[]; expiresAt: number };
+
+export function canvasWeekCandidates(deadlines: CanvasWeekDeadlines, now: Date): CanvasWeekCandidate[] {
+  if (!Number.isFinite(now.getTime()) || deadlines.length > MAX_DRAFTS) return [];
+  const hrefs = deadlines.map(({ sourceUrl }) => {
+    if (!sourceUrl || !URL.canParse(sourceUrl)) return null;
+    const url = new URL(sourceUrl);
+    return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
+  });
+  const counts = new Map<string, number>();
+  for (const href of hrefs) if (href) counts.set(href, (counts.get(href) ?? 0) + 1);
+  const today = localDay(now);
+  const last = localDay(now, 6);
+  return deadlines.flatMap(({ title, due }, order) => {
+    const href = hrefs[order];
+    return due.kind === 'date' && href && counts.get(href) === 1 && title.trim() && title.length <= 160 && !/\p{Cc}/u.test(title) &&
+      isLocalDay(due.value) && due.value > today && due.value <= last ? [{ title, dueDate: due.value, href, order }] : [];
+  }).sort((a, b) => a.dueDate < b.dueDate ? -1 : a.dueDate > b.dueDate ? 1 : a.order - b.order)
+    .slice(0, MAX_WEEK_DEADLINES);
+}
+
+export function previewCanvasStudyWeek(
+  deadlines: CanvasWeekDeadlines, hours: StudyHours, blocks: readonly StudyBlock[], now: Date,
+): CanvasWeekPreview {
+  const candidates = canvasWeekCandidates(deadlines, now);
+  if (candidates.length < 2) return { kind: 'insufficient' };
+  // Ephemeral ordinals preserve source order for ties. No source URLs or
+  // pseudo-identities are written to the manual planner.
+  const tasks = candidates.map(({ title, dueDate }, index) => ({
+    id: String(index).padStart(2, '0'), title, dueDate, subject: '', completed: false, snoozedUntil: null,
+  }));
+  // Weekly results expire as the first session starts. Even at an exact
+  // minute, do not produce a result that has already reached that boundary.
+  const afterNow = new Date(now.getTime() + 1);
+  const today = localDay(now);
+  if (localDay(afterNow) !== today) return { kind: 'unavailable' };
+  const plan = previewManualStudyWeek(tasks, tasks.map(({ id }) => id), hours, blocks, 25, afterNow);
+  if (!plan || plan.length !== candidates.length) return { kind: 'unavailable' };
+  const slots = new Map(plan.map(({ task, slot }) => [task.id, slot]));
+  const rows = candidates.map((candidate, index) => ({
+    candidate, slot: slots.get(tasks[index]?.id ?? '') ?? null,
+  }));
+  const tomorrow = localDay(now, 1);
+  const nextDayOffset = new Date(`${tomorrow}T12:00:00`).getTimezoneOffset();
+  let expiresAt = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
+  for (const { slot } of rows) {
+    if (slot?.day !== today) continue;
+    const start = checkedInstant(today, minutesOf(slot.start), nextDayOffset);
+    if (start === null || start <= now.getTime()) return { kind: 'unavailable' };
+    expiresAt = Math.min(expiresAt, start);
+  }
+  return { kind: 'plan', rows, expiresAt };
 }
 
 type ManualWeekPlan = NonNullable<ReturnType<typeof previewManualStudyWeek>>;

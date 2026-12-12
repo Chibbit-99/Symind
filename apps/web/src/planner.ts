@@ -5,13 +5,14 @@ import {
 import type { ManualRestoreDestination } from './planner-store.ts';
 import type { DraftChange, DraftDetails, DraftTask, ReviewedSubjectRename, StudyBlock, StudyBlockChange, StudyHours } from './planner-store.ts';
 import type { SavedFileDeadlineScope } from './calendar.ts';
+import type { CanvasToday } from '../../../packages/shared/src/contracts.ts';
 import { MAX_FOCUS_MINUTES } from './focus-timer.ts';
 import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS, prepareStudyBlockCalendar,
   studyBlockCalendarTimes } from './manual-deadline-ics.ts';
 import { nextStudyAction, remainingBlockFocusMinutes } from './next-study-action.ts';
 import { wireDeadlinePaste } from './deadline-paste.ts';
-import { wireDeadlinePrepPlan, wireManualStudyWeek, previewCanvasDateStudySlot, previewCanvasTimedStudySlot, wireStudySlot } from './study-slot.ts';
-import type { CanvasStudyPreview, ReviewedCalendarExclusion, TemporaryCalendarConflict } from './study-slot.ts';
+import { wireDeadlinePrepPlan, wireManualStudyWeek, previewCanvasDateStudySlot, previewCanvasTimedStudySlot, previewCanvasStudyWeek, wireStudySlot } from './study-slot.ts';
+import type { CanvasStudyPreview, CanvasWeekPreview, ReviewedCalendarExclusion, TemporaryCalendarConflict } from './study-slot.ts';
 import { summarizeManualSubjects, wireSubjectShelf, wireSubjectsSummary } from './subjects-summary.ts';
 import { manualAgendaForWeek, wireWeeklyAgenda } from './weekly-agenda.ts';
 import type { AgendaHours } from './weekly-agenda.ts';
@@ -1884,6 +1885,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       show: (_visible: boolean) => {},
       prepareCalendarDeadline: (): 'unavailable' => 'unavailable',
       previewCanvasDeadline: (): CanvasStudyPreview => ({ kind: 'unavailable' }),
+      previewCanvasWeek: (): CanvasWeekPreview => ({ kind: 'unavailable' }),
       prepareCanvasStudyBlock: (): 'unavailable' => 'unavailable',
       avoidCalendarEvent: (_interval: TemporaryCalendarConflict) => false,
       avoidWeeklyCalendarEvent: (_exclusion: ReviewedCalendarExclusion) => false,
@@ -3140,6 +3142,11 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
           typeof agendaHours !== 'object' || !agendaBlocks || !canvasBlocksReady) return { kind: 'unavailable' };
       return typeof due === 'number' ? previewCanvasTimedStudySlot(agendaHours, agendaBlocks, due, now) :
         previewCanvasDateStudySlot(agendaHours, agendaBlocks, due, now);
+    },
+    previewCanvasWeek(deadlines: CanvasToday['deadlines'], now: Date): CanvasWeekPreview {
+      if (panel.hidden || opening || busy || !store || !agendaHours ||
+          typeof agendaHours !== 'object' || !agendaBlocks || !canvasBlocksReady) return { kind: 'unavailable' };
+      return previewCanvasStudyWeek(deadlines, agendaHours, agendaBlocks, now);
     },
     avoidCalendarEvent(interval: TemporaryCalendarConflict) { return slot?.avoidCalendarEvent(interval) ?? false; },
     avoidWeeklyCalendarEvent(exclusion: ReviewedCalendarExclusion) { return manualWeek?.avoidCalendarEvent(exclusion) ?? false; },
