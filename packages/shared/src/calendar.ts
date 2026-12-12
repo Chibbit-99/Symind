@@ -35,6 +35,8 @@ export type CalendarPreview = { items: CalendarItem[]; skipped: number };
 type Instant = Extract<CalendarTime, { kind: 'instant' }>;
 export type CalendarPreviewItem = CalendarItem & {
   explicitUtcEnd?: Instant; explicitNamedEnd?: Instant; allDayLastDate?: string;
+  /** Preview only: exact UTC end computed from a positive whole-minute DURATION. */
+  utcDurationEnd?: Instant;
   /** Preview only: explicitly transparent, or an unusable TRANSP declaration. */
   noAvailability?: true;
 };
@@ -174,6 +176,17 @@ function moments(maxNamedDates?: number) {
   };
 }
 
+// The bounded elapsed subset avoids calendar-day, floating and named-zone arithmetic.
+function utcEndFromDuration(start: Instant, duration: Property): Instant | undefined {
+  if (start.timeZone !== 'UTC' || duration.parameters.size) return undefined;
+  const elapsed = /^\+?PT(?:(\d{1,4})H)?(?:(\d{1,4})M)?$/i.exec(duration.value);
+  if (!elapsed || (!elapsed[1] && !elapsed[2])) return undefined;
+  const minutes = Number(elapsed[1] ?? 0) * 60 + Number(elapsed[2] ?? 0);
+  if (minutes < 1 || minutes > 1440) return undefined;
+  const end = new Date(Date.parse(start.value) + minutes * 60_000);
+  return end.getUTCFullYear() <= 9999 ? { kind: 'instant', value: end.toISOString(), timeZone: 'UTC' } : undefined;
+}
+
 function lastIncludedDay(end: Property, start: string): string | undefined {
   if (end.parameters.get('VALUE')?.toUpperCase() !== 'DATE' || end.parameters.has('TZID') ||
     !/^[0-9]{8}$/.test(end.value)) return undefined;
@@ -210,11 +223,12 @@ function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitEnd = f
   const stack: string[] = [];
   const byId = new Map<string, {
     sequence: number; item: CalendarItem | null; inactive: boolean; ambiguous?: boolean;
-    explicitUtcEnd?: Instant; explicitNamedEnd?: Instant; allDayLastDate?: string; noAvailability?: true;
+    explicitUtcEnd?: Instant; explicitNamedEnd?: Instant; utcDurationEnd?: Instant;
+    allDayLastDate?: string; noAvailability?: true;
   }>();
   const parseMoment = moments(limits.namedDates);
   let current: {
-    fields: Map<string, Property>; duplicate: boolean; end?: Property | null; duration?: boolean;
+    fields: Map<string, Property>; duplicate: boolean; end?: Property | null; duration?: Property | null;
     transparency?: Property | null;
   } | null = null;
   let rootSeen = false;
@@ -268,7 +282,10 @@ function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitEnd = f
       const transparency = entry.transparency;
       const noAvailability = transparency !== undefined &&
         (transparency === null || transparency.parameters.size > 0 || transparency.value.toUpperCase() !== 'OPAQUE');
-      const end = entry.duration ? null : entry.end;
+      const end = entry.duration === undefined ? entry.end : null;
+      const utcDurationEnd = item?.kind === 'event' && item.when.kind === 'instant' &&
+        date?.value.endsWith('Z') && entry.end === undefined && entry.duration
+        ? utcEndFromDuration(item.when, entry.duration) : undefined;
       // Timed ends and explicitly bounded all-day spans are preview-only.
       const endTime = item?.when.kind === 'instant' &&
         date?.value.endsWith('Z') && end?.value.endsWith('Z') ? parseMoment(end) : null;
@@ -284,7 +301,7 @@ function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitEnd = f
         namedEnd.value > when.value ? namedEnd : undefined;
       // An all-day VEVENT with neither DTEND nor DURATION lasts one date.
       // Never apply that default to present but conflicting or invalid ends.
-      const allDayLastDate = includeExplicitEnd && item?.kind === 'event' && item.when.kind === 'date' && !entry.duration
+      const allDayLastDate = includeExplicitEnd && item?.kind === 'event' && item.when.kind === 'date' && entry.duration === undefined
         ? entry.end === undefined ? item.when.value : entry.end ? lastIncludedDay(entry.end, item.when.value) : undefined
         : undefined;
 
@@ -292,7 +309,8 @@ function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitEnd = f
       const previous = byId.get(id);
       if (!previous || previous.sequence < sequence) {
         byId.set(id, { sequence, item, inactive, ...(explicitUtcEnd ? { explicitUtcEnd } : {}),
-          ...(explicitNamedEnd ? { explicitNamedEnd } : {}), ...(allDayLastDate ? { allDayLastDate } : {}),
+          ...(explicitNamedEnd ? { explicitNamedEnd } : {}), ...(utcDurationEnd ? { utcDurationEnd } : {}),
+          ...(allDayLastDate ? { allDayLastDate } : {}),
           ...(noAvailability ? { noAvailability: true } : {}) });
       } else if (previous.sequence === sequence) {
         if (previous.inactive !== inactive ||
@@ -300,6 +318,7 @@ function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitEnd = f
         // Conflicting end fields alone invalidate the end, not the base event.
         if (previous.explicitUtcEnd?.value !== explicitUtcEnd?.value) delete previous.explicitUtcEnd;
         if (previous.explicitNamedEnd?.value !== explicitNamedEnd?.value) delete previous.explicitNamedEnd;
+        if (previous.utcDurationEnd?.value !== utcDurationEnd?.value) delete previous.utcDurationEnd;
         if (previous.allDayLastDate !== allDayLastDate) delete previous.allDayLastDate;
         if (noAvailability) previous.noAvailability = true;
       }
@@ -310,7 +329,7 @@ function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitEnd = f
       version = true;
     } else if (includeExplicitEnd && stack.length === 2 && stack[1] === 'VEVENT' && current &&
       (key === 'DTEND' || key === 'DURATION' || key === 'TRANSP')) {
-      if (key === 'DURATION') current.duration = true;
+      if (key === 'DURATION') current.duration = current.duration === undefined && /^DURATION:/i.test(line) ? field : null;
       else if (key === 'TRANSP') current.transparency = current.transparency === undefined ? field : null;
       else current.end = current.end === undefined ? field : null;
     } else if (stack.length === 2 && current && fields.has(key)) {
@@ -325,6 +344,7 @@ function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitEnd = f
     else {
       const item: CalendarPreviewItem = row.noAvailability ? { ...row.item, noAvailability: true } : row.item;
       if (row.explicitUtcEnd) items.push({ ...item, explicitUtcEnd: row.explicitUtcEnd });
+      else if (row.utcDurationEnd) items.push({ ...item, utcDurationEnd: row.utcDurationEnd });
       else if (row.explicitNamedEnd && !embeddedTimeZone) items.push({ ...item, explicitNamedEnd: row.explicitNamedEnd });
       else if (row.allDayLastDate) items.push({ ...item, allDayLastDate: row.allDayLastDate });
       else items.push(item);

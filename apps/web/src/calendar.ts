@@ -17,7 +17,8 @@ function label(time: CalendarTime): string {
   }
 }
 
-type PreviewTiming = Pick<CalendarPreviewItem, 'explicitUtcEnd' | 'explicitNamedEnd' | 'allDayLastDate' | 'noAvailability'>;
+type PreviewTiming = Pick<CalendarPreviewItem,
+  'explicitUtcEnd' | 'explicitNamedEnd' | 'utcDurationEnd' | 'allDayLastDate' | 'noAvailability'>;
 function render(items: (ImportedItem & PreviewTiming)[],
   use?: (control: HTMLButtonElement, item: ImportedItem) => void, showPreviewEnd = false,
   avoid?: (control: HTMLButtonElement, item: typeof items[number], target: 'slot' | 'week' | 'canvas-week') => void): DocumentFragment {
@@ -33,12 +34,13 @@ function render(items: (ImportedItem & PreviewTiming)[],
       summary.textContent = description;
       li.append(summary);
     } else li.textContent = description;
-    const explicitEnd = item.explicitUtcEnd ?? item.explicitNamedEnd;
-    if (showPreviewEnd && explicitEnd) {
+    const previewEnd = item.explicitUtcEnd ?? item.explicitNamedEnd ?? item.utcDurationEnd;
+    if (showPreviewEnd && previewEnd) {
       const end = document.createElement('time');
-      end.dateTime = explicitEnd.value;
-      end.textContent = label(explicitEnd);
+      end.dateTime = previewEnd.value;
+      end.textContent = label(previewEnd);
       li.append(' · Ends ', end);
+      if (item.utcDurationEnd) li.append(' (from event duration)');
     }
     if (showPreviewEnd && item.noAvailability) li.append(' · Not used to block study time.');
     if (item.sourceUrl) {
@@ -841,7 +843,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
         const currentSource = () => livePreviewRow(control);
         if (!currentSource()) return;
         const timing = { kind: item.kind, when: item.when, noAvailability: item.noAvailability,
-          explicitUtcEnd: item.explicitUtcEnd, explicitNamedEnd: item.explicitNamedEnd };
+          explicitUtcEnd: item.explicitUtcEnd, explicitNamedEnd: item.explicitNamedEnd, utcDurationEnd: item.utcDurationEnd };
         const interval = temporaryCalendarConflict(timing, new Date());
         const dates = { kind: item.kind, when: item.when, noAvailability: item.noAvailability,
           allDayLastDate: item.allDayLastDate };

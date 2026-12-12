@@ -10325,6 +10325,7 @@ try {
   try {
     const eventEndPage = await eventEndContext.newPage();
     eventEndPage.setDefaultTimeout(8_000);
+    await eventEndPage.clock.setFixedTime(new Date('2027-03-10T08:00:00Z'));
     await eventEndPage.goto(origin);
     await eventEndPage.getByText('Worker connected', { exact: true }).waitFor();
     await eventEndPage.getByText('Sign in with your deployment’s access token.', { exact: true }).waitFor();
@@ -10338,9 +10339,17 @@ try {
     await Promise.all([...startup, eventEndPage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
     const region = eventEndPage.getByRole('region', { name: 'Calendar files', exact: true });
     await region.getByText('No calendar saved in this browser.', { exact: true }).waitFor();
+    const slot = eventEndPage.getByRole('region', { name: 'Find a study slot', exact: true });
+    const findSlot = slot.getByRole('button', { name: 'Find slot', exact: true });
+    const avoidedTime = slot.locator('#study-slot-avoided-time');
+    const fit = (start, end) =>
+      `2027-03-10 · ${start}–${end} local time. Checked 2027-03-10 at 08:00. Nothing was added.`;
+    await slot.getByText('Save preferred study hours above to search for a slot.', { exact: true }).waitFor();
+    assert.equal(await findSlot.isDisabled(), true);
     const calls = [];
     const observe = request => calls.push(request.method());
     const timedTitle = 'Synthetic event with explicit end';
+    const durationTitle = 'Synthetic event with exact duration';
     const ambiguousTitle = 'Synthetic event with duplicate end';
     const allDayTitle = 'Synthetic multi-day break';
     const duplicateDateTitle = 'Synthetic duplicate date end';
@@ -10349,6 +10358,7 @@ try {
     const saved = region.locator('#calendar-saved-items');
     const assertSaved = async () => {
       await saved.getByText(timedTitle, { exact: false }).waitFor();
+      await saved.getByText(durationTitle, { exact: false }).waitFor();
       await saved.getByText(ambiguousTitle, { exact: false }).waitFor();
       for (const title of [allDayTitle, duplicateDateTitle]) {
         await saved.getByText(`${title} · 2027-03-10 (all day)`, { exact: true }).waitFor();
@@ -10362,6 +10372,8 @@ try {
         'BEGIN:VCALENDAR', 'VERSION:2.0',
         'BEGIN:VEVENT', 'UID:explicit-end', 'DTSTART:20270310T230000Z', 'DTEND:20270311T001500Z',
         `SUMMARY:${timedTitle}`, 'END:VEVENT',
+        'BEGIN:VEVENT', 'UID:duration-only', 'DTSTART:20270310T130000Z', 'DURATION:PT45M',
+        `SUMMARY:${durationTitle}`, 'END:VEVENT',
         'BEGIN:VEVENT', 'UID:ambiguous-end', 'DTSTART:20270310T230000Z', 'DTEND:20270311T001500Z', 'DTEND:20270311T003000Z',
         `SUMMARY:${ambiguousTitle}`, 'END:VEVENT',
         'BEGIN:VEVENT', 'UID:all-day-span', 'DTSTART;VALUE=DATE:20270310', 'DTEND;VALUE=DATE:20270312',
@@ -10378,6 +10390,48 @@ try {
       await timed.locator('time').waitFor();
       assert.equal(await timed.locator('time').getAttribute('datetime'), endIso);
       assert.match(await timed.textContent(), / · Ends /);
+      const duration = preview.getByRole('listitem').filter({ hasText: durationTitle });
+      await duration.locator('time').waitFor();
+      assert.equal(await duration.locator('time').getAttribute('datetime'), '2027-03-10T13:45:00.000Z');
+      assert.match(await duration.textContent(), /\(from event duration\)/);
+      const avoidDuration = duration.getByRole('button', { name: 'Avoid in study slots: ' + durationTitle, exact: true });
+      assert.equal(await avoidedTime.isVisible(), false);
+      await avoidDuration.press('Enter');
+      await region.getByText('This time cannot be used in the study-slot finder right now. Nothing was saved.',
+        { exact: true }).waitFor();
+      assert.equal(await avoidedTime.isVisible(), false);
+
+      const hours = eventEndPage.getByRole('form', { name: 'Preferred study hours', exact: true });
+      await hours.getByLabel('Start time', { exact: true }).fill('13:00');
+      await hours.getByLabel('End time', { exact: true }).fill('15:30');
+      await hours.getByRole('button', { name: 'Save study hours', exact: true }).press('Enter');
+      await hours.getByText('Preferred study hours saved in this browser.', { exact: true }).waitFor();
+      assert.equal(await findSlot.isEnabled(), true);
+      await slot.getByLabel('Duration (minutes)', { exact: true }).fill('25');
+      await slot.getByLabel('By date (optional)', { exact: true }).fill('2027-03-10');
+      await findSlot.press('Enter');
+      await slot.getByText(fit('13:00', '13:25'), { exact: true }).waitFor();
+      assert.equal(await avoidedTime.isVisible(), false);
+
+      await eventEndPage.evaluate(() => {
+        const transaction = IDBDatabase.prototype.transaction;
+        const observed = [];
+        window.durationActionStorage = { observed, restore: () => { IDBDatabase.prototype.transaction = transaction; } };
+        IDBDatabase.prototype.transaction = function (...args) {
+          observed.push([this.name, args[1] ?? 'readonly']);
+          return transaction.apply(this, args);
+        };
+      });
+      try {
+        await avoidDuration.press('Enter');
+        await slot.getByText('Temporarily avoiding 2027-03-10 · 13:00–13:45 local time.',
+          { exact: true }).waitFor();
+        await findSlot.press('Enter');
+        await slot.getByText(fit('13:45', '14:10'), { exact: true }).waitFor();
+        assert.deepEqual(await eventEndPage.evaluate(() => window.durationActionStorage.observed), []);
+      } finally {
+        await eventEndPage.evaluate(() => { window.durationActionStorage.restore(); delete window.durationActionStorage; });
+      }
       await ambiguous.waitFor();
       assert.equal(await ambiguous.locator('time').count(), 0);
       await preview.getByText(`${allDayTitle} · 2027-03-10 through 2027-03-11 (all day)`, { exact: true }).waitFor();
@@ -10386,6 +10440,9 @@ try {
       await region.getByText('Calendar saved on this browser.', { exact: true }).waitFor();
       await assertSaved();
       assert.equal(await preview.getByRole('listitem').count(), 0);
+      assert.equal(await avoidedTime.isVisible(), false);
+      await findSlot.press('Enter');
+      await slot.getByText(fit('13:00', '13:25'), { exact: true }).waitFor();
       assert.deepEqual(calls, [], 'Selecting, previewing and saving the local .ics file must not make requests.');
     } finally {
       eventEndPage.off('request', observe);
@@ -10407,8 +10464,8 @@ try {
         tx.onabort = () => { database.close(); reject(new Error('Synthetic saved calendar read was aborted.')); };
       };
     }));
-    assert.deepEqual(fields, Array.from({ length: 4 }, () => ['kind', 'sourceUrl', 'title', 'when']));
-    console.log('Browser local calendar: explicit UTC ends and all-day spans were preview-only, duplicates were omitted, and the local snapshot shape and zero-request gate were unchanged.');
+    assert.deepEqual(fields, Array.from({ length: 5 }, () => ['kind', 'sourceUrl', 'title', 'when']));
+    console.log('Browser local calendar: explicit UTC and duration-derived ends and all-day spans were preview-only, duplicates were omitted, and the local snapshot shape and zero-request gate were unchanged.');
   } finally {
     await eventEndContext.close();
   }

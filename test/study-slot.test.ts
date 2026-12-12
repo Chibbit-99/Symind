@@ -442,6 +442,33 @@ test('a single explicit UTC event temporarily removes time without changing the 
   assert.equal(temporaryCalendarConflict({ ...preview, explicitUtcEnd: undefined }, at(day)), null);
 });
 
+test('a positive UTC event duration blocks only the exact temporary interval', () => {
+  const date = '2027-02-15';
+  const now = at(date, '08:00:00');
+  const iso = (time: string) => at(date, time).toISOString().replace(/[-:]/g, '').replace('.000Z', 'Z');
+  const item = (time: string, ...extra: string[]) => previewCalendar(new TextEncoder().encode([
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:duration-fixture',
+    'DTSTART:' + iso(time), 'DURATION:PT45M', ...extra, 'END:VEVENT', 'END:VCALENDAR', '',
+  ].join('\r\n'))).items[0];
+  const busy = item('09:00:00');
+  assert.ok(busy);
+  const exact = temporaryCalendarConflict(busy, now);
+  assert.deepEqual(exact, { day: date, start: '09:00', end: '09:45' });
+  assert.ok(exact);
+  const original = compareStudySlots(hours, [], 30, date, now);
+  assert.ok(original.kind === 'choices');
+  assert.deepEqual(original.slots[0], { kind: 'slot', day: date, start: '09:00', end: '09:30' });
+  const moved = compareStudySlots(hours, [], 30, date, now, '', exact);
+  assert.ok(moved.kind === 'choices');
+  assert.deepEqual(moved.slots[0], { kind: 'slot', day: date, start: '09:45', end: '10:15' });
+  assert.equal(temporaryCalendarConflict(busy, at(date, '09:45:00')), null);
+  assert.equal(temporaryCalendarConflict({ ...busy, explicitUtcEnd: busy.utcDurationEnd }, now), null);
+  for (const candidate of [item('09:00:01'), item('09:00:00', 'TRANSP:TRANSPARENT')]) {
+    assert.ok(candidate?.utcDurationEnd);
+    assert.equal(temporaryCalendarConflict(candidate, now), null);
+  }
+});
+
 test('temporary calendar conflict rejects DST gaps and either copy of a repeated clock time', () => {
   const script = `
     import assert from 'node:assert/strict';
