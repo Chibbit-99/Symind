@@ -46,7 +46,7 @@ test('normalizes UTC and zoned time, preserving floating time and skipping DST g
   assert.equal(parsed.skipped, 3);
 });
 
-test('only browser preview shows valid explicit UTC event ends, without guessing other durations', () => {
+test('only browser preview keeps valid explicit UTC ends separate from duration-derived ends', () => {
   const start = 'DTSTART:20261204T230000Z';
   const end = 'DTEND:20261205T001500Z';
   const parsed = previewCalendar(calendar(
@@ -72,6 +72,56 @@ test('only browser preview shows valid explicit UTC event ends, without guessing
   assert.equal(parsed.items.length, 17);
   assert.deepEqual(parsed.items.filter(item => Object.hasOwn(item, 'explicitUtcEnd')).map(item => [item.uid, item.explicitUtcEnd]),
     [['later', { kind: 'instant', value: '2026-12-05T00:15:00.000Z', timeZone: 'UTC' }]]);
+});
+
+test('preview derives bounded UTC ends from exact positive hour/minute durations only', () => {
+  const start = 'DTSTART:20261204T231500Z';
+  const rows = [
+    event('UID:overnight', start, 'DURATION:PT1H30M'),
+    event('UID:whole-day-elapsed', start, 'DURATION:+PT1440M'),
+    event('UID:case', start, 'duration:pt45m'),
+    event('UID:zero', start, 'DURATION:PT0M'),
+    event('UID:negative', start, 'DURATION:-PT45M'),
+    event('UID:too-long', start, 'DURATION:PT24H1M'),
+    event('UID:seconds', start, 'DURATION:PT45M30S'),
+    event('UID:fractional', start, 'DURATION:PT1.5H'),
+    event('UID:days', start, 'DURATION:P1DT5H'), event('UID:weeks', start, 'DURATION:P1W'),
+    event('UID:empty', start, 'DURATION:PT'),
+    event('UID:named', 'DTSTART;TZID=America/New_York:20261204T231500', 'DURATION:PT45M'),
+    event('UID:floating', 'DTSTART:20261204T231500', 'DURATION:PT45M'),
+    event('UID:date', 'DTSTART;VALUE=DATE:20261204', 'DURATION:P1D'),
+    event('UID:parameter', start, 'DURATION;X-SYNTHETIC=FLAG:PT45M'),
+    event('UID:bare-parameter', start, 'DURATION;X-SYNTHETIC:PT45M'),
+    event('UID:both', start, 'DURATION:PT45M', 'DTEND:20261205T000000Z'),
+    event('UID:duplicate-duration', start, 'DURATION:PT45M', 'DURATION:PT45M'),
+    event('UID:same-revision', start, 'DURATION:PT45M'),
+    event('UID:same-revision', start, 'DURATION:PT50M'),
+    event('UID:conflicting-encoding', start, 'DURATION:PT45M'),
+    event('UID:conflicting-encoding', start, 'DTEND:20261205T000000Z'),
+    event('UID:later-revision', start, 'DURATION:PT45M', 'SEQUENCE:1'),
+    event('UID:later-revision', start, 'DURATION:PT30M', 'SEQUENCE:2'),
+    event('UID:overflow', 'DTSTART:99991231T233000Z', 'DURATION:PT45M'),
+    event('UID:transparent', start, 'DURATION:PT45M', 'TRANSP:TRANSPARENT'),
+    'BEGIN:VTODO\r\nUID:deadline\r\nDUE:20261204T231500Z\r\nDURATION:PT45M\r\nEND:VTODO',
+  ];
+  const input = calendar(...rows);
+  const parsed = previewCalendar(input);
+  assert.equal(parsed.skipped, 0);
+  assert.equal(parsed.items.length, 24);
+  assert.deepEqual(parsed.items.flatMap(item => item.utcDurationEnd ? [[item.uid, item.utcDurationEnd.value]] : []), [
+    ['overnight', '2026-12-05T00:45:00.000Z'], ['whole-day-elapsed', '2026-12-05T23:15:00.000Z'],
+    ['case', '2026-12-05T00:00:00.000Z'], ['later-revision', '2026-12-04T23:45:00.000Z'],
+    ['transparent', '2026-12-05T00:00:00.000Z'],
+  ]);
+  assert.equal(parsed.items.some(item => item.explicitUtcEnd || item.explicitNamedEnd || item.allDayLastDate), false);
+  assert.equal(parsed.items.find(item => item.uid === 'transparent')?.noAvailability, true);
+  const withoutDuration = calendar(...rows.map(row => row.replace(/^duration[^\r\n]*\r\n/gim, '')));
+  for (const profile of ['standard', 'pilot'] as const) {
+    assert.deepEqual(parseCalendarSnapshot(input, profile), parseCalendarSnapshot(withoutDuration, profile));
+  }
+  const stamp = 1_800_000_000_000;
+  assert.deepEqual(snapshot(parsed, stamp),
+    snapshot({ ...parsed, items: parsed.items.map(({ utcDurationEnd: _duration, ...item }) => item) }, stamp));
 });
 
 test('only preview shows all-day dates through the last included Gregorian day', () => {

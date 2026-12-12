@@ -41,15 +41,17 @@ const calendarConflicts = (value: WeeklyConflicts | undefined): readonly WeeklyC
 // Keep only local clock coordinates from the current, explicitly timed preview.
 // Never carry file data, labels, UIDs or source links into the slot finder.
 export function temporaryCalendarConflict(
-  item: Pick<CalendarPreviewItem, 'kind' | 'when' | 'explicitUtcEnd' | 'explicitNamedEnd' | 'noAvailability'>,
+  item: Pick<CalendarPreviewItem, 'kind' | 'when' | 'explicitUtcEnd' | 'explicitNamedEnd' | 'utcDurationEnd' | 'noAvailability'>,
   now: Date,
 ): TemporaryCalendarConflict | null {
   if (item.noAvailability || item.kind !== 'event' || item.when.kind !== 'instant' || !Number.isFinite(now.getTime())) return null;
   const zone = item.when.timeZone;
-  const explicitEnd = zone === 'UTC' ? item.explicitUtcEnd : zone.includes('/') ? item.explicitNamedEnd : undefined;
-  if (!explicitEnd || explicitEnd.timeZone !== zone) return null;
+  if (item.explicitUtcEnd && item.utcDurationEnd) return null;
+  const previewEnd = zone === 'UTC' ? item.explicitUtcEnd ?? item.utcDurationEnd :
+    zone.includes('/') ? item.explicitNamedEnd : undefined;
+  if (!previewEnd || previewEnd.timeZone !== zone) return null;
   const start = new Date(item.when.value);
-  const end = new Date(explicitEnd.value);
+  const end = new Date(previewEnd.value);
   if (![start, end].every(value => Number.isFinite(value.getTime()) && value.getSeconds() === 0 &&
       value.getMilliseconds() === 0) || end <= now || start >= end) return null;
   const day = localDay(start);
