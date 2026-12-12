@@ -884,6 +884,45 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
         }
       }
     });
+    const findCheck = row.getByRole('button', { name: 'Find scheduled Canvas check in Activity: ' + entry.title });
+    const exactActivity = history.getByRole('listitem').filter({
+      has: page.locator(`time[datetime="${new Date(entry.canvasCheckScheduledAt).toISOString()}"]`),
+    }).getByText('Deadline update added to Inbox', { exact: true });
+    const activityFilter = page.getByLabel('Filter scheduled checks', { exact: true });
+    await activityFilter.selectOption('problems');
+    await findCheck.press('Enter');
+    await row.getByText('This check is not uniquely visible in loaded Activity. Activity filters were not changed.',
+      { exact: true }).waitFor();
+    await hashIs('#inbox');
+    assert.equal(await focused(findCheck), true);
+    assert.equal(await activityFilter.inputValue(), 'problems');
+    await activityFilter.selectOption('updated');
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    for (const colorScheme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme });
+      await row.getByRole('button', { name: 'Find current Canvas deadline: ' + entry.title, exact: true }).focus();
+      await page.keyboard.press('Tab');
+      assert.equal(await focused(findCheck), true);
+      await findCheck.scrollIntoViewIfNeeded();
+      assert.equal(await findCheck.evaluate(button => {
+        const box = button.getBoundingClientRect();
+        return box.left >= 0 && box.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth &&
+          button.matches(':focus-visible');
+      }), true);
+      await page.keyboard.press('Enter');
+      await hashIs('#activity');
+      assert.equal(await focused(exactActivity), true);
+      assert.equal(await activityFilter.inputValue(), 'updated');
+      assert.equal(await row.getByText('Unread', { exact: true }).isVisible(), true);
+      await page.goBack();
+      await hashIs('#inbox');
+    }
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+    await activityFilter.selectOption('all');
+    assert.deepEqual(await page.evaluate(() => globalThis.activityRouteIO), []);
+    assert.deepEqual(routeAttempts, []);
+    assert.equal(await context.pages().length, 1);
     await nav.getByRole('link', { name: 'Today', exact: true }).press('Enter');
     await hashIs('#planner');
     await reviewTimed.press('Enter');

@@ -23,7 +23,7 @@ export function wireCanvasActivity() {
   const deskStatus = document.getElementById('desk-recent-checks-status');
   const deskItems = document.getElementById('desk-recent-checks-items');
   if (!section || !refresh || !status || !items || !filter || !dates || !dateTools || !results) {
-    return (_signedIn: boolean) => {};
+    return { show: (_signedIn: boolean) => {}, findVisibleCheck: (_scheduledAt: number) => false };
   }
   const resetFilters = document.createElement('button');
   resetFilters.id = 'activity-reset-filters';
@@ -45,6 +45,25 @@ export function wireCanvasActivity() {
   let signedIn = false;
   let pending: AbortController | undefined;
   let loaded: CanvasActivityEntry[] | null = null;
+  let current = false;
+  const paintedChecks = new Map<CanvasActivityEntry, HTMLElement>();
+
+  const findVisibleCheck = (scheduledAt: number) => {
+    if (!signedIn || !current || !loaded || pending || section.hidden || document.hidden) return false;
+    // Identical display text or finish time is not evidence of this run.
+    // Refuse duplicates even when the active filter happens to hide one.
+    const matches = loaded.filter(entry => entry.scheduledAt === scheduledAt);
+    const entry = matches.length === 1 ? matches[0] : undefined;
+    if (entry?.outcome !== 'updated' || entry.finishedAt === null) return false;
+    const row = paintedChecks.get(entry);
+    const label = row?.querySelector('strong');
+    if (!row || !label || !items.contains(row) || label.closest('[hidden], [inert]') ||
+        !label.getClientRects().length) return false;
+    location.hash = section.id;
+    label.tabIndex = -1;
+    label.focus();
+    return true;
+  };
 
   const renderTime = (ms: number, prefix: string) => {
     const time = document.createElement('time');
@@ -130,8 +149,10 @@ export function wireCanvasActivity() {
     const scoped = selectedDay ? loaded.filter(entry => scheduledDay(entry) === selectedDay) : loaded;
     const entries = filter.value === 'updated' ? scoped.filter(entry => entry.outcome === 'updated') :
       filter.value === 'problems' ? scoped.filter(entry => problemOutcomes.has(entry.outcome)) : scoped;
+    paintedChecks.clear();
     items.replaceChildren(...entries.map(entry => {
       const item = checkRow(entry);
+      paintedChecks.set(entry, item);
       if (entry.finishedAt !== null) item.append(renderTime(entry.finishedAt, 'Finished: '));
       return item;
     }));
@@ -145,6 +166,8 @@ export function wireCanvasActivity() {
 
   const clear = () => {
     loaded = null;
+    current = false;
+    paintedChecks.clear();
     drawDateOptions('');
     filter.value = 'all';
     filter.disabled = true;
@@ -160,6 +183,7 @@ export function wireCanvasActivity() {
     pending?.abort();
     const task = new AbortController();
     pending = task;
+    current = false;
     refresh.disabled = true;
     status.textContent = 'Loading calendar checks…';
     drawSummary('loading');
@@ -187,6 +211,7 @@ export function wireCanvasActivity() {
       draw();
       drawSummary('loaded');
       drawDesk(loaded.length ? '' : 'No scheduled Canvas checks yet.', loaded);
+      current = true;
     } catch {
       if (!task.signal.aborted) {
         drawSummary('failed');
@@ -217,7 +242,7 @@ export function wireCanvasActivity() {
     draw();
   });
   refresh.addEventListener('click', () => { void load(); });
-  return (enabled: boolean) => {
+  const show = (enabled: boolean) => {
     signedIn = enabled;
     section.hidden = !enabled;
     if (enabled) void load();
@@ -229,4 +254,5 @@ export function wireCanvasActivity() {
       clear();
     }
   };
+  return { show, findVisibleCheck };
 }
