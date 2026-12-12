@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS, newCalendarMarkerUid, prepareStudyBlockCalendar } from '../apps/web/src/manual-deadline-ics.ts';
-import { previewCalendar } from '../packages/shared/src/calendar.ts';
+import { parseCalendarSnapshot, previewCalendar } from '../packages/shared/src/calendar.ts';
+import { observeAllDayCalendarBytes } from '../packages/shared/src/connector-read.ts';
 
 const now = new Date('2027-03-10T11:12:13.456+13:00');
 const encoder = new TextEncoder();
@@ -12,7 +13,7 @@ const fixtureIds = () => {
 };
 const marker = { title: 'Synthetic exam, topic; \\ notes 🧪', dueDate: '2028-02-29' };
 
-test('exports only date-only transparent markers and escapes literal text', () => {
+test('exports date-only transparent events, not assignment deadlines, and escapes literal text', async () => {
   const privateFields = { ...marker, subject: 'discard this subject', id: 'local-id', sourceUrl: 'https://invalid.test/' };
   const result = buildManualDeadlineIcs([privateFields], now, fixtureIds());
   assert.deepEqual(result.split('\r\n'), [
@@ -23,8 +24,17 @@ test('exports only date-only transparent markers and escapes literal text', () =
   ]);
   const parsed = previewCalendar(encoder.encode(result));
   assert.equal(parsed.skipped, 0);
-  assert.deepEqual(parsed.items.map(item => [item.kind, item.title, item.when]), [['event', marker.title,
-    { kind: 'date', value: marker.dueDate }]]);
+  assert.deepEqual(parsed.items.map(item => [item.kind, item.title, item.when, item.noAvailability]), [['event', marker.title,
+    { kind: 'date', value: marker.dueDate }, true]]);
+  const snapshot = parseCalendarSnapshot(encoder.encode(result), 'pilot');
+  assert.deepEqual(snapshot.items.map(item => item.kind), ['event']);
+  assert.equal(Object.hasOwn(snapshot.items[0] ?? {}, 'noAvailability'), false);
+  const receipt = await observeAllDayCalendarBytes({
+    version: 2, sourceId: 'synthetic-marker', sourceRevision: 1, read: 'assignment-deadlines',
+    startDay: marker.dueDate, endDay: marker.dueDate, referenceOrigin: null,
+  }, encoder.encode(result), now.getTime());
+  assert.equal(receipt?.outcome, 'available');
+  assert.deepEqual(receipt?.records, []);
 });
 
 test('folds UTF-8 without splitting codepoints and cannot inject content lines via a title', () => {

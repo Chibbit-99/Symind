@@ -310,6 +310,12 @@ try {
     const allDayFile = name => ({ name, mimeType: 'text/calendar', buffer: Buffer.from([
       'BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT', 'UID:synthetic-closure',
       `SUMMARY:${allDayTitle}`, 'DTSTART;VALUE=DATE:20270311', 'DTEND;VALUE=DATE:20270313', 'END:VEVENT',
+      'BEGIN:VEVENT', 'UID:synthetic-transparent-span', 'SUMMARY:Synthetic transparent span',
+      'DTSTART;VALUE=DATE:20270311', 'DTEND;VALUE=DATE:20270313', 'TRANSP:TRANSPARENT', 'END:VEVENT',
+      'BEGIN:VEVENT', 'UID:synthetic-transparent-time', 'SUMMARY:Synthetic transparent time',
+      'DTSTART:20270312T170000Z', 'DTEND:20270312T174000Z', 'TRANSP:TRANSPARENT', 'END:VEVENT',
+      'BEGIN:VEVENT', 'UID:synthetic-marker', 'SUMMARY:Synthetic deadline marker',
+      'DTSTART;VALUE=DATE:20270311', 'TRANSP:TRANSPARENT', 'END:VEVENT',
       'BEGIN:VEVENT', 'UID:synthetic-without-end', 'SUMMARY:Synthetic day without end',
       'DTSTART;VALUE=DATE:20270311', 'END:VEVENT', 'BEGIN:VTODO', 'UID:synthetic-date-deadline',
       'SUMMARY:Synthetic calendar due date', 'DUE;VALUE=DATE:20270311', 'END:VTODO',
@@ -321,6 +327,13 @@ try {
     await calendarFile.setInputFiles(allDayFile('weekly-all-day.ics'));
     await allDayAction.waitFor();
     assert.equal(await page.getByRole('button', { name: /Avoid.*(?:day without end|calendar due date)/ }).count(), 0);
+    const fileRows = page.locator('#calendar-preview li');
+    for (const title of ['Synthetic transparent span', 'Synthetic transparent time', 'Synthetic deadline marker']) {
+      const item = fileRows.filter({ hasText: title });
+      await item.waitFor();
+      assert.match(await item.textContent(), /Not used to block study time\./);
+      assert.equal(await item.getByRole('button', { name: /Avoid|Set aside|Copy to draft|Review date-only/ }).count(), 0);
+    }
     assert.equal(await page.getByRole('button', { name: `Avoid in study slots: ${allDayTitle}`, exact: true }).count(), 0);
     await preview.press('Enter');
     await shown('Synthetic Friday prep', '2027-03-11 · 09:00–09:30').waitFor();
