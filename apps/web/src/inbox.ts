@@ -5,7 +5,8 @@ const maxSearchLength = 120;
 const comparableTitle = (text: string) => text.normalize('NFC').toLowerCase().normalize('NFC');
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
-export function wireInbox(findVisibleDeadline: (sourceHref: string) => boolean) {
+export function wireInbox(findVisibleDeadline: (sourceHref: string) => boolean,
+  findVisibleCheck: (scheduledAt: number) => boolean) {
   const panel = document.getElementById('inbox');
   const nav = document.getElementById('desk-nav');
   const list = document.getElementById('inbox-items');
@@ -15,12 +16,12 @@ export function wireInbox(findVisibleDeadline: (sourceHref: string) => boolean) 
   if (!panel || !list || !status || !refresh || !more) {
     return { show: (_signedIn: boolean) => {}, findVisibleUpdate: (_sourceHref: string) => false };
   }
-  return mountInbox(panel, nav, list, status, refresh, more, findVisibleDeadline);
+  return mountInbox(panel, nav, list, status, refresh, more, findVisibleDeadline, findVisibleCheck);
 }
 
 function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLElement,
   status: HTMLElement, refresh: HTMLButtonElement, more: HTMLButtonElement,
-  findVisibleDeadline: (sourceHref: string) => boolean) {
+  findVisibleDeadline: (sourceHref: string) => boolean, findVisibleCheck: (scheduledAt: number) => boolean) {
 
   const unreadFilter = document.createElement('button');
   unreadFilter.type = 'button';
@@ -178,15 +179,32 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
     time.textContent = 'Update recorded: ' + dateTime.format(date);
     meta.append(tag, time);
     const scheduledAt = entry.canvasCheckScheduledAt;
+    const actions = document.createElement('div');
+    actions.className = 'inbox-actions';
+    let checkNavigation: { button: HTMLButtonElement; feedback: HTMLElement } | undefined;
     if (typeof scheduledAt === 'number' && Number.isSafeInteger(scheduledAt) && scheduledAt > 0 && scheduledAt <= 8.64e15) {
       const check = document.createElement('time');
       check.dataset.inboxCanvasCheck = '';
       check.dateTime = new Date(scheduledAt).toISOString();
       check.textContent = 'Scheduled Canvas check: ' + dateTime.format(scheduledAt);
       meta.append(check);
+      const find = document.createElement('button');
+      find.type = 'button';
+      find.textContent = 'Find check in Activity';
+      find.setAttribute('aria-label', 'Find scheduled Canvas check in Activity: ' + entry.title);
+      const feedback = document.createElement('p');
+      feedback.setAttribute('role', 'status');
+      feedback.hidden = true;
+      find.addEventListener('click', event => {
+        if (!event.isTrusted || !canFilter() || !badgeCurrent || document.hidden || find.disabled ||
+            !list.contains(item) || find.closest('[hidden], [inert]')) return;
+        const found = findVisibleCheck(scheduledAt);
+        feedback.hidden = found;
+        feedback.textContent = found ? '' :
+          'This check is not uniquely visible in loaded Activity. Activity filters were not changed.';
+      });
+      checkNavigation = { button: find, feedback };
     }
-    const actions = document.createElement('div');
-    actions.className = 'inbox-actions';
     if (entry.sourceUrl) {
       const url = new URL(entry.sourceUrl);
       if (url.protocol === 'https:') {
@@ -267,6 +285,10 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
       });
       actions.append(find);
       item.append(feedback);
+    }
+    if (checkNavigation) {
+      actions.append(checkNavigation.button);
+      item.append(checkNavigation.feedback);
     }
     return item;
   }
