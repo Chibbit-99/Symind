@@ -154,7 +154,8 @@ try {
       globalThis.captureFixture.revoked.push(value);
       return revoke.call(URL, value);
     };
-    Object.assign(globalThis.chrome ??= {}, {
+    globalThis.chrome ??= {};
+    Object.assign(globalThis.chrome, {
       tabs: { query: async () => [{ id: 1, active: true, incognito: false, url: activeUrl }] },
       scripting: { executeScript: async () => {
         globalThis.captureFixture.injections++;
