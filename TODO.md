@@ -128,6 +128,8 @@ Engineering note: the [offline release-bundle verifier](docs/engineering/release
 
 Local calendar export: review and download up to ten selected manual deadlines as an `.ics` ([#135](https://github.com/Chibbit-99/Symind/pull/135)). It creates all-day events if separately imported by the owner; it does not write to a calendar or restore deadlines.
 
+The confirmed manual week receipt can separately prepare one `.ics` for the exact study blocks it saved. The file uses explicit timed events, not all-day deadline markers; preparing it does not download, fetch, or update a calendar.
+
 ## 3. Connect school accounts and approve external actions
 
 - [x] Define a [common connector read contract](docs/engineering/connector-read-contract.md) for scoped reads, freshness, source references, and errors. The passive v1 shape separates independently reviewed scope from tool names, source data, and model output. No connector wiring or runtime permission enforcement is claimed.
