@@ -116,6 +116,16 @@ try {
   await page.clock.setFixedTime(new Date('2027-03-10T23:59:00Z'));
   await page.goto(origin);
   await page.getByText('Sign in with your deployment’s access token.').waitFor();
+  await page.setViewportSize({ width: 320, height: 720 });
+  const signedOutOwner = page.locator('.desk-rail > .desk-owner');
+  await signedOutOwner.waitFor();
+  const signedOutToken = signedOutOwner.getByLabel('Owner access token', { exact: true });
+  await signedOutToken.focus();
+  await page.keyboard.press('Tab');
+  await assertFocused(signedOutOwner.getByRole('button', { name: 'Sign in', exact: true }));
+  assert.equal(await page.getByRole('link', { name: 'Owner access', exact: true }).count(), 0);
+  assert.equal(await page.locator('.desk-layout > .desk-owner').count(), 0);
+  await page.setViewportSize({ width: 1280, height: 720 });
   assert.equal(await page.getByRole('navigation', { name: 'Study desk' }).count(), 0);
   assert.equal(await page.locator('.desk-layout').evaluate(layout => getComputedStyle(layout).display), 'block');
   assert.equal(await page.locator('#planner').isVisible(), false);
@@ -411,6 +421,7 @@ try {
     assert.deepEqual(await page.locator('.desk-workspace-card h3').allTextContents(), ['Goals', 'Connections', 'Calendar files']);
     assert.equal(await page.locator('.desk-owner #owner-lock-help').isVisible(), true);
     assert.equal(await page.locator('.desk-owner #owner-lock').isVisible(), true);
+    assert.equal(await page.locator('.desk-rail > .desk-owner').count(), 1);
     const tabs = page.getByRole('navigation', { name: 'Current section', exact: true });
     assert.deepEqual(await tabs.getByRole('link').allTextContents(), ['Today', 'Inbox', 'Goals']);
 
@@ -510,6 +521,19 @@ try {
         assert.equal(compact.linkLabelsFit, true, 'The seven links must retain every visible label.');
       }
     }
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 720 });
+      await page.locator('.desk-layout > .desk-owner').waitFor();
+      const lastNav = desk.getByRole('link', { name: 'Calendar files', exact: true });
+      const firstContent = actions.getByRole('link', { name: 'View inbox', exact: true });
+      await lastNav.focus();
+      await page.keyboard.press('Tab');
+      await assertFocused(firstContent);
+      await page.keyboard.press('Shift+Tab');
+      await assertFocused(lastNav);
+      assert.equal(await page.evaluate(() => document.querySelectorAll('#owner-heading').length), 1);
+    }
+    await page.setViewportSize({ width: 320, height: 720 });
     await assertNarrowOwnerReflow(page, [desk]);
     await desk.getByRole('link', { name: 'Subjects', exact: true }).press('Enter');
     await page.waitForURL(url => url.hash === '#subjects');
@@ -524,7 +548,12 @@ try {
     await assertFocused(page.getByRole('heading', { name: 'Owner access', exact: true }));
     assert.equal(await page.getByRole('button', { name: 'Lock this tab', exact: true }).isVisible(), true);
     assert.equal(await page.getByRole('button', { name: 'Sign out', exact: true }).isVisible(), true);
+    const lock = page.getByRole('button', { name: 'Lock this tab', exact: true });
+    await page.keyboard.press('Tab');
+    await assertFocused(lock);
     await page.setViewportSize({ width: 1280, height: 720 });
+    await page.locator('.desk-rail > .desk-owner').waitFor();
+    await assertFocused(lock);
     await desk.getByRole('link', { name: 'Inbox', exact: true }).press('Enter');
     assert.equal(await navStorage.evaluate(probe => probe.count()), 0);
     assert.deepEqual(navigationRequests, [], 'Study desk fragment navigation must not make requests.');
@@ -11436,6 +11465,15 @@ try {
     await expectTheme('dark', null);
     await appearance.press('Enter');
     assert.equal(await system.isChecked(), true);
+    await system.press('Escape');
+    await themed.locator('.desk-layout > .desk-owner').waitFor();
+    await themed.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
+    await assertOwnerPresentationCleared(themed);
+    const lockedOwner = themed.locator('.desk-rail > .desk-owner');
+    await lockedOwner.waitFor();
+    const lockedToken = lockedOwner.getByLabel('Owner access token', { exact: true });
+    await assertFocused(lockedToken);
+    assert.equal(await lockedToken.inputValue(), '');
     console.log('Browser Appearance: system and explicit themes, mobile/desktop geometry, native radio keyboard, zero I/O, reload returns to system.');
   } finally {
     await appearanceContext.close();

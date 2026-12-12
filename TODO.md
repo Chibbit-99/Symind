@@ -21,6 +21,7 @@ Initial foundation: the local D1 binding applies `0001_foundation.sql` with the 
 ## 1. Ship the always-on planner
 
 - [ ] Apply the [Symind UI Lab design reference](docs/design/ui-lab/README.md) to the live web app. Adapt navigation, cards, and light/dark and mobile layouts to actual planner states; retain owner sign-in, real connections, and accessible interactions. Do not ship the mock data or mock actions.
+  - On compact screens, signed-in navigation now leads by keyboard into the study workspace before the visually lower Owner access controls. Desktop keeps its rail, and signed-out or locked views still lead directly to the owner gate.
 - [x] Verify keyboard jumps focus labeled Study desk sections in Chrome without adding Tab stops or network requests.
 
 - [x] Add a browser-local Today and upcoming list with a subject filter, manual deadlines, completion, and snoozing. Keep these drafts in IndexedDB, not D1.
