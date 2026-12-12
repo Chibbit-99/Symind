@@ -77,8 +77,8 @@ export function temporaryCalendarConflict(
   return { day, start: wallTime(first), end: wallTime(last), ...(overnight ? { endDay } : {}) };
 }
 
-// Only explicit multi-day spans from an unsaved preview. The parser has
-// already converted exclusive DTEND to the last included calendar date.
+// Only exact all-day dates from an unsaved preview. The parser has already
+// converted exclusive DTEND or the one-day default to the last included date.
 export function temporaryAllDayDates(
   item: Pick<CalendarPreviewItem, 'kind' | 'when' | 'allDayLastDate' | 'noAvailability'>, now: Date,
 ): TemporaryAllDayDates | null {
@@ -87,7 +87,7 @@ export function temporaryAllDayDates(
       !Number.isFinite(now.getTime()) || !isLocalDay(item.when.value) || !isLocalDay(lastDay)) return null;
   const day = item.when.value;
   const starts = new Date(day + 'T12:00:00');
-  if (localDay(starts) !== day || lastDay <= day || lastDay > localDay(starts, 6) ||
+  if (localDay(starts) !== day || lastDay < day || lastDay > localDay(starts, 6) ||
       lastDay < localDay(now) || lastDay > localDay(now, 6)) return null;
   return { day, lastDay };
 }
@@ -547,7 +547,8 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek, findSave
   const describeExclusion = (value: ReviewedCalendarExclusion) => {
     if ('lastDay' in value.interval) {
       const { day, lastDay } = value.interval;
-      return ` Temporary calendar exclusion (not saved): ${day} through ${lastDay} (all day).`;
+      const dates = day === lastDay ? day : `${day} through ${lastDay}`;
+      return ` Temporary calendar exclusion (not saved): ${dates} (all day).`;
     }
     const { day, start, end, endDay } = value.interval;
     return endDay ? ` Temporary calendar exclusion (not saved): ${day} ${start} through ${endDay} ${end} local time.` :

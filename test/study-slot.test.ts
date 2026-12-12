@@ -535,6 +535,36 @@ test('a reviewed explicit all-day span excludes only its local dates from weekly
   assert.equal(manualWeekIsCurrent(plan, hours, [], 30, now), false);
 });
 
+test('one exact all-day DATE can be avoided without also excluding the next date', () => {
+  const now = at('2027-02-15', '08:00:00');
+  const event = (uid: string, ...fields: string[]) => ['BEGIN:VEVENT', 'UID:' + uid, 'SUMMARY:One day',
+    'DTSTART;VALUE=DATE:20270215', ...fields, 'END:VEVENT'];
+  const bytes = new TextEncoder().encode([
+    'BEGIN:VCALENDAR', 'VERSION:2.0',
+    ...event('default'), ...event('exclusive-end', 'DTEND;VALUE=DATE:20270216'),
+    ...event('invalid-end', 'DTEND;VALUE=DATE:20270215'), ...event('duration-only', 'DURATION:P1D'),
+    ...event('transparent', 'TRANSP:TRANSPARENT'), 'END:VCALENDAR', '',
+  ].join('\r\n'));
+  const items = previewCalendar(bytes).items;
+  const tasks = [deadline('one-day', '2027-02-17')];
+  assert.equal(previewManualStudyWeek(tasks, ['one-day'], hours, [], 30, now)?.[0]?.slot?.day, '2027-02-15');
+  for (const uid of ['default', 'exclusive-end']) {
+    const item = items.find(item => item.uid === uid);
+    assert.ok(item);
+    const dates = temporaryAllDayDates(item, now);
+    assert.deepEqual(dates, { day: '2027-02-15', lastDay: '2027-02-15' });
+    assert.ok(dates);
+    const after = previewManualStudyWeek(tasks, ['one-day'], hours, [], 30, now, '', [], [], dates);
+    assert.deepEqual(after?.[0]?.slot, { kind: 'slot', day: '2027-02-16', start: '09:00', end: '09:30' });
+    assert.equal(temporaryAllDayDates(item, at('2027-02-16')), null);
+  }
+  for (const uid of ['invalid-end', 'duration-only', 'transparent']) {
+    const item = items.find(item => item.uid === uid);
+    assert.ok(item);
+    assert.equal(temporaryAllDayDates(item, now), null);
+  }
+});
+
 test('transparent or invalid busy declarations remain visible but never reserve study availability', () => {
   const now = at('2027-02-15', '08:00:00');
   const allDay = (uid: string, ...extra: string[]) => ['BEGIN:VEVENT', 'UID:' + uid, 'SUMMARY:All-day label',
