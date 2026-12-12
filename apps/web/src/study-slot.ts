@@ -318,7 +318,7 @@ export function previewManualStudyWeek(
 type CanvasWeekDeadlines = CanvasToday['deadlines'];
 type CanvasWeekCandidate = { title: string; dueDate: string; href: string; order: number };
 export type CanvasWeekPreview = { kind: 'unavailable' | 'insufficient' } |
-  { kind: 'plan'; rows: { candidate: CanvasWeekCandidate; slot: ProposedSlot | null }[] };
+  { kind: 'plan'; rows: { candidate: CanvasWeekCandidate; slot: ProposedSlot | null }[]; expiresAt: number };
 
 export function canvasWeekCandidates(deadlines: CanvasWeekDeadlines, now: Date): CanvasWeekCandidate[] {
   if (!Number.isFinite(now.getTime()) || deadlines.length > MAX_DRAFTS) return [];
@@ -349,12 +349,27 @@ export function previewCanvasStudyWeek(
   const tasks = candidates.map(({ title, dueDate }, index) => ({
     id: String(index).padStart(2, '0'), title, dueDate, subject: '', completed: false, snoozedUntil: null,
   }));
-  const plan = previewManualStudyWeek(tasks, tasks.map(({ id }) => id), hours, blocks, 25, now);
+  // Weekly results expire as the first session starts. Even at an exact
+  // minute, do not produce a result that has already reached that boundary.
+  const afterNow = new Date(now.getTime() + 1);
+  const today = localDay(now);
+  if (localDay(afterNow) !== today) return { kind: 'unavailable' };
+  const plan = previewManualStudyWeek(tasks, tasks.map(({ id }) => id), hours, blocks, 25, afterNow);
   if (!plan || plan.length !== candidates.length) return { kind: 'unavailable' };
   const slots = new Map(plan.map(({ task, slot }) => [task.id, slot]));
-  return { kind: 'plan', rows: candidates.map((candidate, index) => ({
+  const rows = candidates.map((candidate, index) => ({
     candidate, slot: slots.get(tasks[index]?.id ?? '') ?? null,
-  })) };
+  }));
+  const tomorrow = localDay(now, 1);
+  const nextDayOffset = new Date(`${tomorrow}T12:00:00`).getTimezoneOffset();
+  let expiresAt = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
+  for (const { slot } of rows) {
+    if (slot?.day !== today) continue;
+    const start = checkedInstant(today, minutesOf(slot.start), nextDayOffset);
+    if (start === null || start <= now.getTime()) return { kind: 'unavailable' };
+    expiresAt = Math.min(expiresAt, start);
+  }
+  return { kind: 'plan', rows, expiresAt };
 }
 
 type ManualWeekPlan = NonNullable<ReturnType<typeof previewManualStudyWeek>>;

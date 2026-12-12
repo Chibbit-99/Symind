@@ -11537,6 +11537,19 @@ try {
     assert.deepEqual(await weeklySuggestions.getByRole('link').evaluateAll(links => links.map(link => link.href)),
       [`${syntheticSource}-second`, ...[1, 2, 3, 4].map(i => `${syntheticSource}-weekly-${i}`)]);
     await assertNarrowOwnerReflow(todayPage, [region, weekRegion, weeklySuggestions]);
+    const firstWeekSource = getWeeklyRows().first().getByRole('link');
+    await firstWeekSource.focus();
+    await assertFocused(firstWeekSource);
+    // The clock crosses the first scheduled start without changing the date,
+    // focus or inputs. An automatic repaint must retire, not replan.
+    await todayPage.clock.fastForward(71 * 60_000);
+    await weeklySuggestions.waitFor({ state: 'hidden' });
+    assert.equal(await weeklyStatus.textContent(), '');
+    await assertFocused(previewWeek);
+    await previewWeek.press('Enter');
+    assert.match(await weeklyStatus.textContent(), /^4 of 5 date-only deadlines fit/);
+    assert.match(await getWeeklyRows().nth(0).textContent(), /09:16–09:41 local time/);
+    assert.doesNotMatch(await weeklySuggestions.textContent(), /09:15–09:40/);
     assert.equal(await todayPage.locator('#study-block-list li').count(), 1);
     assert.deepEqual(await studyDraftValues(), blankBlock);
     await todayPage.clock.setSystemTime(new Date('2027-03-13T00:00:02Z'));

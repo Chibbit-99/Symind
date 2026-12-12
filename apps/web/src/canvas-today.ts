@@ -73,14 +73,14 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
   weekRows.hidden = true;
   week.append(weekButton, weekStatus, weekRows);
   list.after(week);
-  let weekDay = '';
+  let weekClock: { started: number; expires: number; day: string; zone: string } | null = null;
   let weekTimer: number | undefined;
   const clearWeekPreview = () => {
     const returnFocus = !week.hidden && !document.hidden && weekRows.contains(document.activeElement);
     weekRows.replaceChildren();
     weekRows.hidden = true;
     weekStatus.textContent = '';
-    weekDay = '';
+    weekClock = null;
     window.clearTimeout(weekTimer);
     weekTimer = undefined;
     if (returnFocus) weekButton.focus();
@@ -89,6 +89,24 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
     week.hidden = true;
     clearWeekPreview();
   };
+  const localZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const expireWeekPreview = (now = new Date()) => {
+    if (!weekClock || (now.getTime() >= weekClock.started && now.getTime() < weekClock.expires &&
+        localDay(now) === weekClock.day && localZone() === weekClock.zone)) return false;
+    clearWeekPreview();
+    return true;
+  };
+  const watchWeekClock = () => {
+    const now = new Date();
+    if (expireWeekPreview(now) || !weekClock) return;
+    // Recheck the wall clock even when a clock adjustment does not move timers.
+    weekTimer = window.setTimeout(watchWeekClock, Math.min(60_000, weekClock.expires - now.getTime()));
+  };
+  const guardWeekSource = (event: MouseEvent) => {
+    if (expireWeekPreview()) event.preventDefault();
+  };
+  weekRows.addEventListener('click', guardWeekSource);
+  weekRows.addEventListener('auxclick', guardWeekSource);
   weekButton.addEventListener('click', event => {
     const snapshot = reviewableSnapshot;
     if (!event.isTrusted || !snapshot || !signedIn || document.hidden || !panel.contains(weekButton) ||
@@ -118,9 +136,8 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
     weekStatus.textContent = `${fitted} of ${plan.rows.length} date-only deadlines fit. ` +
       'Uses last-loaded saved study hours and manual blocks for today and the next six local dates. ' +
       'At most the five earliest eligible deadlines are included. Other calendars and timed deadlines are not checked. Nothing was saved.';
-    weekDay = localDay(now);
-    const nextDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-    weekTimer = window.setTimeout(clearWeekPreview, Math.max(1, nextDay.getTime() - now.getTime()));
+    weekClock = { started: now.getTime(), expires: plan.expiresAt, day: localDay(now), zone: localZone() };
+    watchWeekClock();
   });
   const clearLocalPreviews = () => {
     clearStudyPreview();
@@ -130,10 +147,11 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
   document.addEventListener('visibilitychange', clearLocalPreviews);
   window.addEventListener('pagehide', clearLocalPreviews);
   window.addEventListener('hashchange', clearWeekPreview);
+  window.addEventListener('focus', () => expireWeekPreview());
   document.addEventListener('focusin', () => {
     const now = new Date();
     if (studyDay && (studyDay !== localDay(now) || now.getTime() >= previewExpiresAt)) clearStudyPreview();
-    if (weekDay && weekDay !== localDay(now)) clearWeekPreview();
+    expireWeekPreview(now);
   });
   const findVisibleDeadline = (sourceHref: string) => {
     if (!signedIn || panel.hidden || document.hidden || !reviewableSnapshot) return false;

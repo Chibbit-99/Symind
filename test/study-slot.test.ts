@@ -679,5 +679,34 @@ test('Canvas weekly preview uses temporary nonoverlapping slots and reports shor
     { kind: 'slot', day: '2027-03-12', start: '09:40', end: '10:05' },
     null,
   ]);
+  assert.equal(plan.expiresAt, at('2027-03-12', '09:15:00').getTime());
   assert.deepEqual(busy, [block('09:00', '09:15', '2027-03-12')]);
+  const atBoundary = previewCanvasStudyWeek(deadlines, chosenHours, busy, at('2027-03-12', '09:15:00'));
+  if (atBoundary.kind !== 'plan') assert.fail();
+  assert.equal(atBoundary.rows[0]?.slot?.start, '09:16');
+  assert.equal(atBoundary.expiresAt, at('2027-03-12', '09:16:00').getTime());
+  const noFits = previewCanvasStudyWeek(deadlines, chosenHours, busy, at('2027-03-12', '10:10:00'));
+  if (noFits.kind !== 'plan') assert.fail();
+  assert.ok(noFits.rows.every(({ slot }) => slot === null));
+  assert.equal(noFits.expiresAt, at('2027-03-13', '00:00:00').getTime());
+});
+
+test('Canvas week expiry uses a real unambiguous start after DST gaps and folds', () => {
+  const script = `
+    import assert from 'node:assert/strict';
+    import { previewCanvasStudyWeek } from ${JSON.stringify(new URL('../apps/web/src/study-slot.ts', import.meta.url).href)};
+    const preview = (due, instant, start, wanted, cutoff) => {
+      const deadlines = ['one', 'two'].map(key => ({ title: key, due: { kind: 'date', value: due },
+        sourceUrl: 'https://example.invalid/' + key }));
+      const plan = previewCanvasStudyWeek(deadlines, { start, end: '04:00' }, [], new Date(instant));
+      assert.equal(plan.kind, 'plan');
+      assert.equal(plan.rows[0].slot.start, wanted);
+      assert.equal(plan.expiresAt, Date.parse(cutoff));
+    };
+    preview('2027-03-15', '2027-03-14T09:45:00Z', '01:30', '03:00', '2027-03-14T10:00:00Z');
+    preview('2027-11-08', '2027-11-07T09:15:00Z', '00:30', '02:00', '2027-11-07T10:00:00Z');
+  `;
+  execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    env: { ...process.env, TZ: 'America/Los_Angeles' }, timeout: 5000,
+  });
 });
