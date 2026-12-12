@@ -11438,6 +11438,67 @@ try {
       assert.equal(await appearance.getAttribute('aria-expanded'), 'false');
       await assertFocused(appearance);
     }
+    const normalFont = await themed.evaluate(() => {
+      const root = document.documentElement.style;
+      const previous = root.fontSize;
+      root.fontSize = '200%';
+      return previous;
+    });
+    try {
+      const topbar = themed.locator('.desk-topbar');
+      const mobileDesk = themed.getByRole('navigation', { name: 'Study desk', exact: true });
+      const ownerLink = topbar.getByRole('link', { name: 'Owner access', exact: true });
+      const todayLink = mobileDesk.getByRole('link', { name: 'Today', exact: true });
+      await themed.evaluate(() => document.fonts.ready);
+      assert.equal(await topbar.evaluate(header => {
+        const fits = node => {
+          const { left, right } = node.getBoundingClientRect();
+          return left >= 0 && right <= innerWidth && node.clientWidth >= node.scrollWidth;
+        };
+        const nav = document.getElementById('desk-nav');
+        return innerWidth === 320 && getComputedStyle(document.documentElement).fontSize === '32px' &&
+          [header, document.getElementById('service-status'), nav, ...nav.querySelectorAll('a')].every(fits);
+      }), true, 'The enlarged compact header and navigation labels must wrap within the viewport.');
+
+      await appearance.press('Enter');
+      await themed.keyboard.press('Tab');
+      await assertFocused(system);
+      assert.equal(await options.isVisible(), true, 'Movement inside Appearance must not close it.');
+      await themed.keyboard.press('Shift+Tab');
+      await assertFocused(appearance);
+      assert.equal(await options.isVisible(), true);
+      await themed.keyboard.press('Tab');
+      await assertFocused(system);
+      await themed.keyboard.press('Tab');
+      await assertFocused(todayLink);
+      await options.waitFor({ state: 'hidden' });
+      assert.equal(await appearance.getAttribute('aria-expanded'), 'false');
+      assert.equal(await todayLink.evaluate(link => {
+        const { left, right, top, bottom } = link.getBoundingClientRect();
+        return link.matches(':focus-visible') &&
+          link.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2));
+      }), true, 'The focused navigation link must not remain covered by the Appearance panel.');
+
+      await themed.keyboard.press('Shift+Tab');
+      await assertFocused(appearance);
+      await themed.keyboard.press('Enter');
+      await themed.keyboard.press('Shift+Tab');
+      await assertFocused(ownerLink);
+      await options.waitFor({ state: 'hidden' });
+      assert.equal(await appearance.getAttribute('aria-expanded'), 'false');
+
+      await appearance.click();
+      await light.click();
+      assert.equal(await light.isChecked(), true);
+      assert.equal(await options.isVisible(), true, 'Clicking a radio inside Appearance must keep the panel open.');
+      await system.click();
+      assert.equal(await system.isChecked(), true);
+      await system.press('Escape');
+      await assertFocused(appearance);
+      await options.waitFor({ state: 'hidden' });
+    } finally {
+      await themed.evaluate(value => { document.documentElement.style.fontSize = value; }, normalFont);
+    }
     await appearance.press('Space');
     await system.press('ArrowRight');
     assert.equal(await light.isChecked(), true);
