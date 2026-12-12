@@ -11550,6 +11550,56 @@ try {
     assert.match(await weeklyStatus.textContent(), /^4 of 5 date-only deadlines fit/);
     assert.match(await getWeeklyRows().nth(0).textContent(), /09:16–09:41 local time/);
     assert.doesNotMatch(await weeklySuggestions.textContent(), /09:15–09:40/);
+    await todayPage.getByText('No open, unsnoozed manual deadlines are due later in these seven local dates.',
+      { exact: true }).waitFor();
+    const calendarWeek = todayPage.getByRole('region', { name: 'Calendar files', exact: true });
+    const calendarPicker = calendarWeek.getByLabel('Choose a calendar export');
+    const calendarName = 'Synthetic same-title weekly event';
+    const calendarFile = Buffer.from([
+      'BEGIN:VCALENDAR', 'VERSION:2.0',
+      'BEGIN:VEVENT', 'UID:overlap', 'DTSTART:20270312T094500Z', 'DTEND:20270312T103000Z',
+      'SUMMARY:' + calendarName, 'END:VEVENT',
+      'BEGIN:VEVENT', 'UID:outside', 'DTSTART:20270312T113000Z', 'DTEND:20270312T120000Z',
+      'SUMMARY:' + calendarName, 'END:VEVENT', 'END:VCALENDAR', '',
+    ].join('\r\n'));
+    const protectedWeek = weekRegion.getByRole('button', { name: 'Preview with calendar time', exact: true });
+    assert.equal(await protectedWeek.isVisible(), false);
+    await calendarPicker.setInputFiles({ name: 'synthetic-canvas-week.ics', mimeType: 'text/calendar', buffer: calendarFile });
+    const previewCalendarRows = calendarWeek.locator('#calendar-items li');
+    const pickCalendar = end => previewCalendarRows
+      .filter({ has: todayPage.locator(`time[datetime="${end}"]`) })
+      .getByRole('button', { name: 'Set aside for Canvas week: ' + calendarName, exact: true });
+    const overlappingTime = pickCalendar('2027-03-12T10:30:00.000Z');
+    const outsideTime = pickCalendar('2027-03-12T12:00:00.000Z');
+    await outsideTime.waitFor();
+    assert.equal(await protectedWeek.isVisible(), false, 'Opening a file must not implicitly apply any availability.');
+    await overlappingTime.dispatchEvent('click');
+    assert.equal(await overlappingTime.getAttribute('aria-pressed'), 'false');
+    await overlappingTime.press('Enter');
+    assert.equal(await overlappingTime.getAttribute('aria-pressed'), 'true');
+    assert.equal(await outsideTime.getAttribute('aria-pressed'), 'false');
+    assert.match(await weeklyStatus.textContent(), /^4 of 5 date-only deadlines fit/);
+    assert.match(await getWeeklyRows().nth(1).textContent(), /09:41–10:06 local time/);
+    await protectedWeek.press('Enter');
+    await assertFocused(protectedWeek);
+    assert.match(await weeklyStatus.textContent(), /^2 of 5 date-only deadlines fit.*not complete calendar availability/);
+    assert.match(await getWeeklyRows().nth(0).textContent(), /09:16–09:41 local time/);
+    assert.match(await getWeeklyRows().nth(1).textContent(), /10:30–10:55 local time/);
+    assert.doesNotMatch(await weeklySuggestions.textContent(), /09:41–10:06/);
+    await assertNarrowOwnerReflow(todayPage, [weekRegion, weeklySuggestions]);
+
+    await outsideTime.press('Enter');
+    assert.equal(await outsideTime.getAttribute('aria-pressed'), 'true');
+    assert.equal(await overlappingTime.getAttribute('aria-pressed'), 'false');
+    assert.equal(await weeklySuggestions.isVisible(), false, 'Changing the selected record revokes, not replans.');
+    await protectedWeek.press('Enter');
+    assert.match(await weeklyStatus.textContent(), /^4 of 5 date-only deadlines fit/);
+    await calendarWeek.getByRole('button', { name: 'Clear preview', exact: true }).press('Enter');
+    assert.equal(await protectedWeek.isVisible(), false);
+    assert.equal(await weeklySuggestions.isVisible(), false);
+    assert.equal(await weeklyStatus.textContent(), '');
+    await previewWeek.press('Enter');
+    assert.match(await weeklyStatus.textContent(), /^4 of 5 date-only deadlines fit.*Other calendars and timed deadlines are not checked/);
     assert.equal(await todayPage.locator('#study-block-list li').count(), 1);
     assert.deepEqual(await studyDraftValues(), blankBlock);
     await todayPage.clock.setSystemTime(new Date('2027-03-13T00:00:02Z'));
