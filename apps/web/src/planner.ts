@@ -3269,20 +3269,28 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       return refuse('Finish or cancel open deadline edits, or wait for pending work, then review again. Nothing was added.');
     }
     const attempt = session;
+    const destination = store;
+    const sameSession = () => attempt === session && !panel.hidden && store === destination;
+    const current = () => sameSession() && mayWrite();
     busy = true;
     fieldset.disabled = true;
     updateCleanupControls();
     try {
-      const result = await store.appendDeadlinesFromCopy(rows.map(row => ({ ...row, id: crypto.randomUUID() })),
-        () => attempt === session && !panel.hidden && mayWrite());
-      if (attempt !== session || panel.hidden || !mayWrite()) return stale;
-      tasks = result;
-      clearDeadlineUndo();
-      draw(true);
+      let result: DraftTask[];
+      try {
+        result = await destination.appendDeadlinesFromCopy(rows.map(row => ({ ...row, id: crypto.randomUUID() })), current);
+      } catch (error) {
+        if (!current()) return stale;
+        return refuse(error instanceof Error ? error.message : 'Could not add the deadlines. Nothing was added.');
+      }
+      // Approving the write and delivering its acknowledged result are separate.
+      // A retired review cannot undo a commit, and a new/locked tab cannot see it.
+      if (sameSession()) {
+        tasks = result;
+        clearDeadlineUndo();
+        draw(true);
+      }
       return { added: true, message: `${rows.length} new manual deadline(s) added in this browser.` };
-    } catch (error) {
-      if (attempt !== session || panel.hidden || !mayWrite()) return stale;
-      return refuse(error instanceof Error ? error.message : 'Could not add the deadlines. Nothing was added.');
     } finally {
       if (attempt === session) {
         busy = false;
