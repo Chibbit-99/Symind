@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import {
   addQuickReviewHints, advanceQuickRecall, beginQuickReview, createQuickRatingUndo, deferQuickReview, encodeMissedQuickReviewFile, encodeQuickReviewFile, encodeQuickReviewQuestions, parseQuickReview, parseQuickReviewFile,
   parseQuickReviewCsvFile, parseQuickReviewTextFile, parseStructuredQuickReview, quickReviewView, retryQuickReview, revealQuickReview, revealQuickReviewHint, scoreQuickReview,
-  combineQuickReviewFiles, missedQuickReviewEntries, previousQuickRecall, quickReviewLineRange, revisitLastQuickRecall, startQuickFeedback, validateEditedQuickReview,
+  combineQuickReviewFiles, missedQuickReviewEntries, previousQuickRecall, quickReviewLineRange, retryOnlyMissedQuickReview,
+  revisitLastQuickRecall, startQuickFeedback, validateEditedQuickReview,
 } from '../apps/web/src/quick-review.ts';
 
 test('accepts bounded manual pipes or pasted tab-separated pairs, preserving literal text', () => {
@@ -688,4 +689,34 @@ test('missed inspection uses authored positions and exact duplicate cards, only 
   for (let index = 0; index < entries.length; index++) retry = scoreQuickReview(revealQuickReview(retry), 'needs-practice');
   assert.deepEqual(missedQuickReviewEntries(retry), [], 'The one retry keeps nothing for a second debrief.');
   assert.deepEqual(missedQuickReviewEntries(null), []);
+});
+
+test('one exact missed entry can consume the optional retry without selecting duplicate prompts or changing the original', () => {
+  const cards = [
+    { prompt: 'Same literal prompt', answer: 'First synthetic answer', hint: 'First synthetic hint' },
+    { prompt: 'Same literal prompt', answer: 'Second synthetic answer', hint: 'Second synthetic hint' },
+  ];
+  const begin = beginQuickReview(cards, true, false, 'as-written', () => 0, true);
+  const markMiss = (review: ReturnType<typeof beginQuickReview>) =>
+    scoreQuickReview(revealQuickReview(revealQuickReviewHint(review)), 'needs-practice');
+  const finished = markMiss(markMiss(begin));
+  const [first, second] = missedQuickReviewEntries(finished);
+  assert.ok(first && second);
+  assert.deepEqual([first.position, second.position], [0, 1]);
+  assert.equal(retryOnlyMissedQuickReview(finished, { ...second }), finished);
+  assert.equal(retryOnlyMissedQuickReview(begin, second), begin);
+  const selected = retryOnlyMissedQuickReview(finished, second);
+  assert.deepEqual(quickReviewView(selected), { kind: 'card', number: 1, total: 1,
+    prompt: 'Same literal prompt', hasHint: true, requiresHint: true });
+  assert.equal(revealQuickReview(selected), selected);
+  assert.equal(quickReviewView(revealQuickReviewHint(selected))?.kind, 'card');
+  const answer = quickReviewView(revealQuickReview(revealQuickReviewHint(selected)));
+  assert.deepEqual(answer, { kind: 'card', number: 1, total: 1, prompt: 'Same literal prompt',
+    answer: 'Second synthetic answer' });
+  const retried = markMiss(selected);
+  assert.deepEqual(quickReviewView(retried), { kind: 'done', total: 1, got: 0, needsPractice: 1 });
+  assert.deepEqual(missedQuickReviewEntries(retried), []);
+  assert.equal(retryOnlyMissedQuickReview(retried, second), retried);
+  assert.deepEqual(missedQuickReviewEntries(finished), [first, second]);
+  assert.equal(quickReviewView(retryQuickReview(finished))?.kind, 'card');
 });
