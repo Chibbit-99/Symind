@@ -24,7 +24,7 @@ function render(items: (ImportedItem & PreviewTiming)[],
   const rows = document.createDocumentFragment();
   for (const item of items) {
     const li = document.createElement('li');
-    const when = showPreviewEnd && item.when.kind === 'date' && item.allDayLastDate
+    const when = showPreviewEnd && item.when.kind === 'date' && item.allDayLastDate && item.allDayLastDate !== item.when.value
       ? `${item.when.value} through ${item.allDayLastDate} (all day)` : label(item.when);
     const allDay = avoid && temporaryAllDayDates(item, new Date());
     const description = `${item.title} · ${item.kind === 'deadline' ? 'Due ' : ''}${when}`;
@@ -68,7 +68,8 @@ function render(items: (ImportedItem & PreviewTiming)[],
     }
     if (avoid) {
       const timed = temporaryCalendarConflict(item, new Date());
-      const choices = allDay ? [['week', 'Avoid all-day dates in weekly preview']] as const :
+      const dayLabel = allDay && allDay.day === allDay.lastDay ? 'date' : 'dates';
+      const choices = allDay ? [['week', `Avoid all-day ${dayLabel} in weekly preview`]] as const :
         timed && item.explicitNamedEnd ? [['week', 'Avoid in weekly preview']] as const :
         timed ? [['slot', 'Avoid in study slots'], ['week', 'Avoid in weekly preview']] as const : [];
       const canvasChoice = ['canvas-week', 'Set aside for Canvas week'] as const;

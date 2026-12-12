@@ -326,7 +326,9 @@ try {
     await title.fill('Synthetic planner draft during all-day exclusion');
     await calendarFile.setInputFiles(allDayFile('weekly-all-day.ics'));
     await allDayAction.waitFor();
-    assert.equal(await page.getByRole('button', { name: /Avoid.*(?:day without end|calendar due date)/ }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: /Avoid.*calendar due date/ }).count(), 0);
+    const oneDayAction = page.getByRole('button', { name: 'Avoid all-day date in weekly preview: Synthetic day without end', exact: true });
+    await oneDayAction.waitFor();
     const fileRows = page.locator('#calendar-preview li');
     for (const title of ['Synthetic transparent span', 'Synthetic transparent time', 'Synthetic deadline marker']) {
       const item = fileRows.filter({ hasText: title });
@@ -337,6 +339,15 @@ try {
     assert.equal(await page.getByRole('button', { name: `Avoid in study slots: ${allDayTitle}`, exact: true }).count(), 0);
     await preview.press('Enter');
     await shown('Synthetic Friday prep', '2027-03-11 · 09:00–09:30').waitFor();
+    await oneDayAction.press('Enter');
+    assert.equal(await minutes.evaluate(node => node === document.activeElement), true);
+    await week.getByText('Temporary calendar exclusion (not saved): 2027-03-11 (all day).', { exact: true }).waitFor();
+    await preview.press('Enter');
+    await shown('Synthetic Friday prep', '2027-03-12 · 09:00–09:30').waitFor();
+    assert.equal(await title.inputValue(), 'Synthetic planner draft during all-day exclusion');
+    assert.deepEqual(await io(), []);
+    assert.deepEqual(requests, []);
+    await clearExclusion.press('Enter');
     await allDayAction.press('Enter');
     assert.equal(await minutes.evaluate(node => node === document.activeElement), true);
     await week.getByText(dateScope, { exact: true }).waitFor();

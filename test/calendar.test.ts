@@ -15,6 +15,7 @@ test('preserves the synthetic school event ID, all-day date and HTTPS source', (
     uid: 'fixture-chemistry-notes@example.test', kind: 'event', title: 'Chemistry practice notes',
     when: { kind: 'date', value: '2026-12-04' },
     sourceUrl: 'https://school.example.test/classes/chemistry/activity/123', sequence: 0,
+    allDayLastDate: '2026-12-04',
   }] });
 });
 
@@ -73,7 +74,7 @@ test('only browser preview shows valid explicit UTC event ends, without guessing
     [['later', { kind: 'instant', value: '2026-12-05T00:15:00.000Z', timeZone: 'UTC' }]]);
 });
 
-test('only preview shows explicit multi-day all-day spans through the last included Gregorian day', () => {
+test('only preview shows all-day dates through the last included Gregorian day', () => {
   const input = calendar(
     event('UID:leap-span', 'DTSTART;VALUE=DATE:20240228', 'DTEND;VALUE=DATE:20240301'),
     event('UID:month-span', 'DTSTART;VALUE=DATE:20260429', 'DTEND;VALUE=date:20260501'),
@@ -85,7 +86,7 @@ test('only preview shows explicit multi-day all-day spans through the last inclu
   assert.equal(preview.skipped, 0);
   assert.deepEqual(preview.items.map(({ uid, allDayLastDate }) => [uid, allDayLastDate]), [
     ['leap-span', '2024-02-29'], ['month-span', '2026-04-30'], ['year-span', '2026-12-31'],
-    ['single-day', undefined], ['missing-end', undefined],
+    ['single-day', '2024-02-29'], ['missing-end', '2024-02-28'],
   ]);
   const baseline = calendar(...['leap-span', 'month-span', 'year-span', 'single-day', 'missing-end']
     .map((uid, index) => event(`UID:${uid}`, 'DTSTART;VALUE=DATE:' +
@@ -142,6 +143,7 @@ test('omits invalid or conflicting all-day ends without losing otherwise valid e
     event('UID:zoned-date', start, 'DTEND;VALUE=DATE;TZID=UTC:20260501'),
     event('UID:duplicate', start, end, end),
     event('UID:duration', start, end, 'DURATION:P3D'),
+    event('UID:duration-only', start, 'DURATION:P1D'),
     event('UID:nested', start, 'BEGIN:VALARM', end, 'END:VALARM'),
     event('UID:equal-revisions', start, end),
     event('UID:equal-revisions', start, 'DTEND;VALUE=DATE:20260502'),
@@ -151,9 +153,9 @@ test('omits invalid or conflicting all-day ends without losing otherwise valid e
     'BEGIN:VTODO\r\nUID:all-day-task\r\nDUE;VALUE=DATE:20260428\r\nDTEND;VALUE=DATE:20260501\r\nEND:VTODO',
   ));
   assert.equal(preview.skipped, 0);
-  assert.equal(preview.items.length, 12);
+  assert.equal(preview.items.length, 13);
   assert.deepEqual(preview.items.filter(item => Object.hasOwn(item, 'allDayLastDate'))
-    .map(item => [item.uid, item.allDayLastDate]), [['newer-revision', '2026-05-01']]);
+    .map(item => [item.uid, item.allDayLastDate]), [['nested', '2026-04-28'], ['newer-revision', '2026-05-01']]);
 });
 
 test('keeps the winning event revision while conflicting equal revisions lose only their preview end', () => {

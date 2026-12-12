@@ -183,7 +183,7 @@ function lastIncludedDay(end: Property, start: string): string | undefined {
   const day = new Date(time);
   day.setUTCDate(day.getUTCDate() - 1);
   const last = day.toISOString().slice(0, 10);
-  return last > start ? last : undefined;
+  return last >= start ? last : undefined;
 }
 
 function sourceLink(value: string | undefined): string | null {
@@ -282,7 +282,11 @@ function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitEnd = f
         ? parseMoment(end, true) : null;
       const explicitNamedEnd = namedEnd?.kind === 'instant' && when?.kind === 'instant' &&
         namedEnd.value > when.value ? namedEnd : undefined;
-      const allDayLastDate = end && item?.when.kind === 'date' ? lastIncludedDay(end, item.when.value) : undefined;
+      // An all-day VEVENT with neither DTEND nor DURATION lasts one date.
+      // Never apply that default to present but conflicting or invalid ends.
+      const allDayLastDate = includeExplicitEnd && item?.kind === 'event' && item.when.kind === 'date' && !entry.duration
+        ? entry.end === undefined ? item.when.value : entry.end ? lastIncludedDay(entry.end, item.when.value) : undefined
+        : undefined;
 
       const id = `${kind}:${uid}`;
       const previous = byId.get(id);
