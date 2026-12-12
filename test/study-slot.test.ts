@@ -805,6 +805,23 @@ test('Canvas weekly preview optionally avoids one selected timed interval or all
   assert.deepEqual(busy, [block('09:00', '09:15', '2027-03-12')]);
 });
 
+test('Canvas weekly preview respects both reviewed calendar intervals and rejects more than the manual week cap', () => {
+  const now = at('2027-03-12', '08:00:00');
+  const deadlines = [1, 2].map(id => ({ title: 'Synthetic linked deadline',
+    due: { kind: 'date' as const, value: '2027-03-15' }, sourceUrl: 'https://example.invalid/' + id }));
+  const busy = [block('09:00', '09:15', '2027-03-12')];
+  const first = { day: '2027-03-12', start: '09:40', end: '10:30' };
+  const second = { day: '2027-03-12', start: '10:35', end: '10:45' };
+  const longHours = { start: '09:00', end: '11:30' };
+  const starts = (plan: ReturnType<typeof previewCanvasStudyWeek>) =>
+    plan.kind === 'plan' ? plan.rows.map(({ slot }) => slot?.start) : assert.fail('Expected a plan');
+  assert.deepEqual(starts(previewCanvasStudyWeek(deadlines, longHours, busy, now, [first, second])), ['09:15', '10:45']);
+  assert.deepEqual(starts(previewCanvasStudyWeek(deadlines, longHours, busy, now, [second, first])), ['09:15', '10:45']);
+  assert.deepEqual(starts(previewCanvasStudyWeek(deadlines, longHours, busy, now, [second])), ['09:15', '09:40']);
+  assert.deepEqual(previewCanvasStudyWeek(deadlines, longHours, busy, now, [first, second, first]), { kind: 'unavailable' });
+  assert.deepEqual(busy, [block('09:00', '09:15', '2027-03-12')]);
+});
+
 test('Canvas weekly preview prioritizes exact UTC instants without changing date-only cutoffs or identities', () => {
   const now = at('2027-03-12', '08:00:00');
   const dueEqual = at('2027-03-12', '09:40:00');

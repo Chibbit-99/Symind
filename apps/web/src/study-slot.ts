@@ -33,7 +33,7 @@ type WeeklyCalendarConflict = TemporaryCalendarConflict | TemporaryAllDayDates;
 export type ReviewedCalendarExclusion = Readonly<{
   interval: WeeklyCalendarConflict; source: object; identity: object; isCurrent: (now: Date) => boolean;
 }>;
-const MAX_WEEK_CALENDAR_EXCLUSIONS = 2;
+export const MAX_WEEK_CALENDAR_EXCLUSIONS = 2;
 type WeeklyConflicts = WeeklyCalendarConflict | readonly WeeklyCalendarConflict[];
 const calendarConflicts = (value: WeeklyConflicts | undefined): readonly WeeklyCalendarConflict[] =>
   value ? 'day' in value ? [value] : value : [];
@@ -355,8 +355,10 @@ export function canvasWeekCandidates(deadlines: CanvasWeekDeadlines, now: Date):
 
 export function previewCanvasStudyWeek(
   deadlines: CanvasWeekDeadlines, hours: StudyHours, blocks: readonly StudyBlock[], now: Date,
-  exclusion?: WeeklyCalendarConflict,
+  exclusion?: WeeklyConflicts,
 ): CanvasWeekPreview {
+  const conflicts = calendarConflicts(exclusion);
+  if (conflicts.length > MAX_WEEK_CALENDAR_EXCLUSIONS) return { kind: 'unavailable' };
   const candidates = canvasWeekCandidates(deadlines, now);
   if (candidates.length < 2) return { kind: 'insufficient' };
   if (blocks.length > MAX_STUDY_BLOCKS) return { kind: 'unavailable' };
@@ -367,7 +369,6 @@ export function previewCanvasStudyWeek(
   if (localDay(afterNow) !== today) return { kind: 'unavailable' };
   const availableDates = Array.from({ length: 7 }, (_, offset) => localDay(now, offset));
   const reserved = [...blocks];
-  const conflicts = exclusion ? [exclusion] : [];
   const rows = candidates.map((candidate, index) => {
     const { dueDate, cutoff } = candidate;
     const last = cutoff === null ? availableDates.findLast(date => date < dueDate) : dueDate;

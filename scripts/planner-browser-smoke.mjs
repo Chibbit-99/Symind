@@ -11616,6 +11616,8 @@ try {
       'BEGIN:VCALENDAR', 'VERSION:2.0',
       'BEGIN:VEVENT', 'UID:overlap', 'DTSTART:20270312T094500Z', 'DTEND:20270312T103000Z',
       'SUMMARY:' + calendarName, 'END:VEVENT',
+      'BEGIN:VEVENT', 'UID:second-overlap', 'DTSTART:20270312T103500Z', 'DTEND:20270312T104500Z',
+      'SUMMARY:' + calendarName, 'END:VEVENT',
       'BEGIN:VEVENT', 'UID:outside', 'DTSTART:20270312T113000Z', 'DTEND:20270312T120000Z',
       'SUMMARY:' + calendarName, 'END:VEVENT', 'END:VCALENDAR', '',
     ].join('\r\n'));
@@ -11627,6 +11629,7 @@ try {
       .filter({ has: todayPage.locator(`time[datetime="${end}"]`) })
       .getByRole('button', { name: 'Set aside for Canvas week: ' + calendarName, exact: true });
     const overlappingTime = pickCalendar('2027-03-12T10:30:00.000Z');
+    const secondTime = pickCalendar('2027-03-12T10:45:00.000Z');
     const outsideTime = pickCalendar('2027-03-12T12:00:00.000Z');
     await outsideTime.waitFor();
     assert.equal(await protectedWeek.isVisible(), false, 'Opening a file must not implicitly apply any availability.');
@@ -11645,12 +11648,25 @@ try {
     assert.doesNotMatch(await weeklySuggestions.textContent(), /09:41–10:06/);
     await assertNarrowOwnerReflow(todayPage, [weekRegion, weeklySuggestions]);
 
-    await outsideTime.press('Enter');
-    assert.equal(await outsideTime.getAttribute('aria-pressed'), 'true');
-    assert.equal(await overlappingTime.getAttribute('aria-pressed'), 'false');
-    assert.equal(await weeklySuggestions.isVisible(), false, 'Changing the selected record revokes, not replans.');
+    await secondTime.press('Enter');
+    assert.equal(await secondTime.getAttribute('aria-pressed'), 'true');
+    assert.equal(await overlappingTime.getAttribute('aria-pressed'), 'true');
+    assert.equal(await weeklySuggestions.isVisible(), false, 'Changing the selected records revokes, not replans.');
     await protectedWeek.press('Enter');
-    assert.match(await weeklyStatus.textContent(), /^3 of 5 Canvas deadlines fit/);
+    assert.match(await weeklyStatus.textContent(), /^1 of 5 Canvas deadlines fit.*Avoids two selected unsaved calendar times/);
+    assert.match(await getWeeklyRows().nth(2).textContent(), /09:16–09:41 local time/);
+    assert.doesNotMatch(await weeklySuggestions.textContent(), /09:41–10:06|10:30–10:55/);
+    await outsideTime.press('Enter');
+    assert.equal(await outsideTime.getAttribute('aria-pressed'), 'false');
+    assert.match(await calendarWeek.locator('#calendar-status').textContent(), /Remove one before choosing another/);
+    assert.equal(await weeklySuggestions.isVisible(), true, 'Rejecting a third record changes no selected times.');
+    await overlappingTime.press('Enter');
+    assert.equal(await overlappingTime.getAttribute('aria-pressed'), 'false');
+    assert.equal(await secondTime.getAttribute('aria-pressed'), 'true');
+    assert.equal(await weeklySuggestions.isVisible(), false);
+    await protectedWeek.press('Enter');
+    assert.match(await weeklyStatus.textContent(), /Avoids one selected unsaved calendar time/);
+    assert.match(await getWeeklyRows().nth(3).textContent(), /09:41–10:06 local time/);
     await calendarWeek.getByRole('button', { name: 'Clear preview', exact: true }).press('Enter');
     assert.equal(await protectedWeek.isVisible(), false);
     assert.equal(await weeklySuggestions.isVisible(), false);

@@ -28,8 +28,9 @@ export function canvasTimedDraftDate(instant: string, timeZone: string): string 
 
 export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisibleUpdate: (sourceHref: string) => boolean,
   previewStudyTime: (due: string | number, now: Date) => CanvasStudyPreview, prepareStudyBlock: PrepareCanvasStudyBlock,
-  previewStudyWeek: (deadlines: CanvasToday['deadlines'], now: Date, exclusion?: ReviewedCalendarExclusion) => CanvasWeekPreview,
-  currentCalendarExclusion: (now: Date) => ReviewedCalendarExclusion | null) {
+  previewStudyWeek: (deadlines: CanvasToday['deadlines'], now: Date,
+    exclusions?: readonly ReviewedCalendarExclusion[]) => CanvasWeekPreview,
+  currentCalendarExclusions: (now: Date) => readonly ReviewedCalendarExclusion[]) {
   const panel = document.getElementById('canvas-today');
   const status = document.getElementById('today-canvas-status');
   const metadata = document.getElementById('today-canvas-freshness');
@@ -83,9 +84,9 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
   list.after(week);
   let weekClock: { started: number; expires: number; day: string; zone: string } | null = null;
   let weekTrigger = weekButton;
-  let weekExclusion: ReviewedCalendarExclusion | null = null;
+  let weekExclusions: readonly ReviewedCalendarExclusion[] | null = null;
   const syncCalendarWeekControl = (now = new Date()) => {
-    const hidden = week.hidden || document.hidden || !currentCalendarExclusion(now);
+    const hidden = week.hidden || document.hidden || !currentCalendarExclusions(now).length;
     const returnFocus = hidden && document.activeElement === calendarWeekButton && !week.hidden && !document.hidden;
     calendarWeekButton.hidden = hidden;
     if (returnFocus) weekButton.focus();
@@ -97,7 +98,7 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
     weekRows.hidden = true;
     weekStatus.textContent = '';
     weekClock = null;
-    weekExclusion = null;
+    weekExclusions = null;
     window.clearTimeout(weekTimer);
     weekTimer = undefined;
     const trigger = weekTrigger.hidden ? weekButton : weekTrigger;
@@ -112,7 +113,7 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
   const expireWeekPreview = (now = new Date()) => {
     if (!weekClock || (now.getTime() >= weekClock.started && now.getTime() < weekClock.expires &&
         localDay(now) === weekClock.day && localZone() === weekClock.zone &&
-        (!weekExclusion || currentCalendarExclusion(now) === weekExclusion))) return false;
+        (!weekExclusions || currentCalendarExclusions(now) === weekExclusions))) return false;
     syncCalendarWeekControl(now);
     clearWeekPreview();
     return true;
@@ -133,16 +134,16 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
     if (!event.isTrusted || !snapshot || !signedIn || document.hidden || !panel.contains(control) ||
         control.closest('[hidden], [inert]')) return;
     const now = new Date();
-    const exclusion = control === calendarWeekButton ? currentCalendarExclusion(now) : null;
-    if (control === calendarWeekButton && !exclusion) {
+    const exclusions = control === calendarWeekButton ? currentCalendarExclusions(now) : null;
+    if (control === calendarWeekButton && !exclusions?.length) {
       clearWeekPreview();
       syncCalendarWeekControl(now);
       return;
     }
     clearWeekPreview();
     weekTrigger = control;
-    weekExclusion = exclusion;
-    const plan = previewStudyWeek(snapshot.deadlines, now, exclusion ?? undefined);
+    weekExclusions = exclusions;
+    const plan = previewStudyWeek(snapshot.deadlines, now, exclusions ?? undefined);
     if (plan.kind !== 'plan') {
       weekStatus.textContent = plan.kind === 'insufficient' ? 'At least two distinct upcoming Canvas deadlines with source links are needed.' :
         'Load saved study hours and manual blocks in this tab first.';
@@ -165,8 +166,9 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
     }));
     weekRows.hidden = false;
     const fitted = plan.rows.filter(row => row.slot !== null).length;
-    const calendarScope = exclusion
-      ? 'Avoids one selected unsaved calendar time from this tab only. This is not complete calendar availability.'
+    const calendarScope = exclusions
+      ? `Avoids ${exclusions.length === 1 ? 'one selected unsaved calendar time' : 'two selected unsaved calendar times'} ` +
+        'from this tab only. This is not complete calendar availability.'
       : 'Other calendars are not checked.';
     weekStatus.textContent = `${fitted} of ${plan.rows.length} Canvas deadlines fit. ` +
       'Uses last-loaded saved study hours and manual blocks for today and the next six local dates. ' +
