@@ -175,5 +175,18 @@ backup. A successful run proves the destination was empty before recovery,
 contains the exact source note with its revision and working full-text search,
 does not contain the current archive's note, and leaves both original files
 byte-for-byte unchanged. This is hosted staged GTK SQLite coverage only.
-Native JSON recovery, Windows file dialogs, and installed desktop
-acceptance remain separate gates.
+Windows file dialogs and installed desktop acceptance remain separate gates.
+
+### Ubuntu GTK desktop notes JSON recovery
+
+The [hosted Ubuntu native JSON check at `57e390d`](https://github.com/Chibbit-99/Symind/actions/runs/48756630484/job/149885631037)
+observed the real parented GTK Open and Save dialogs in a second disposable
+staged runtime. It verified cancellation at Open, cancellation at Save after
+choosing a valid notes export, and a separate successful run recovering the
+exact searchable note revision into a new SQLite file. Both source files
+stayed unchanged. The entry also tests choosing a synthetic browser planner
+copy: the desktop must show the invalid-export receipt, never open Save, and
+leave the archive and destination alone.
+
+This is staged GTK/Xvfb coverage. Windows native dialogs, KDE or Wayland
+portals, and hands-on installed product acceptance remain unverified here.

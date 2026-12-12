@@ -187,8 +187,13 @@ def drive(root, pid, scenario):
                 raise RuntimeError("The synthetic path is unsupported by this private X11 test keyboard.")
         return path
 
-    def drive_recovery(exclude=None, expected_parent=None, cancel_save=False):
-        marker = "gtk-cancel-save-ready" if cancel_save else "gtk-open-ready"
+    def drive_recovery(exclude=None, expected_parent=None, cancel_save=False, reject_planner_copy=False):
+        if reject_planner_copy and (scenario != "restore-json" or cancel_save):
+            raise RuntimeError("The wrong-format fixture is only valid for GTK JSON Open.")
+        if reject_planner_copy:
+            marker = "gtk-wrong-format-ready"
+        else:
+            marker = "gtk-cancel-save-ready" if cancel_save else "gtk-open-ready"
         parent = wait_for(lambda: parent_from(marker), lambda: "waiting for the trusted GTK recovery marker")
         if expected_parent is not None and parent != expected_parent:
             raise RuntimeError("The GTK JSON recovery parent changed after cancellation.")
@@ -198,7 +203,12 @@ def drive(root, pid, scenario):
 
         source_window = wait_for(source_chooser, lambda: dialog_phase("recovery source"))
         target = root / "recovery-fixtures"
-        target = target / "synthetic-notes.json" if scenario == "restore-json" else target / "backup" / "symind-study.sqlite"
+        if reject_planner_copy:
+            target = target / "synthetic-planner.json"
+        elif scenario == "restore-json":
+            target = target / "synthetic-notes.json"
+        else:
+            target = target / "backup" / "symind-study.sqlite"
         if not target.is_file() or target.resolve() != target:
             raise RuntimeError("The controlled synthetic recovery source is missing or redirected.")
         time.sleep(0.35)
@@ -218,6 +228,14 @@ def drive(root, pid, scenario):
 
         def save_dialog():
             return chooser(parent, exclude=source_window, wanted_title=RECOVERY_SAVE_TITLE)
+
+        if reject_planner_copy:
+            wait_for(lambda: source_chooser() != source_window, lambda: "waiting for the wrong-format GTK Open dialog to close")
+            # The renderer/host fixture also rejects any attempt to open Save
+            # during this phase and requires its exact invalid-export receipt.
+            if save_dialog() is not None:
+                raise RuntimeError("Wrong-format GTK Open unexpectedly led to a Save dialog.")
+            return source_window
 
         destination = wait_for(save_dialog, lambda: dialog_phase("recovery destination"))
         time.sleep(0.35)
@@ -248,7 +266,8 @@ def drive(root, pid, scenario):
                 raise RuntimeError("The verified GTK JSON recovery source chooser changed before cancellation.")
             input_to(first, [b"Escape"])
             wait_for(lambda: chooser(parent) != first, lambda: "waiting for the verified JSON source cancellation")
-            cancelled_source = drive_recovery(exclude=first, expected_parent=parent, cancel_save=True)
+            wrong_source = drive_recovery(exclude=first, expected_parent=parent, reject_planner_copy=True)
+            cancelled_source = drive_recovery(exclude=wrong_source, expected_parent=parent, cancel_save=True)
             drive_recovery(exclude=cancelled_source, expected_parent=parent)
             return
         if scenario == "restore":
