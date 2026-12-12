@@ -19,6 +19,7 @@ const metrics = page => page.evaluate(() => {
   const badge = document.querySelector('#service-status');
   const owner = document.querySelector('.desk-owner-jump');
   const appearance = document.querySelector('.desk-theme-button');
+  const appearanceLabel = appearance.querySelector('.desk-theme-label');
   const retry = document.querySelector('#service-recheck');
   const heading = document.querySelector('.desk-overview-heading h1');
   const subtitle = header.querySelector('.brand small');
@@ -58,6 +59,14 @@ const metrics = page => page.evaluate(() => {
     hits: [owner, appearance, ...(retry.hidden ? [] : [retry]), ...links].every(hit),
     fits: [badge, owner, ...(retry.hidden ? [] : [retry]), ...links].every(textFits),
     actionHeights: [box(owner).height, box(appearance).height],
+    fullAppearanceLabel: appearanceLabel.textContent === 'Appearance' && box(appearanceLabel).width > 0 &&
+      textFits(appearanceLabel),
+    headerBeforeNav: headerBox.bottom <= box(nav).top + 1 && box(nav).bottom <= box(heading).top + 1,
+    inscribedActions: [badge, owner, appearance, ...(retry.hidden ? [] : [retry])].every(node => {
+      const r = box(node);
+      return r.left >= headerBox.left && r.right <= headerBox.right &&
+        r.top >= headerBox.top && r.bottom <= headerBox.bottom;
+    }),
     statusContrast: (Math.max(ink, bg) + 0.05) / (Math.min(ink, bg) + 0.05),
     railWidth: box(document.querySelector('.desk-rail')).width,
     navInset: box(nav).x,
@@ -227,6 +236,35 @@ try {
         assert.equal(await page.locator('#owner-heading').evaluate(node => node === document.activeElement), true);
         await nav.getByRole('link', { name: 'Today', exact: true }).press('Enter');
         await page.waitForURL(url => url.hash === '#planner');
+      }
+      const phoneEdge = await layoutAt(580, 100, '');
+      assert.deepEqual([phoneEdge.width, phoneEdge.header, phoneEdge.nav, phoneEdge.headingY, phoneEdge.navRows],
+        [580, 58, 104, 185, 2]);
+      assert.equal(phoneEdge.fullAppearanceLabel, false, 'The phone keeps its compact Appearance treatment.');
+      for (const font of ['', 'DejaVu Sans']) {
+        for (const width of [581, 650, 850]) {
+          const m = await layoutAt(width, 100, font);
+          assert.ok(m.width === width && m.header >= 58 && m.header <= 63 && m.headerBeforeNav &&
+            m.inscribedActions && m.fullAppearanceLabel && m.distinctStatus && m.hits && m.fits &&
+            m.subtitleFits && m.actionHeights[1] >= 44 && m.statusContrast >= 4.5,
+          JSON.stringify({ colorScheme, width, font, m }));
+          assert.ok(Math.abs(m.headingY - m.header - m.nav - 23) < 0.1, 'Header and pre-existing nav determine the heading offset.');
+        }
+        const m = await layoutAt(581, 200, font);
+        assert.ok(m.width === 581 && m.headerBeforeNav && m.inscribedActions && m.fullAppearanceLabel &&
+          m.distinctStatus && m.hits && m.fits && m.subtitleFits && m.actionHeights[1] >= 44,
+        JSON.stringify({ colorScheme, font, m }));
+        await owner.focus();
+        await page.keyboard.press('Tab');
+        assert.equal(await focused(appearance), true);
+        await appearance.click();
+        const system = page.getByRole('radio', { name: 'System', exact: true });
+        await system.waitFor();
+        assert.equal(await system.isChecked(), true);
+        await system.press('Escape');
+        assert.equal(await appearance.evaluate(node => node === document.activeElement), true);
+        await page.keyboard.press('Tab');
+        assert.equal(await focused(nav.getByRole('link', { name: 'Today', exact: true })), true);
       }
       for (const [width, rail] of [[851, 192], [1360, 234]]) {
         const m = await layoutAt(width, 100, '');
