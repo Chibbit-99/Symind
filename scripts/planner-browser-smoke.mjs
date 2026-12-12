@@ -6777,6 +6777,59 @@ try {
       for (const element of Object.values(restoreDetails(target))) assert.equal(await element.textContent(), '');
     };
 
+    // Exercise the browser controls with actual native downloads and fresh
+    // IndexedDB, not a fabricated v2 file. Keep both stages offline once ready.
+    const savedName = 'Synthetic 化学 subject';
+    let subjectCopyBytes;
+    await withRestoreTarget(async ({ targetContext, target }) => {
+      await targetContext.setOffline(true);
+      const calls = [];
+      target.on('request', request => calls.push(request.method()));
+      const shelf = target.getByRole('region', { name: 'Saved subject names', exact: true });
+      await target.getByRole('button', { name: 'Saved subject names', exact: true }).press('Enter');
+      await shelf.getByLabel('Subject name', { exact: true }).fill(savedName);
+      await shelf.getByRole('button', { name: 'Save name', exact: true }).press('Enter');
+      await shelf.getByText('Subject name saved on this browser.', { exact: true }).waitFor();
+
+      const copyRegion = target.getByRole('region', { name: 'Copy saved manual planner data', exact: true });
+      const include = copyRegion.getByRole('checkbox', { name: 'Include separately saved subject names in this plaintext copy' });
+      const prepare = copyRegion.getByRole('button', { name: 'Prepare local copy', exact: true });
+      const download = copyRegion.getByRole('link', { name: 'Download prepared JSON copy', exact: true });
+      assert.equal(await include.isChecked(), false);
+      await prepare.press('Enter');
+      await download.waitFor();
+      await include.press('Space');
+      await download.waitFor({ state: 'hidden' });
+      assert.equal(await download.getAttribute('href'), null);
+      await prepare.press('Enter');
+      await download.waitFor();
+      await copyRegion.getByText('Review what this copy contains', { exact: true }).click();
+      await copyRegion.getByText(savedName, { exact: true }).waitFor();
+      const [file] = await Promise.all([target.waitForEvent('download'), download.press('Enter')]);
+      subjectCopyBytes = await readFile(await file.path());
+      assert.deepEqual(JSON.parse(subjectCopyBytes.toString('utf8')).savedSubjects.map(subject => subject.name), [savedName]);
+      assert.deepEqual(calls, []);
+    });
+    await withRestoreTarget(async ({ targetContext, target, status, confirm, pick }) => {
+      await targetContext.setOffline(true);
+      const calls = [];
+      target.on('request', request => calls.push(request.method()));
+      await pick(subjectCopyBytes);
+      await target.locator('#manual-planner-restore-review').getByText(savedName, { exact: true }).waitFor();
+      const shelf = target.getByRole('region', { name: 'Saved subject names', exact: true });
+      await target.getByRole('button', { name: 'Saved subject names', exact: true }).press('Enter');
+      const name = shelf.getByLabel('Subject name', { exact: true });
+      await name.fill('Unfinished synthetic subject');
+      await confirm.press('Enter');
+      await status.getByText(/Finish or cancel open planner edits/).waitFor();
+      assert.equal(await name.inputValue(), 'Unfinished synthetic subject');
+      await name.fill('');
+      await confirm.press('Enter');
+      await status.getByText(/Reviewed manual planner copy restored/).waitFor();
+      await shelf.getByText(savedName, { exact: true }).waitFor();
+      assert.deepEqual(calls, []);
+    });
+
     const restorePager = target => target.getByRole('group', { name: 'Restore review pages', exact: true });
     let pagedRestoreBytes;
     await withRestoreTarget(async ({ targetContext, target, chooser, cancel, confirm, status, destinationCheck,

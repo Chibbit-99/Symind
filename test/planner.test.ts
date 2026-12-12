@@ -1173,6 +1173,61 @@ test('restores the exact validated copy to a fresh local planner only, without t
   } finally { raw.close(); anotherTab.close(); target.close(); source.close(); }
 });
 
+test('opt-in planner copies restore saved subject names without overwriting a shelf or changing v1', async () => {
+  const source = await openDraftStore(new IDBFactory());
+  const target = await openDraftStore(new IDBFactory());
+  const occupied = await openDraftStore(new IDBFactory());
+  const stale = await openDraftStore(new IDBFactory());
+  const subject = { id: 'synthetic-chemistry', name: '化学 practicals' };
+  const existing = { id: 'synthetic-physics', name: 'Already saved physics' };
+  const encode = (value: string) => new TextEncoder().encode(value);
+  try {
+    await source.changeSavedSubjects({ kind: 'remember', subject }, () => true);
+    const regular = await source.prepareManualCopy();
+    assert.equal(JSON.parse(regular.json).version, 1);
+    assert.equal(regular.json.includes(subject.name), false);
+    assert.equal(inspectManualPlannerCopy(encode(regular.json)).savedSubjectNames, undefined);
+    const full = await source.prepareManualCopy(true);
+    assert.equal(full.savedSubjectCount, 1);
+    assert.equal(JSON.parse(full.json).version, 2);
+    const bytes = encode(full.json);
+    assert.deepEqual(inspectManualPlannerCopy(bytes).savedSubjectNames, [subject.name]);
+    assert.equal((await target.checkManualRestoreDestination(true)).kind, 'empty');
+    assert.equal((await target.restoreManualCopy(bytes)).kind, 'restored');
+    assert.deepEqual(await target.readSavedSubjects(), [subject]);
+    assert.deepEqual(await target.prepareManualCopy(true), full);
+
+    await occupied.changeSavedSubjects({ kind: 'remember', subject: existing }, () => true);
+    assert.equal((await occupied.checkManualRestoreDestination()).kind, 'empty');
+    assert.equal((await occupied.checkManualRestoreDestination(true)).kind, 'occupied');
+    assert.deepEqual(await occupied.restoreManualCopy(bytes), { kind: 'occupied' });
+    assert.deepEqual(await occupied.readSavedSubjects(), [existing]);
+    assert.equal((await stale.checkManualRestoreDestination(true)).kind, 'empty');
+    await stale.changeSavedSubjects({ kind: 'remember', subject: existing }, () => true);
+    assert.deepEqual(await stale.restoreManualCopy(bytes), { kind: 'occupied' });
+    assert.deepEqual(await stale.readSavedSubjects(), [existing]);
+
+    await source.writeStudyHours({ start: '15:00', end: '16:00' }, null, () => true);
+    const withHours = encode((await source.prepareManualCopy(true)).json);
+    assert.deepEqual(await occupied.restoreManualCopy(withHours), { kind: 'occupied' });
+    assert.equal(await occupied.readStudyHours(), null);
+    const revoked = await openDraftStore(new IDBFactory());
+    try {
+      assert.deepEqual(await revoked.restoreManualCopy(withHours, () => false), { kind: 'stale' });
+      assert.deepEqual(await revoked.readSavedSubjects(), []);
+      assert.equal(await revoked.readStudyHours(), null);
+    } finally { revoked.close(); }
+    const old = encode((await source.prepareManualCopy()).json);
+    assert.equal((await occupied.restoreManualCopy(old)).kind, 'restored');
+    assert.deepEqual(await occupied.readSavedSubjects(), [existing]);
+    assert.deepEqual(await occupied.readStudyHours(), { start: '15:00', end: '16:00' });
+
+    const duplicate = full.json.replace(/("savedSubjects": \[\s*)(\{[^}]+\})/, '$1$2, $2');
+    assert.notEqual(duplicate, full.json);
+    assert.throws(() => inspectManualPlannerCopy(encode(duplicate)), /unedited/);
+  } finally { source.close(); target.close(); occupied.close(); stale.close(); }
+});
+
 test('a present manual planner key blocks restore even if the record is empty or undefined', async () => {
   const source = await openDraftStore(new IDBFactory());
   try {
