@@ -373,6 +373,11 @@ export function retryQuickReview(review: Review | null): Review | null {
   return cards && review?.kind === 'done' ? reviewCards(cards, false, undefined, review.hintFirst) : review;
 }
 
+export function retryOnlyMissedQuickReview(review: Review | null, selected: QueuedCard): Review | null {
+  if (review?.kind !== 'done' || !missedQuickReviewEntries(review).includes(selected)) return review;
+  return reviewCards([selected.card], false, [selected.position], review.hintFirst);
+}
+
 export function encodeMissedQuickReviewFile(review: Review | null): string | null {
   const cards = missedQuickReviewCards(review);
   return cards ? encodeQuickReviewFile(cards) : null;
@@ -591,8 +596,10 @@ export function wireQuickReview() {
   inspection.id = 'quick-review-missed-inspection';
   inspection.setAttribute('aria-label', 'Missed cards from this review');
   inspection.hidden = true;
+  const inspectionHelp = document.createElement('p');
+  inspectionHelp.id = 'quick-review-missed-inspection-help';
   const inspectionRows = document.createElement('ol');
-  inspection.append(inspectionRows);
+  inspection.append(inspectionHelp, inspectionRows);
   inspectMissed.setAttribute('aria-controls', inspection.id);
   inspectMissed.setAttribute('aria-expanded', 'false');
   missedFile.after(inspectMissed, inspection);
@@ -609,6 +616,7 @@ export function wireQuickReview() {
   const closeMissedInspection = () => {
     closeMissedAnswer();
     inspectedReview = null;
+    inspectionHelp.textContent = '';
     inspectionRows.replaceChildren();
     inspection.hidden = true;
     inspectMissed.setAttribute('aria-expanded', 'false');
@@ -623,7 +631,10 @@ export function wireQuickReview() {
     const missed = missedQuickReviewEntries(completed);
     if (!completed || !missed.length) return;
     inspectedReview = completed;
-    inspectionRows.replaceChildren(...missed.map(({ card: { prompt, answer }, position }) => {
+    inspectionHelp.textContent = 'Retrying one card replaces these results and discards the other retained misses. ' +
+      'You can prepare a local copy first.';
+    inspectionRows.replaceChildren(...missed.map(entry => {
+      const { card: { prompt, answer }, position } = entry;
       const row = document.createElement('li');
       row.value = position + 1;
       const question = document.createElement('p');
@@ -648,7 +659,16 @@ export function wireQuickReview() {
         button.textContent = `Hide answer for missed card ${position + 1}`;
         openedAnswer = { button, output, number: position + 1 };
       });
-      row.append(question, button, output);
+      const retryCard = document.createElement('button');
+      retryCard.type = 'button';
+      retryCard.textContent = `Retry only card ${position + 1}`;
+      retryCard.setAttribute('aria-describedby', inspectionHelp.id);
+      retryCard.addEventListener('click', activation => {
+        if (!activation.isTrusted || inspectedReview !== completed || review !== completed ||
+            !canInspect(retryCard) || !inspectionRows.contains(retryCard)) return;
+        takeRetry(retryOnlyMissedQuickReview(review, entry));
+      });
+      row.append(question, button, output, ' ', retryCard);
       return row;
     }));
     inspection.hidden = false;
@@ -1476,15 +1496,14 @@ export function wireQuickReview() {
       clearMissedDownload();
     }
   });
-  retry.addEventListener('click', () => {
-    if (panel.hidden || retry.disabled) return;
-    const next = retryQuickReview(review);
-    if (next === review) return;
+  const takeRetry = (next: Review | null) => {
+    if (panel.hidden || retry.disabled || !next || next === review) return;
     allowRatingUndo = false;
     review = next;
     draw();
     prompt.focus();
-  });
+  };
+  retry.addEventListener('click', () => takeRetry(retryQuickReview(review)));
   clear.addEventListener('click', () => {
     if (panel.hidden) return;
     reset();

@@ -494,6 +494,46 @@ try {
     await button('Start over').press('Enter');
     assert.equal(await optIntoUndo.isChecked(), false);
 
+    await fill(false, true);
+    await hintFirst.check();
+    await button('Start review').press('Enter');
+    for (const choice of ['Needs practice', 'Got it', 'Needs practice']) {
+      await button('Reveal hint').press('Enter');
+      await reveal.press('Enter');
+      await button(choice).press('Enter');
+    }
+    await expectText(panel, 'Review complete. Got it: 1. Needs practice: 2.');
+    await inspectMissed.press('Enter');
+    const retryThree = missedInspection.getByRole('button', { name: 'Retry only card 3', exact: true });
+    await retryThree.waitFor();
+    assert.equal(await retryThree.getAttribute('aria-describedby'), 'quick-review-missed-inspection-help');
+    assert.match(await missedInspectionDOM.textContent(), /replaces these results and discards the other retained misses/);
+    await retryThree.dispatchEvent('click');
+    assert.equal(await missedInspection.isVisible(), true);
+    await missedInspection.getByRole('button', { name: 'Show answer for missed card 3', exact: true }).press('Enter');
+    assert.equal(await panel.locator('#quick-review-missed-answer-3').textContent(), answers[2]);
+    await page.keyboard.press('Tab');
+    assert.equal(await isFocused(retryThree), true);
+    await fit(retryThree);
+    await page.keyboard.press('Enter');
+    await expectText(panel, 'Card 1 of 1. Reveal the authored hint before the answer.');
+    assert.equal(await prompt.textContent(), prompts[2]);
+    assert.equal(await isFocused(prompt), true);
+    assert.equal(await missedInspectionDOM.textContent(), '');
+    assert.equal(await answer.textContent(), '');
+    assert.equal(await hint.textContent(), '');
+    assert.equal(await reveal.isDisabled(), true);
+    await button('Reveal hint').press('Enter');
+    assert.equal(await hint.textContent(), hints[2]);
+    await reveal.press('Enter');
+    assert.equal(await answer.textContent(), answers[2]);
+    await button('Needs practice').press('Enter');
+    await expectText(panel, 'Review complete. Got it: 0. Needs practice: 1.');
+    assert.equal(await inspectMissed.isVisible(), false);
+    assert.equal(await button('Retry missed cards').isVisible(), false);
+    assert.equal(await panel.locator('#quick-review-missed-download').getAttribute('href'), null);
+    await button('Start over').press('Enter');
+
     await fill(false);
     await optIntoUndo.check();
     await button('Start review').press('Enter');
