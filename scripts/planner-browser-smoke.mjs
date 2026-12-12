@@ -7679,6 +7679,41 @@ try {
         assert.deepEqual({ ...added, id: lastBlockId }, { ...lastBlock, id: lastBlockId });
         assert.deepEqual(await readOps(), [{ name: 'symind-browser-drafts', mode: 'readwrite',
           get: ['study-blocks'], put: ['study-blocks'] }]);
+        await pick();
+        const recoveryPick = block => blockRows.getByRole('button', { name: `Select block for recovery: ${block.title} · ${block.day} · ${block.start}–${block.end}`, exact: true });
+        const reviewBlocks = section.getByRole('button', { name: 'Review selected study blocks', exact: true });
+        const blockReview = section.getByRole('region', { name: 'Review new local study blocks', exact: true });
+        const addReviewedBlocks = blockReview.getByRole('button', { name: 'Add reviewed study blocks', exact: true });
+        await recoveryPick(sourceBlock).press('Enter');
+        await next.press('Enter');
+        await recoveryPick(lastBlock).press('Enter');
+        await trace.evaluate(log => log.reset());
+        await reviewBlocks.press('Enter');
+        assert.equal(await blockReview.getByRole('listitem').count(), 2);
+        assert.deepEqual(await readOps(), []);
+        await addReviewedBlocks.press('Enter');
+        await status.getByText('A selected block duplicates or overlaps another block. No blocks were added.', { exact: true }).waitFor();
+        assert.deepEqual((await snapshot()).blocks, blocks);
+        assert.deepEqual(await readOps(), [{ name: 'symind-browser-drafts', mode: 'readwrite', get: [], put: [] }]);
+
+        await recoveryPick(lastBlock).press('Enter');
+        await trace.evaluate(log => log.reset());
+        await reviewBlocks.press('Enter');
+        assert.deepEqual(await blockReview.getByRole('listitem').allTextContents(),
+          [`${sourceBlock.title} · ${sourceBlock.day} · ${sourceBlock.start}–${sourceBlock.end}`]);
+        await addReviewedBlocks.press('Enter');
+        await status.getByText('1 recovered study block(s) added in this browser. Existing blocks were not replaced.', { exact: true }).waitFor();
+        const recovered = await snapshot();
+        assert.deepEqual(recovered.blocks.slice(0, blocks.length), blocks);
+        const restoredBlock = recovered.blocks.at(-1);
+        assert.ok(restoredBlock);
+        const { id: restoredId, ...restoredValues } = restoredBlock;
+        assert.match(restoredId, /^[0-9a-f-]{36}$/);
+        assert.deepEqual(restoredValues, sourceBlock);
+        assert.deepEqual(recovered.drafts, after.drafts);
+        assert.deepEqual(recovered.hours, after.hours);
+        assert.equal(await dirty.inputValue(), 'Still unsaved after copying from backup');
+        assert.deepEqual(await readOps(), [{ name: 'symind-browser-drafts', mode: 'readwrite', get: [], put: ['study-blocks'] }]);
         assert.deepEqual(await readFile(await selectiveFile.path()), selectiveBytes);
         assert.deepEqual(calls, []);
         await targetContext.setOffline(false);
