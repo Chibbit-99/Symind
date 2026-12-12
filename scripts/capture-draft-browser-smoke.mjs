@@ -63,19 +63,29 @@ const otherWorkspace = 'bbbbbbbb-bbbb-4bbb-9bbb-bbbbbbbbbbbb';
 const draft = { id: '00000000-0000-4000-8000-000000000001', text: 'Synthetic draft <b>literal</b>\n学習' };
 
 async function operation(page, action, workspaceId = workspace) {
-  const payload = action === 'save' ? draft : action === 'remove' ? draft.id : null;
-  return page.evaluate(async ({ action, workspaceId, payload, modulePath }) => {
+  return page.evaluate(async ({ action, workspaceId, draft, modulePath }) => {
+    if (action === 'commit-held') return window.syntheticCapture.commit();
+    if (action === 'close-held') { window.syntheticCapture.close(); delete window.syntheticCapture; return; }
     const { openCaptureDraftStore } = await import(modulePath);
     const store = await openCaptureDraftStore(indexedDB, workspaceId);
+    let held = false;
     try {
-      if (action === 'save') return await store.save(payload);
-      if (action === 'remove') return await store.remove(payload);
+      if (action === 'hold-save') {
+        const review = await store.prepareSave(draft);
+        window.syntheticCapture = { close: store.close, commit: review.commit };
+        held = true;
+        return review.draft;
+      }
+      if (action === 'remove') {
+        const review = await store.prepareRemoval(draft.id);
+        return review ? await review.commit() : null;
+      }
       if (action === 'list') return await store.list();
       throw new Error('Unknown synthetic fixture action.');
     } finally {
-      store.close();
+      if (!held) store.close();
     }
-  }, { action, workspaceId, payload, modulePath });
+  }, { action, workspaceId, draft, modulePath });
 }
 
 async function openPage(context, origin) {
@@ -114,10 +124,14 @@ try {
   const original = await openPage(context, originA);
   const secondTab = await openPage(context, originA);
   assert.deepEqual(await operation(original, 'list'), []);
+  assert.deepEqual(await Promise.all([operation(original, 'hold-save'), operation(secondTab, 'hold-save')]),
+    [draft, draft]);
+  assert.deepEqual(await operation(original, 'list'), []);
   assert.deepEqual(
-    (await Promise.all([operation(original, 'save'), operation(secondTab, 'save')])).sort(),
+    (await Promise.all([operation(original, 'commit-held'), operation(secondTab, 'commit-held')])).sort(),
     ['saved', 'unchanged'],
   );
+  await operation(original, 'close-held');
   assert.equal((await original.reload())?.status(), 200);
   assert.deepEqual(await operation(original, 'list'), [draft]);
 
@@ -129,14 +143,16 @@ try {
   assert.deepEqual(await operation(otherProfile, 'list'), []);
   assert.deepEqual(await operation(original, 'list'), [draft]);
 
-  assert.equal(await operation(secondTab, 'remove'), true);
+  assert.equal(await operation(original, 'remove'), 'removed');
   assert.equal((await original.reload())?.status(), 200);
+  assert.equal(await operation(secondTab, 'commit-held'), 'stale');
+  await operation(secondTab, 'close-held');
   assert.deepEqual(await operation(original, 'list'), []);
-  assert.equal(await operation(original, 'remove'), false);
+  assert.equal(await operation(original, 'remove'), null);
   assert.deepEqual(await operation(otherOrigin, 'list'), []);
   assert.deepEqual(await operation(otherProfile, 'list'), []);
   assert.deepEqual(blocked, [], 'The browser must not attempt requests outside the exact fixtures.');
-  console.log('Chrome IndexedDB: replay, reload/reopen, workspace/origin/profile isolation and explicit deletion passed.');
+  console.log('Chrome IndexedDB: replay, reload/reopen, workspace/origin/profile isolation and delayed replay refusal after deletion passed.');
 } finally {
   try { await browser?.close(); }
   finally { await Promise.all(servers.map(closeFixture)); }

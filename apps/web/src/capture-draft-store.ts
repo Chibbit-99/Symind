@@ -7,12 +7,14 @@ export const MAX_CAPTURE_DRAFTS = 32;
 export const MAX_CAPTURE_TEXT = 4096;
 
 export type CaptureDraft = { id: string; text: string };
+type PreparedCapture<T> = Readonly<{ draft: Readonly<CaptureDraft>; commit: () => Promise<T> }>;
 type CaptureDraftStore = {
   list: () => Promise<CaptureDraft[]>;
-  save: (input: CaptureDraft) => Promise<'saved' | 'unchanged'>;
-  remove: (id: string) => Promise<boolean>;
+  prepareSave: (input: CaptureDraft) => Promise<PreparedCapture<'saved' | 'unchanged' | 'stale'>>;
+  prepareRemoval: (id: string) => Promise<PreparedCapture<'removed' | 'missing' | 'stale'> | null>;
   close: () => void;
 };
+type Workspace = { revision: string | null; drafts: CaptureDraft[] };
 type Operation<T> = { value: T; next?: CaptureDraft[] };
 
 function canonicalID(value: unknown): value is string {
@@ -30,7 +32,6 @@ function checkedDraft(value: unknown): CaptureDraft {
 }
 
 function readStoredDrafts(value: unknown): CaptureDraft[] {
-  if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > MAX_CAPTURE_DRAFTS) {
     throw new Error('Local capture drafts could not be read.');
   }
@@ -41,6 +42,16 @@ function readStoredDrafts(value: unknown): CaptureDraft[] {
     // Do not surface stored content in validation errors.
   }
   throw new Error('Local capture drafts could not be read.');
+}
+
+function readWorkspace(value: unknown): Workspace {
+  if (value === undefined) return { revision: null, drafts: [] };
+  // Preserve the dormant adapter’s original storage without a write on review.
+  if (Array.isArray(value)) return { revision: null, drafts: readStoredDrafts(value) };
+  if (!value || typeof value !== 'object' || !('revision' in value) || !('drafts' in value) ||
+    !Object.hasOwn(value, 'revision') || !Object.hasOwn(value, 'drafts') || Reflect.ownKeys(value).length !== 2 ||
+    !canonicalID(value.revision)) throw new Error('Local capture drafts could not be read.');
+  return { revision: value.revision, drafts: readStoredDrafts(value.drafts) };
 }
 
 export async function openCaptureDraftStore(factory: IDBFactory, workspaceId: string): Promise<CaptureDraftStore> {
@@ -61,7 +72,7 @@ export async function openCaptureDraftStore(factory: IDBFactory, workspaceId: st
       if (blocked) { close(); return; }
       db.onversionchange = close;
 
-      function access<T>(mode: 'readonly' | 'readwrite', operation: (drafts: CaptureDraft[]) => Operation<T>): Promise<T> {
+      function access<T>(mode: 'readonly' | 'readwrite', operation: (workspace: Workspace) => Operation<T>): Promise<T> {
         return new Promise((finish, fail) => {
           const failure = () => fail(new Error('Could not finish using local capture drafts.'));
           let tx: IDBTransaction;
@@ -74,10 +85,11 @@ export async function openCaptureDraftStore(factory: IDBFactory, workspaceId: st
           tx.oncomplete = () => { if (outcome) finish(outcome.value); else failure(); };
           request.onsuccess = () => {
             try {
-              outcome = operation(readStoredDrafts(request.result));
+              outcome = operation(readWorkspace(request.result));
               if (outcome.next) {
-                if (outcome.next.length) store.put(outcome.next, workspaceId);
-                else store.delete(workspaceId);
+                // Retain a single opaque marker even when the list is empty.
+                // No deleted ID, text, hash or per-draft tombstone survives.
+                store.put({ revision: crypto.randomUUID(), drafts: outcome.next }, workspaceId);
               }
             } catch (error) {
               fail(error);
@@ -88,28 +100,39 @@ export async function openCaptureDraftStore(factory: IDBFactory, workspaceId: st
       }
 
       resolve({
-        list: () => access('readonly', drafts => ({ value: drafts })),
-        // The caller must make this an explicit local save. There is no upload
-        // or transfer stage, and no persistent receipt after removal.
-        async save(input) {
-          const draft = checkedDraft(input);
-          return access<'saved' | 'unchanged'>('readwrite', drafts => {
+        list: () => access('readonly', ({ drafts }) => ({ value: drafts })),
+        // A prepared action belongs to this open handle and its reviewed
+        // revision, not to a queue. Never prepare a new action as a retry.
+        async prepareSave(input) {
+          const draft = Object.freeze(checkedDraft(input));
+          const expected = await access('readonly', ({ revision }) => ({ value: revision }));
+          const commit = () => access<'saved' | 'unchanged' | 'stale'>('readwrite', ({ revision, drafts }) => {
             const existing = drafts.find(item => item.id === draft.id);
+            // A matching live record is an idempotent no-op, even if another
+            // transaction just saved it. It never authorizes recreating it.
             if (existing?.text === draft.text) return { value: 'unchanged' };
+            if (revision !== expected) return { value: 'stale' };
             if (existing) throw new Error('That local draft ID already has different text.');
             if (drafts.length >= MAX_CAPTURE_DRAFTS) {
               throw new Error('This workspace is full. Remove a local capture draft first.');
             }
             return { value: 'saved', next: [...drafts, draft] };
           });
+          return Object.freeze({ draft, commit });
         },
-        async remove(id) {
+        async prepareRemoval(id) {
           if (!canonicalID(id)) throw new Error('Choose a stable local draft ID.');
-          return access('readwrite', drafts => {
-            const next = drafts.filter(draft => draft.id !== id);
-            if (next.length === drafts.length) return { value: false };
-            return { value: true, next };
+          const reviewed = await access('readonly', ({ revision, drafts }) => ({
+            value: { revision, draft: drafts.find(draft => draft.id === id) },
+          }));
+          if (!reviewed.draft) return null;
+          const draft = Object.freeze(reviewed.draft);
+          const commit = () => access<'removed' | 'missing' | 'stale'>('readwrite', ({ revision, drafts }) => {
+            if (!drafts.some(item => item.id === id)) return { value: 'missing' };
+            if (revision !== reviewed.revision) return { value: 'stale' };
+            return { value: 'removed', next: drafts.filter(item => item.id !== id) };
           });
+          return Object.freeze({ draft, commit });
         },
         close,
       });

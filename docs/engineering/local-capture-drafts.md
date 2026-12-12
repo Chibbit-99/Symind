@@ -5,7 +5,8 @@
 The [IndexedDB adapter](../../apps/web/src/capture-draft-store.ts) is dormant.
 The web app, extension and service worker do not open it, and the self-deployment
 Worker ZIP does not include it. Its own database stores only an explicit draft ID
-and plain text, up to 32 drafts per workspace and 4,096 UTF-16 code units per draft.
+and plain text, up to 32 drafts per workspace and 4,096 UTF-16 code units per draft, plus
+one opaque revision for each workspace that has been changed.
 It does not read or migrate planner drafts, notes, the SQLite archive, or
 credentials. It has no sync, pairing, upload, or other transfer function.
 
@@ -42,9 +43,16 @@ Signing out is not the same as deleting browser data.
 - Make saving and deletion explicit and local. Distinguish clearing the unsaved
   editor from deleting a saved draft. Never queue or move a draft implicitly.
   Any later transfer needs separate approval of the exact data and destination.
-- Replay of the same ID and text is idempotent only while the record exists.
-  Deletion leaves no receipt, so a delayed save can recreate it. A future
-  handoff or retry mechanism must handle that case before enabling replay.
+- Preparing a save or removal reads the workspace and captures a copy of the
+  exact draft for review. Only an explicit callback commits it, with the prepared
+  revision compared in the same transaction. A matching live save is a no-op.
+  An old action cannot recreate a removed draft or remove a replacement. After
+  the last removal, the empty workspace retains one opaque revision, not the
+  deleted IDs, text, hashes, or a growing tombstone list.
+- Prepared callbacks are bound to an open handle; they are not serialized queue
+  records and cannot be recreated transparently after closing the workspace.
+  A stale result must require a fresh user review, never an automatic new
+  preparation. This does not implement offline transfer replays or authenticate a workspace.
 - Clearing site data or removing the browser profile can remove the local drafts
   and other storage in that scope. It does not erase copies elsewhere or provide
   recovery. Do not present browser-data removal as a selective draft deletion.
