@@ -367,8 +367,7 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
   #desk-nav:not([hidden]) { margin: 0; padding: 6px 16px 5px; background: var(--bg); border-block-end: 1px solid var(--line); }
   #desk-nav a { gap: 5px; padding: 6px 8px; }
   #desk-nav .desk-icon { inline-size: 16px; block-size: 16px; }
-  .desk-layout:has(#desk-nav:not([hidden])) .desk-content { order: 1; }
-  .desk-layout:has(#desk-nav:not([hidden])) .desk-owner { order: 2; margin-inline: 14px; }
+  .desk-layout:has(#desk-nav:not([hidden])) .desk-owner { margin-inline: 14px; }
 }
 @media (max-width: 580px) {
   .desk-topbar { flex-wrap: wrap; padding: 2px 14px; }

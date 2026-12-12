@@ -124,6 +124,31 @@ function wireServiceState() {
   return (visible: boolean) => { ownerVisible = visible; show(); };
 }
 
+function wireDeskOwnerOrder() {
+  const rail = document.querySelector<HTMLElement>('.desk-rail');
+  const layout = rail?.parentElement;
+  const owner = rail?.querySelector<HTMLElement>(':scope > .desk-owner');
+  if (!rail || !layout || !owner) return (_signedIn: boolean) => {};
+  const compact = window.matchMedia('(max-width: 850px)');
+  let signedIn = false;
+  const arrange = () => {
+    // On phones the visible workspace follows the top navigation. Match that
+    // order for Tab and screen-reader traversal without changing desktop.
+    const destination = signedIn && compact.matches ? layout : rail;
+    if (owner.parentElement === destination) return;
+    const focused = document.activeElement;
+    destination.append(owner);
+    // Some engines blur a focused descendant during a same-document move.
+    if (focused instanceof HTMLElement && owner.contains(focused) && document.activeElement !== focused &&
+        !focused.closest('[hidden], [inert]') && !focused.matches(':disabled')) focused.focus({ preventScroll: true });
+  };
+  compact.addEventListener('change', arrange);
+  return (visible: boolean) => {
+    signedIn = visible;
+    arrange();
+  };
+}
+
 function wireDeskLocation() {
   const nav = document.getElementById('desk-nav');
   const links = document.querySelectorAll<HTMLAnchorElement>('#desk-nav a[href], .desk-view-tabs a[href]');
@@ -147,6 +172,7 @@ function wireDeskLocation() {
 
 wireAppearance();
 const reflectDeskLocation = wireDeskLocation();
+const arrangeDeskOwner = wireDeskOwnerOrder();
 const showServiceOwner = wireServiceState();
 const focusTimer = wireFocusTimer();
 const planner = wirePlanner(focusTimer.prepareDuration);
@@ -220,6 +246,7 @@ async function ownerAccess() {
     showInbox(signedIn);
     showActivity(signedIn);
     showCanvasToday(signedIn);
+    arrangeDeskOwner(signedIn);
     reflectDeskLocation();
   };
 
