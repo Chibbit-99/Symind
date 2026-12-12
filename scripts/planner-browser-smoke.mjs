@@ -3943,6 +3943,8 @@ try {
     const blocks = page.getByRole('region', { name: 'Study blocks on this browser', exact: true });
     const filter = blocks.getByRole('combobox', { name: 'Show saved study blocks', exact: true });
     const view = blocks.locator('#study-block-filter-status');
+    const titleSearch = blocks.getByRole('searchbox', { name: 'Find study blocks by title', exact: true });
+    const clearTitleSearch = blocks.getByRole('button', { name: 'Clear study block title search', exact: true });
     const rows = blocks.locator('#study-block-list');
     const form = blocks.getByRole('form', { name: 'Add a study block', exact: true });
     const title = form.getByLabel('Block title', { exact: true });
@@ -3956,7 +3958,7 @@ try {
       await rows.getByRole('button', { name: `Edit study block: ${name} · ${day} · ${start}–${end}`, exact: true }).waitFor();
     };
     const past = 'Synthetic earlier study block';
-    const today = 'Synthetic local today block';
+    const today = 'Synthetic Café [today] block';
     const overlap = 'Synthetic same-day overlapping block';
     const future = 'Synthetic later study block';
     await seed(past, '2027-03-09', '08:00', '08:30');
@@ -4030,11 +4032,33 @@ try {
       assert.deepEqual(dialogs, []);
       assert.deepEqual(await rows.locator('.study-block-warning').allTextContents(), ['Overlaps ' + overlap, 'Overlaps ' + today]);
 
+      await titleSearch.fill('CAFE\u0301 [TODAY]');
+      assert.equal(await view.textContent(), 'Showing 1 of 3 saved study blocks in this date range by title.');
+      assert.deepEqual(await rowNames(), [today + ' · 2027-03-10 · 08:00–08:30']);
+      assert.deepEqual(await rows.locator('.study-block-warning').allTextContents(), ['Overlaps ' + overlap]);
+      const overlapHandoff = upcomingAgenda.getByRole('button', {
+        name: `Study block: 08:15–08:45 · ${overlap} · 2027-03-10 · Find in Study Blocks`, exact: true,
+      });
+      await overlapHandoff.press('Enter');
+      assert.equal(await page.locator('#weekly-agenda-navigation-status').textContent(),
+        'This study block is hidden by your Study Blocks title search.');
+      assert.equal(await titleSearch.inputValue(), 'CAFE\u0301 [TODAY]');
+      await titleSearch.fill('earlier');
+      assert.equal(await view.textContent(), 'Showing 0 of 3 saved study blocks in this date range by title.');
+      assert.equal(await rows.getByText('No saved study blocks match this title in the selected date range.', { exact: true }).count(), 1);
+      await clearTitleSearch.press('Enter');
+      await assertFocused(titleSearch);
+      assert.equal(await titleSearch.inputValue(), '');
+      assert.equal(await rows.getByRole('listitem').count(), 3);
+
       const todayEdit = rows.getByRole('button', { name: 'Edit study block: ' + today + ' · 2027-03-10 · 08:00–08:30', exact: true });
       await todayEdit.press('Enter');
       const editTitle = edit.getByLabel('Block title', { exact: true });
       await editTitle.fill('Synthetic pending edited title');
       assert.equal(await filter.isDisabled(), true);
+      assert.equal(await titleSearch.isDisabled(), true);
+      await titleSearch.evaluate(el => { el.value = 'Injected filter'; el.dispatchEvent(new Event('input')); });
+      assert.equal(await titleSearch.inputValue(), '');
       await forcePast();
       assert.equal(await filter.inputValue(), 'upcoming');
       assert.equal(await editTitle.inputValue(), 'Synthetic pending edited title');
@@ -4081,6 +4105,8 @@ try {
       await page.getByRole('button', { name: 'Refresh preferred time estimates', exact: true }).press('Enter');
       await view.getByText('Showing 0 of 4 saved study blocks. Local date: 2027-03-12.', { exact: true }).waitFor();
       await rows.getByText('No saved study blocks match this date range.', { exact: true }).waitFor();
+      await titleSearch.fill('later study block');
+      assert.equal(await titleSearch.inputValue(), 'later study block');
       await assertDirty();
       assert.deepEqual(await trace.evaluate(log => log.calls()), []);
       assert.deepEqual(requests, []);
@@ -4090,6 +4116,9 @@ try {
       const hiddenFilter = page.locator('#study-block-filter');
       assert.equal(await hiddenFilter.inputValue(), 'all');
       assert.equal(await hiddenFilter.isDisabled(), true);
+      const hiddenSearch = page.locator('#study-block-title-search');
+      assert.equal(await hiddenSearch.inputValue(), '');
+      assert.equal(await hiddenSearch.isDisabled(), true);
       await hiddenFilter.evaluate(el => { el.value = 'past'; el.dispatchEvent(new Event('change')); });
       assert.equal(await hiddenFilter.inputValue(), 'all');
       assert.equal(await page.locator('#study-block-filter-status').textContent(), '');
@@ -4102,7 +4131,7 @@ try {
       await trace.dispose();
       for (const old of detachedControls) await old.dispose();
     }
-    console.log('Browser study-block date filter: offline keyboard at 320px, local midnight, stale/pending actions fenced, agenda/slot/dirty inputs unchanged, zero IO and lock reset.');
+    console.log('Browser study-block filters: offline title and date, Unicode, hidden overlap/handoff, pending actions and Lock, with no changes to agenda, drafts, storage or network.');
   } finally {
     await blockFilterContext.close();
   }

@@ -19,10 +19,10 @@ import type { AgendaHours } from './weekly-agenda.ts';
 
 type PlannerStore = Awaited<ReturnType<typeof openDraftStore>>;
 type DraftAction = DraftChange | { kind: 'remove'; id: string; reviewed: DraftTask; mayWrite: () => boolean };
-const MAX_DEADLINE_SEARCH = 160;
+const MAX_PLANNER_SEARCH = 160;
 const searchText = (value: string) => value.normalize('NFC').toLowerCase().normalize('NFC');
-function deadlineSearchQuery(value: string): string | null {
-  if (value.length > MAX_DEADLINE_SEARCH || /\p{Cc}/u.test(value)) return null;
+function plannerSearchQuery(value: string): string | null {
+  if (value.length > MAX_PLANNER_SEARCH || /\p{Cc}/u.test(value)) return null;
   return searchText(value.trim());
 }
 const matchesDeadline = (task: DraftTask, query: string) =>
@@ -172,10 +172,12 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   const content = section?.querySelector<HTMLElement>('#study-block-list');
   const filter = section?.querySelector<HTMLSelectElement>('#study-block-filter');
   const filterStatus = section?.querySelector<HTMLElement>('#study-block-filter-status');
+  const search = section?.querySelector<HTMLInputElement>('#study-block-title-search');
+  const clearSearch = section?.querySelector<HTMLButtonElement>('#study-block-title-search-clear');
   if (!form || !fieldset || !title || !day || !start || !end || !editForm || !editFields || !editTitle ||
     !editDay || !editStart || !editEnd || !cancelEdit || !copyForm || !copyFields || !copyDetails ||
     !copyDate || !copyCount || !copySingle || !previewCopies || !weeklyCopy || !weeklyDates ||
-    !confirmWeeklyCopy || !cancelCopy || !status || !content || !filter || !filterStatus) return null;
+    !confirmWeeklyCopy || !cancelCopy || !status || !content || !filter || !filterStatus || !search || !clearSearch) return null;
 
   const exportReview = document.createElement('section');
   exportReview.id = 'study-block-calendar-review';
@@ -237,7 +239,14 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   const displayedTitles = new Map<StudyBlock, HTMLSpanElement>();
   let scope: 'all' | 'upcoming' | 'past' = 'all';
   let shownDay = '';
-  const syncFilter = () => { filter.disabled = !db || busy || restoring || editing !== null || copySource !== null; };
+  let searchTextInput = '';
+  let titleQuery = '';
+  const syncFilter = () => {
+    const disabled = !db || busy || restoring || editing !== null || copySource !== null;
+    filter.disabled = disabled;
+    search.disabled = disabled;
+    clearSearch.disabled = disabled || !searchTextInput;
+  };
   const rowCurrent = (control: HTMLButtonElement) => db !== null && !restoring && !panel.hidden &&
     document.visibilityState === 'visible' && content.contains(control) && !control.closest('[hidden], [inert]');
   const canExport = (block: StudyBlock, control: HTMLButtonElement) => !busy && !editing && !copySource &&
@@ -358,14 +367,17 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     displayedTitles.clear();
     const ordered = orderedStudyBlocks(blocks);
     shownDay = localDay(new Date());
-    const visible = scope === 'all' ? ordered : ordered.filter(block =>
+    const inRange = scope === 'all' ? ordered : ordered.filter(block =>
       scope === 'past' ? block.day < shownDay : block.day >= shownDay);
-    filterStatus.textContent = scope === 'all' ? '' :
-      `Showing ${visible.length} of ${ordered.length} saved study blocks. Local date: ${shownDay}.`;
+    const visible = titleQuery ? inRange.filter(block => searchText(block.title).includes(titleQuery)) : inRange;
+    filterStatus.textContent = titleQuery
+      ? `Showing ${visible.length} of ${inRange.length} saved study blocks in this date range by title.`
+      : scope === 'all' ? '' : `Showing ${visible.length} of ${ordered.length} saved study blocks. Local date: ${shownDay}.`;
     if (!visible.length) {
       const empty = document.createElement('p');
-      empty.textContent = ordered.length ? 'No saved study blocks match this date range.' :
-        'No study blocks saved in this browser.';
+      empty.textContent = !ordered.length ? 'No study blocks saved in this browser.' :
+        titleQuery ? 'No saved study blocks match this title in the selected date range.' :
+          'No saved study blocks match this date range.';
       content.replaceChildren(empty);
       return;
     }
@@ -479,6 +491,28 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     }
     scope = selected;
     draw(loaded);
+  });
+  const changeTitleSearch = (raw: string) => {
+    if (search.disabled || panel.hidden || document.visibilityState !== 'visible') {
+      search.value = searchTextInput;
+      return false;
+    }
+    const next = plannerSearchQuery(raw);
+    if (next === null) {
+      search.value = searchTextInput;
+      filterStatus.textContent = 'Use up to 160 characters of plain text to find study blocks.';
+      return false;
+    }
+    searchTextInput = raw;
+    titleQuery = next;
+    search.value = raw;
+    syncFilter();
+    draw(loaded);
+    return true;
+  };
+  search.addEventListener('input', () => { changeTitleSearch(search.value); });
+  clearSearch.addEventListener('click', () => {
+    if (!clearSearch.disabled && changeTitleSearch('')) search.focus();
   });
 
   const apply = async (change: StudyBlockChange, removeControl?: HTMLButtonElement) => {
@@ -736,7 +770,11 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
     }
     const detail = displayedTitles.get(block);
     if (!detail || !content.contains(detail) || detail.closest('[hidden], [inert]')) {
-      return 'This study block is hidden by your Study Blocks date filter.';
+      if ((scope === 'past' && block.day >= shownDay) || (scope === 'upcoming' && block.day < shownDay)) {
+        return 'This study block is hidden by your Study Blocks date filter.';
+      }
+      return titleQuery ? 'This study block is hidden by your Study Blocks title search.' :
+        'This study block is hidden by your Study Blocks date filter.';
     }
     detail.focus();
     return '';
@@ -803,6 +841,10 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
       scope = 'all';
       shownDay = '';
       filter.value = scope;
+      search.value = '';
+      searchTextInput = '';
+      titleQuery = '';
+      syncFilter();
       filterStatus.textContent = '';
       fieldset.disabled = true;
       closeCopy();
@@ -2328,7 +2370,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     if (dueTodayOnly && !matchesToday(task, localDay(new Date()))) return false;
     if (!searchActive()) return true;
     const query = appliedQuery;
-    return Boolean(query && query === deadlineSearchQuery(search.value) && matchesDeadline(task, query));
+    return Boolean(query && query === plannerSearchQuery(search.value) && matchesDeadline(task, query));
   };
   // Keep bulk actions unavailable whenever the rendered list is narrowed
   // to unassigned deadlines, including a selection changed before redraw.
@@ -2664,7 +2706,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
 
   search.addEventListener('input', () => {
     if (search.disabled || panel.hidden) return;
-    appliedQuery = deadlineSearchQuery(search.value);
+    appliedQuery = plannerSearchQuery(search.value);
     drawManualRows(localDay(new Date()));
   });
   clearSearch.addEventListener('click', () => {
