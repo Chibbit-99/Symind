@@ -1,0 +1,50 @@
+name: Symind native Linux web app (diagnostic only)
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/dot-native-pwa-diagnostic.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'Chibbit-99/Symind' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'dot/symind-native-pwa-diagnostic'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    env:
+      EXACT_HEAD: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Require the exact disposable diagnostic tree
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXACT_HEAD"
+          test "$(git rev-parse HEAD^)" = '0d8f5952a1ddaca578e9799324900dfbe7a114f8'
+          test "$(git rev-parse HEAD~2)" = '1923b2ea1fb5fb4545f7e21608c89c3b909c6bb8'
+          test "$(git rev-parse HEAD~3)" = '3c97a7c53a050febe945a117966f40992a31eefc'
+          test "$(git rev-parse HEAD~4)" = '9ab06def6081cc0be9dcf0b17f32411fef46ed0a'
+          test "$(git diff --name-only HEAD~4 HEAD)" = "$(printf '%s\n' '.github/workflows/dot-native-pwa-diagnostic.yml' 'scripts/web-app-native-install-linux.mjs' 'scripts/web-app-native-install-x11.py')"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Prepare native test libraries in this disposable runner
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends at-spi2-core dbus-x11 libatk-bridge2.0-0 libasound2 libgbm1 libgtk-3-0 libnss3 libxss1 libxtst6 libglib2.0-bin unzip x11-utils xauth xdg-utils xvfb
+          npm ci
+          npm run build
+          node scripts/web-app-native-install-linux.mjs --preflight
+      - name: Verify real sandboxed native installation and standalone relaunch
+        shell: bash
+        run: |
+          umask 077
+          temp="$(mktemp -d "$RUNNER_TEMP/pwa.XXXXXX")"
+          trap 'rm -rf -- "$temp"' EXIT
+          touch "$temp/Xauthority"
+          curl --fail --silent --show-error --max-time 100 --proto '=https' -o "$temp/chrome.zip" 'https://storage.googleapis.com/chrome-for-testing-public/160.0.8195.19/linux64/chrome-linux64.zip'
+          printf '%s  %s\n' 'ba295919382ff9695960754ef033405f1143183b7e2801aeafa73371850e7e88' "$temp/chrome.zip" | sha256sum --strict --check
+          xvfb-run -a -f "$temp/Xauthority" -s '-screen 0 1280x900x24 -nolisten tcp' dbus-run-session -- timeout -k 5s 150s node scripts/web-app-native-install-linux.mjs --native "$temp/chrome.zip"
