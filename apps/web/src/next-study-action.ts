@@ -3,9 +3,11 @@ import type { DraftTask, StudyBlock } from './planner-store.ts';
 import { MAX_FOCUS_MINUTES } from './focus-timer.ts';
 import { studyBlockCalendarTimes } from './manual-deadline-ics.ts';
 
+export type NextBlockTiming = 'active' | 'upcoming' | 'review-time';
+
 type NextStudyAction =
-  | { kind: 'overlap' }
-  | { kind: 'block'; timing: 'active' | 'upcoming'; block: StudyBlock }
+  | { kind: 'overlap'; timeUncertain?: true }
+  | { kind: 'block'; timing: NextBlockTiming; block: StudyBlock }
   | { kind: 'deadline'; timing: 'overdue' | 'today' | 'upcoming'; task: DraftTask }
   | { kind: 'empty' };
 
@@ -23,9 +25,19 @@ export function nextStudyAction(tasks: DraftTask[], blocks: StudyBlock[], now: D
   const today = localDay(now);
   const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
   const active = blocks.filter(block => block.day === today && block.start <= time && time < block.end);
-  if (active.length > 1) return { kind: 'overlap' };
+  // A local time can repeat or be skipped on a clock-change day. Preserve
+  // the saved row for manual review, but don't state an exact timing the
+  // timer and calendar export cannot substantiate.
+  const at = now.getTime();
+  const isActive = (block: StudyBlock) => {
+    const range = studyBlockCalendarTimes(block);
+    return range !== null && range.start <= at && at < range.end;
+  };
+  if (active.length > 1) {
+    return active.filter(isActive).length > 1 ? { kind: 'overlap' } : { kind: 'overlap', timeUncertain: true };
+  }
   const [currentBlock] = active;
-  if (currentBlock) return { kind: 'block', timing: 'active', block: currentBlock };
+  if (currentBlock) return { kind: 'block', timing: isActive(currentBlock) ? 'active' : 'review-time', block: currentBlock };
 
   const groups = tasksForView(tasks, today);
   const [due] = groups.due;
@@ -37,7 +49,8 @@ export function nextStudyAction(tasks: DraftTask[], blocks: StudyBlock[], now: D
   const upcomingBlock = orderedStudyBlocks(blocks).find(block => block.day <= horizon &&
     (block.day > today || (block.day === today && block.start > time)));
   if (upcomingBlock && (!futureTask || upcomingBlock.day <= futureTask.dueDate)) {
-    return { kind: 'block', timing: 'upcoming', block: upcomingBlock };
+    const range = studyBlockCalendarTimes(upcomingBlock);
+    return { kind: 'block', timing: range && at < range.start ? 'upcoming' : 'review-time', block: upcomingBlock };
   }
   if (futureTask && futureTask.dueDate <= horizon) return { kind: 'deadline', timing: 'upcoming', task: futureTask };
   return { kind: 'empty' };

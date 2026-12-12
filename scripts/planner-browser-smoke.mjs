@@ -10551,6 +10551,40 @@ try {
     });
     await Promise.all([...startup, handoffPage.getByRole('button', { name: 'Sign in', exact: true }).click()]);
 
+    // Exercise a saved, repeated civil time through the actual offline planner.
+    const foldBlock = 'Synthetic repeated-clock study block';
+    const blockForm = handoffPage.getByRole('form', { name: 'Add a study block' });
+    const next = handoffPage.getByRole('region', { name: 'Next study action', exact: true });
+    const findFoldBlock = next.getByRole('button', { name: 'Find this study block', exact: true });
+    const refreshNext = next.getByRole('button', { name: 'Refresh suggestion', exact: true });
+    await blockForm.getByLabel('Block title').fill(foldBlock);
+    await blockForm.getByLabel('Block date').fill('2027-11-07');
+    await blockForm.getByLabel('Block start').fill('01:15');
+    await blockForm.getByLabel('Block end').fill('01:45');
+    await blockForm.getByRole('button', { name: 'Add study block', exact: true }).click();
+    const savedFold = handoffPage.locator('#study-block-list')
+      .getByText(`${foldBlock} · 2027-11-07 · 01:15–01:45`, { exact: true });
+    await savedFold.waitFor();
+    const timedSuggestionRequests = [];
+    const trackSuggestionRequest = request => timedSuggestionRequests.push(request.url());
+    handoffPage.on('request', trackSuggestionRequest);
+    try {
+      for (const instant of ['2027-11-07T08:30:00Z', '2027-11-07T09:30:00Z']) {
+        await handoffPage.clock.setFixedTime(new Date(instant));
+        await refreshNext.press('Enter');
+        const reason = 'Review this saved time; exact timing could not be confirmed in this device’s time zone';
+        await next.getByText(`${foldBlock} · ${reason}: 2027-11-07, 01:15–01:45.`, { exact: true }).waitFor();
+        assert.equal(await next.getByRole('button', { name: 'Use time left in Focus timer', exact: true }).count(), 0);
+        await findFoldBlock.press('Enter');
+        await assertFocused(savedFold);
+      }
+      assert.deepEqual(timedSuggestionRequests, [], 'Reviewing an ambiguous local block must not request anything.');
+    } finally {
+      handoffPage.off('request', trackSuggestionRequest);
+      await handoffPage.clock.setFixedTime(new Date('2027-03-10T09:00:00Z'));
+      await refreshNext.press('Enter');
+    }
+
     const calendarRegion = browserPage => browserPage.getByRole('region', { name: 'Calendar files', exact: true });
     const handoffCalendar = calendarRegion(handoffPage);
     const manual = handoffPage.getByRole('form', { name: 'Add a manual deadline' });

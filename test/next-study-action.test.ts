@@ -92,3 +92,41 @@ test('focus handoff refuses repeated or missing hours rather than presenting a m
     assert.equal(read('2027-03-14', '03:10', '04:00', '2027-03-14T10:20:00Z'), 40);
   `], { env: { ...process.env, TZ: 'America/Los_Angeles' }, timeout: 5000 });
 });
+
+test('next action identifies skipped and repeated clock times without hiding the saved block', () => {
+  for (const [timeZone, dates] of [
+    ['America/Los_Angeles', [
+      '2027-11-07', '2027-11-07T08:25:00Z', '2027-11-07T09:25:00Z',
+      '2027-03-14', '2027-03-14T09:55:00Z', '2027-03-14T10:05:00Z',
+    ]],
+    ['Australia/Lord_Howe', [
+      '2027-04-04', '2027-04-03T14:45:00Z', '2027-04-03T15:15:00Z',
+      '2027-10-03', '2027-10-02T15:25:00Z', '2027-10-02T15:55:00Z',
+    ]],
+  ] as const) {
+    execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      import { nextStudyAction, remainingBlockFocusMinutes } from './apps/web/src/next-study-action.ts';
+      const [foldDay, first, second, gapDay, before, after] = JSON.parse(process.argv[1]);
+      const block = (id, day, start, end) => ({ id, title: id, day, start, end });
+      const repeated = block('repeated', foldDay, '01:15', '01:55');
+      const shared = block('also nominally active', foldDay, '01:20', '02:15');
+      for (const instant of [first, second]) {
+        const now = new Date(instant);
+        assert.deepEqual(nextStudyAction([], [repeated], now),
+          { kind: 'block', timing: 'review-time', block: repeated });
+        assert.deepEqual(nextStudyAction([], [repeated, shared], now),
+          { kind: 'overlap', timeUncertain: true });
+        assert.equal(remainingBlockFocusMinutes(repeated, now), null);
+      }
+      const missing = block('missing start', gapDay, '02:15', '03:10');
+      assert.deepEqual(nextStudyAction([], [missing], new Date(before)),
+        { kind: 'block', timing: 'review-time', block: missing });
+      assert.deepEqual(nextStudyAction([], [missing], new Date(after)),
+        { kind: 'block', timing: 'review-time', block: missing });
+      const ordinary = block('ordinary', gapDay, '03:10', '04:00');
+      assert.deepEqual(nextStudyAction([], [ordinary], new Date(gapDay + 'T03:15:00')),
+        { kind: 'block', timing: 'active', block: ordinary });
+    `, JSON.stringify(dates)], { env: { ...process.env, TZ: timeZone }, timeout: 5000 });
+  }
+});

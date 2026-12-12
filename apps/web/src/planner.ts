@@ -10,6 +10,7 @@ import { MAX_FOCUS_MINUTES } from './focus-timer.ts';
 import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS, prepareStudyBlockCalendar,
   prepareStudyWeekCalendar, studyBlockCalendarTimes } from './manual-deadline-ics.ts';
 import { nextStudyAction, remainingBlockFocusMinutes } from './next-study-action.ts';
+import type { NextBlockTiming } from './next-study-action.ts';
 import { wireDeadlinePaste } from './deadline-paste.ts';
 import { MAX_WEEK_CALENDAR_EXCLUSIONS, wireDeadlinePrepPlan, wireManualStudyWeek, previewCanvasDateStudySlot, previewCanvasTimedStudySlot, previewCanvasStudyWeek, wireStudySlot } from './study-slot.ts';
 import type { CanvasStudyPreview, CanvasWeekPreview, ReviewedCalendarExclusion, TemporaryCalendarConflict } from './study-slot.ts';
@@ -877,7 +878,7 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
 }
 
 function wireNextStudyAction(panel: HTMLElement, findDeadline: (draft: DraftTask) => string,
-  findBlock: (block: StudyBlock, day: string, timing: 'active' | 'upcoming') => string,
+  findBlock: (block: StudyBlock, day: string, timing: NextBlockTiming) => string,
   planDeadline: (task: DraftTask, day: string) => string,
   prepareTimeLeft: (block: StudyBlock, day: string) => string) {
   const section = panel.querySelector<HTMLElement>('#next-study-action');
@@ -922,10 +923,17 @@ function wireNextStudyAction(panel: HTMLElement, findDeadline: (draft: DraftTask
         return;
       }
       if (action.kind === 'overlap') {
-        status.textContent = 'Review your study blocks. More than one saved block is in progress now.';
+        status.textContent = action.timeUncertain
+          ? 'Review your study blocks. More than one matches the local clock, but their exact times could not be confirmed.'
+          : 'Review your study blocks. More than one saved block is in progress now.';
       } else if (action.kind === 'block') {
         const { block, timing } = action;
-        const reason = timing === 'active' ? 'Your saved study block is in progress' : 'This is your next timed plan';
+        const reasons = {
+          active: 'Your saved study block is in progress',
+          upcoming: 'This is your next timed plan',
+          'review-time': 'Review this saved time; exact timing could not be confirmed in this device’s time zone',
+        };
+        const reason = reasons[timing];
         status.textContent = `${block.title} · ${reason}: ${block.day}, ${block.start}–${block.end}.`;
         const button = document.createElement('button');
         button.type = 'button';
@@ -2234,7 +2242,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     if (opening || busy || !slot) return 'The study slot search is unavailable. Nothing was changed.';
     return slot.prepareDay(date);
   });
-  const currentNextBlock = (block: StudyBlock, day: string, timing: 'active' | 'upcoming', now: Date) => {
+  const currentNextBlock = (block: StudyBlock, day: string, timing: NextBlockTiming, now: Date) => {
     const current = agendaBlocks !== null && agendaTasksReady && day === localDay(now)
       ? nextStudyAction(tasks, agendaBlocks, now) : null;
     return current?.kind === 'block' && current.block === block && current.timing === timing;
