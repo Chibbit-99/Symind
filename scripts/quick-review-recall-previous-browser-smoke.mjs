@@ -211,9 +211,19 @@ try {
     await button('Got it').press('Enter');
     await expectText(panel, 'Review complete. Got it: 2. Needs practice: 1.');
     await inspectMissed.press('Enter');
+    await missedInspection.waitFor();
+    await missedInspection.getByRole('button', { name: 'Show answer for missed card 2', exact: true }).press('Enter');
+    assert.equal(await panel.locator('#quick-review-missed-answer-2').textContent(), answers[1]);
     const backToReview = await page.evaluate(() => location.hash);
+    assert.notEqual(backToReview, '#activity');
     await page.locator('#desk-nav a[href="#activity"]').press('Enter');
     await page.waitForURL(url => url.hash === '#activity');
+    // URL changes can be observed before the browser delivers hashchange.
+    await page.waitForFunction(() => {
+      const inspection = document.getElementById('quick-review-missed-inspection');
+      return inspection?.hidden === true && inspection.textContent === '';
+    });
+    assert.equal(await inspectMissed.getAttribute('aria-expanded'), 'false');
     assert.equal(await missedInspection.isVisible(), false);
     assert.equal(await missedInspectionDOM.textContent(), '');
     await page.goBack({ waitUntil: 'commit' });
