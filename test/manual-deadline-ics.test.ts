@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS, newCalendarMarkerUid, prepareStudyBlockCalendar } from '../apps/web/src/manual-deadline-ics.ts';
+import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS, newCalendarMarkerUid, prepareStudyBlockCalendar, prepareStudyWeekCalendar } from '../apps/web/src/manual-deadline-ics.ts';
 import { parseCalendarSnapshot, previewCalendar } from '../packages/shared/src/calendar.ts';
 import { observeAllDayCalendarBytes } from '../packages/shared/src/connector-read.ts';
 
@@ -82,6 +82,29 @@ test('one study block round trips as an exact timed event and never carries plan
   assert.equal(prepareStudyBlockCalendar({ ...block, end: '08:00' }, now, fixtureIds()), null);
   assert.equal(prepareStudyBlockCalendar(block, new Date('invalid'), fixtureIds()), null);
   assert.equal(prepareStudyBlockCalendar(block, now, () => 'internal-id'), null);
+});
+
+test('a saved week exports every exact block in one calendar and refuses partial or duplicate-ID results', () => {
+  const first = { title: 'Synthetic 長い learning, exam', day: '2027-03-10', start: '09:00', end: '09:15',
+    id: 'private-local-id', sourceUrl: 'https://example.invalid/do-not-copy' };
+  const second = { ...first, title: 'Second synthetic study block', day: '2027-03-11', start: '10:00', end: '10:45' };
+  const prepared = prepareStudyWeekCalendar([first, second], now, fixtureIds());
+  assert(prepared);
+  assert.deepEqual(prepared.times.map(({ end, start }) => (end - start) / 60_000), [15, 45]);
+  const parsed = previewCalendar(encoder.encode(prepared.file));
+  assert.equal(parsed.skipped, 0);
+  assert.deepEqual(parsed.items.map(item => item.title), [first.title, second.title]);
+  assert.deepEqual(parsed.items.map(item => item.when.value), prepared.times.map(span =>
+    new Date(span.start).toISOString()));
+  assert.deepEqual(parsed.items.map(item => item.explicitUtcEnd?.value), prepared.times.map(span =>
+    new Date(span.end).toISOString()));
+  assert.equal((prepared.file.match(/TRANSP:OPAQUE/g) ?? []).length, 2);
+  assert.doesNotMatch(prepared.file, /private-local-id|do-not-copy|URL:/);
+  assert.equal(prepareStudyWeekCalendar([first, { ...second, end: '09:00' }], now, fixtureIds()), null);
+  assert.equal(prepareStudyWeekCalendar([first, second], now, () => fixtureIds()()), null);
+  assert.equal(prepareStudyWeekCalendar(Array.from({ length: 6 }, () => first), now, fixtureIds()), null);
+  assert.equal(prepareStudyWeekCalendar([first], now, fixtureIds())?.file,
+    prepareStudyBlockCalendar(first, now, fixtureIds())?.file);
 });
 
 test('study block export converts named device time and refuses DST folds, gaps and changing elapsed lengths', () => {

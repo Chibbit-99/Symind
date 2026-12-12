@@ -4908,6 +4908,24 @@ try {
       assert.equal(await weekPage.locator('#study-block-list li').count(), 3);
       await weekPage.locator('#study-block-list').getByText(/09:00–09:15/).waitFor();
       await weekPage.locator('#study-block-list').getByText(/09:30–10:15/).waitFor();
+      const prepareWeekCalendar = week.getByRole('button', { name: 'Prepare saved sessions calendar file', exact: true });
+      const downloadWeekCalendar = week.getByRole('link', { name: 'Download saved sessions calendar file', exact: true });
+      assert.equal(await downloadWeekCalendar.count(), 0, 'Saving is not consent to create a calendar file.');
+      await prepareWeekCalendar.dispatchEvent('click');
+      assert.equal(await downloadWeekCalendar.count(), 0);
+      await prepareWeekCalendar.press('Enter');
+      await week.locator('#manual-week-saved-status').getByText(/Prepared 2 saved study session.*using UTC/).waitFor();
+      const [savedWeekDownload] = await Promise.all([weekPage.waitForEvent('download'), downloadWeekCalendar.press('Enter')]);
+      assert.equal(savedWeekDownload.suggestedFilename(), 'symind-saved-study-sessions.ics');
+      const calendar = await readFile(await savedWeekDownload.path(), 'utf8');
+      assert.equal((calendar.match(/BEGIN:VEVENT/g) ?? []).length, 2);
+      assert.match(calendar, /DTSTART:20270310T090000Z\r\nDTEND:20270310T091500Z/);
+      assert.match(calendar, /DTSTART:20270310T093000Z\r\nDTEND:20270310T101500Z/);
+      assert.doesNotMatch(calendar, /Synthetic shared busy gap|URL:/);
+      await week.getByRole('button', { name: 'Discard saved sessions calendar file', exact: true }).press('Enter');
+      assert.equal(await downloadWeekCalendar.count(), 0);
+      assert.equal(await week.locator('#manual-week-calendar-download').getAttribute('href'), null);
+      assert.equal(await weekPage.locator('#study-block-list li').count(), 3);
       assert.deepEqual(await weekPage.evaluate(() => window.weekCommitTrace.modes), ['readwrite']);
       assert.deepEqual(requests, []);
     } finally {

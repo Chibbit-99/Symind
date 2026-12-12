@@ -459,7 +459,9 @@ export function explainManualWeekShortfalls(
   return notes;
 }
 
-export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek, findSavedBlock: (block: StudyBlock) => string) {
+type SavedWeekCalendar = { file: string; timeZone: string; isCurrent: () => boolean };
+export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek, findSavedBlock: (block: StudyBlock) => string,
+  prepareSavedCalendar: (blocks: readonly StudyBlock[]) => SavedWeekCalendar | null) {
   const form = panel.querySelector<HTMLFormElement>('#manual-week-form');
   const fieldset = form?.querySelector('fieldset');
   const choices = form?.querySelector<HTMLElement>('#manual-week-choices');
@@ -531,12 +533,86 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek, findSave
   const savedStatus = document.createElement('p');
   savedStatus.id = 'manual-week-saved-status';
   savedStatus.setAttribute('role', 'status');
-  keptStatus.after(savedList, savedStatus);
+  const calendarActions = document.createElement('div');
+  calendarActions.className = 'draft-controls';
+  calendarActions.hidden = true;
+  const prepareCalendar = document.createElement('button');
+  prepareCalendar.type = 'button';
+  prepareCalendar.textContent = 'Prepare saved sessions calendar file';
+  prepareCalendar.setAttribute('aria-describedby', savedStatus.id);
+  const downloadCalendar = document.createElement('a');
+  downloadCalendar.id = 'manual-week-calendar-download';
+  downloadCalendar.textContent = 'Download saved sessions calendar file';
+  downloadCalendar.setAttribute('aria-describedby', savedStatus.id);
+  const discardCalendar = document.createElement('button');
+  discardCalendar.type = 'button';
+  discardCalendar.textContent = 'Discard saved sessions calendar file';
+  calendarActions.append(prepareCalendar, downloadCalendar, discardCalendar);
+  keptStatus.after(savedList, calendarActions, savedStatus);
+  let savedSessions: readonly StudyBlock[] = [];
+  let calendarFile: { url: string; calendar: SavedWeekCalendar } | null = null;
+  const clearCalendarFile = () => {
+    if (calendarFile) URL.revokeObjectURL(calendarFile.url);
+    calendarFile = null;
+    downloadCalendar.removeAttribute('href');
+    downloadCalendar.removeAttribute('download');
+    downloadCalendar.hidden = discardCalendar.hidden = true;
+  };
+  clearCalendarFile();
   const clearSaved = () => {
+    clearCalendarFile();
+    savedSessions = [];
+    calendarActions.hidden = true;
     savedList.hidden = true;
     savedList.replaceChildren();
     savedStatus.textContent = '';
   };
+  const exportReady = (control: HTMLElement) =>
+    !panel.hidden && !pending && document.visibilityState === 'visible' &&
+    panel.contains(control) && !control.closest('[hidden], [inert]') && savedSessions.length > 0 &&
+    savedSessions.every(saved => {
+      const matches = blocks?.filter(value => value.id === saved.id);
+      const current = matches?.[0];
+      return matches?.length === 1 && current !== undefined && current.title === saved.title && current.day === saved.day &&
+        current.start === saved.start && current.end === saved.end;
+    });
+  prepareCalendar.addEventListener('click', event => {
+    if (!event.isTrusted || !exportReady(prepareCalendar)) return;
+    clearCalendarFile();
+    try {
+      const calendar = prepareSavedCalendar(savedSessions);
+      if (!calendar) {
+        savedStatus.textContent = 'Could not verify every saved time in this device time zone. No file was prepared.';
+        return;
+      }
+      const url = URL.createObjectURL(new Blob([calendar.file], { type: 'text/calendar;charset=utf-8' }));
+      calendarFile = { url, calendar };
+      downloadCalendar.href = url;
+      downloadCalendar.download = 'symind-saved-study-sessions.ics';
+      downloadCalendar.hidden = discardCalendar.hidden = false;
+      savedStatus.textContent = `Prepared ${savedSessions.length} saved study session(s) using ${calendar.timeZone}. ` +
+        'Review the sessions above and download the file if you want to import it yourself. No calendar was changed.';
+    } catch {
+      savedStatus.textContent = 'Could not prepare the saved sessions calendar file. No calendar was changed.';
+    }
+  });
+  downloadCalendar.addEventListener('click', event => {
+    if (!event.isTrusted) { event.preventDefault(); return; }
+    if (exportReady(downloadCalendar) && calendarFile?.calendar.isCurrent()) return;
+    event.preventDefault();
+    clearCalendarFile();
+    if (!calendarActions.hidden && !panel.hidden) {
+      savedStatus.textContent = 'The saved sessions or device time zone changed. Prepare a new file before downloading.';
+      prepareCalendar.focus();
+    }
+  });
+  discardCalendar.addEventListener('click', event => {
+    if (!event.isTrusted || !calendarFile || !panel.contains(discardCalendar) ||
+        discardCalendar.closest('[hidden], [inert]')) return;
+    clearCalendarFile();
+    savedStatus.textContent = 'Prepared calendar file discarded. Saved sessions are unchanged.';
+    prepareCalendar.focus();
+  });
   const exclusionNotice = document.createElement('div');
   exclusionNotice.hidden = true;
   const exclusionText = document.createElement('p');
@@ -1035,6 +1111,8 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek, findSave
           return row;
         }));
         savedList.hidden = false;
+        savedSessions = sessions.map(({ block }) => block);
+        calendarActions.hidden = false;
       } else if (result === 'blocked') {
         closeReview();
         status.textContent = 'Finish or cancel other planner edits, then review again. Nothing was added.';

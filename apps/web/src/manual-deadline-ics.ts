@@ -1,4 +1,4 @@
-import { isLocalDay, localDay, validateStudyHours } from './planner-store.ts';
+import { isLocalDay, localDay, MAX_WEEK_DEADLINES, validateStudyHours } from './planner-store.ts';
 import type { StudyBlock } from './planner-store.ts';
 import { checkedInstant } from './study-slot.ts';
 
@@ -86,21 +86,38 @@ export function studyBlockCalendarTimes(input: CalendarStudyBlock): CalendarStud
   } catch { return null; }
 }
 
+export function prepareStudyWeekCalendar(
+  blocks: readonly CalendarStudyBlock[], preparedAt: Date, makeUid: () => string = newCalendarMarkerUid,
+) {
+  if (!blocks.length || blocks.length > MAX_WEEK_DEADLINES || !Number.isFinite(preparedAt.getTime()) ||
+      preparedAt.getUTCFullYear() < 1000 || preparedAt.getUTCFullYear() > 9999) return null;
+  const stamp = (date: Date) => date.toISOString().slice(0, 19).replace(/[-:]/g, '') + 'Z';
+  const stampAt = stamp(preparedAt);
+  const calendar = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Symind//Manual study block//EN'];
+  const times: CalendarStudyTimes[] = [];
+  const ids = new Set<string>();
+  for (const block of blocks) {
+    if (!isCalendarMarker({ title: block.title, dueDate: block.day })) return null;
+    const span = studyBlockCalendarTimes(block);
+    if (!span) return null;
+    const start = new Date(span.start);
+    const end = new Date(span.end);
+    if ([start, end].some(date => date.getUTCFullYear() < 1000 || date.getUTCFullYear() > 9999)) return null;
+    const uid = makeUid();
+    if (!uidPattern.test(uid) || ids.has(uid)) return null;
+    ids.add(uid);
+    times.push(span);
+    calendar.push('BEGIN:VEVENT', 'UID:' + uid, 'DTSTAMP:' + stampAt, 'DTSTART:' + stamp(start),
+      'DTEND:' + stamp(end), 'TRANSP:OPAQUE', 'SUMMARY:' + escaped(block.title), 'END:VEVENT');
+  }
+  calendar.push('END:VCALENDAR', '');
+  return { times, file: calendar.map(fold).join('\r\n') };
+}
+
 export function prepareStudyBlockCalendar(
   block: CalendarStudyBlock, preparedAt: Date, makeUid: () => string = newCalendarMarkerUid,
 ) {
-  const times = studyBlockCalendarTimes(block);
-  if (!times || !isCalendarMarker({ title: block.title, dueDate: block.day }) || !Number.isFinite(preparedAt.getTime())) return null;
-  const stamp = (date: Date) => date.toISOString().slice(0, 19).replace(/[-:]/g, '') + 'Z';
-  const start = new Date(times.start);
-  const end = new Date(times.end);
-  const dates = [preparedAt, start, end];
-  if (dates.some(date => date.getUTCFullYear() < 1000 || date.getUTCFullYear() > 9999)) return null;
-  const uid = makeUid();
-  if (!uidPattern.test(uid)) return null;
-  return { times, file: ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Symind//Manual study block//EN',
-    'BEGIN:VEVENT', 'UID:' + uid, 'DTSTAMP:' + stamp(preparedAt), 'DTSTART:' + stamp(start),
-    'DTEND:' + stamp(end), 'TRANSP:OPAQUE', 'SUMMARY:' + escaped(block.title),
-    'END:VEVENT', 'END:VCALENDAR', '',
-  ].map(fold).join('\r\n') };
+  const calendar = prepareStudyWeekCalendar([block], preparedAt, makeUid);
+  const times = calendar?.times[0];
+  return times && calendar ? { times, file: calendar.file } : null;
 }

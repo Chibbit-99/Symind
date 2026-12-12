@@ -8,7 +8,7 @@ import type { SavedFileDeadlineScope } from './calendar.ts';
 import type { CanvasToday } from '../../../packages/shared/src/contracts.ts';
 import { MAX_FOCUS_MINUTES } from './focus-timer.ts';
 import { buildManualDeadlineIcs, isCalendarMarker, MAX_DEADLINES_PER_ICS, prepareStudyBlockCalendar,
-  studyBlockCalendarTimes } from './manual-deadline-ics.ts';
+  prepareStudyWeekCalendar, studyBlockCalendarTimes } from './manual-deadline-ics.ts';
 import { nextStudyAction, remainingBlockFocusMinutes } from './next-study-action.ts';
 import { wireDeadlinePaste } from './deadline-paste.ts';
 import { MAX_WEEK_CALENDAR_EXCLUSIONS, wireDeadlinePrepPlan, wireManualStudyWeek, previewCanvasDateStudySlot, previewCanvasTimedStudySlot, previewCanvasStudyWeek, wireStudySlot } from './study-slot.ts';
@@ -2061,6 +2061,16 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
   }, block => {
     if (opening || busy || !studyBlocks) return 'Finish what you are doing in the manual planner before finding a block.';
     return studyBlocks.findAcknowledged(block);
+  }, sessions => {
+    const prepared = prepareStudyWeekCalendar(sessions, new Date());
+    const timeZone = prepared?.times[0]?.timeZone;
+    if (!prepared || !timeZone) return null;
+    return { file: prepared.file, timeZone, isCurrent: () => sessions.every((session, index) => {
+      const current = studyBlockCalendarTimes(session);
+      const previous = prepared.times[index];
+      return current !== null && previous !== undefined && current.timeZone === previous.timeZone &&
+        current.start === previous.start && current.end === previous.end;
+    }) };
   });
   const findDisplayedBlock = (block: StudyBlock) => {
     if (opening || busy || !studyBlocks) return 'Finish what you are doing in the manual planner before finding a block.';
