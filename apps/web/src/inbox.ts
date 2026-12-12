@@ -14,7 +14,8 @@ export function wireInbox(findVisibleDeadline: (sourceHref: string) => boolean,
   const refresh = document.querySelector<HTMLButtonElement>('#inbox-refresh');
   const more = document.querySelector<HTMLButtonElement>('#inbox-more');
   if (!panel || !list || !status || !refresh || !more) {
-    return { show: (_signedIn: boolean) => {}, findVisibleUpdate: (_sourceHref: string) => false };
+    return { show: (_signedIn: boolean) => {}, findVisibleUpdate: (_sourceHref: string) => false,
+      findVisibleCheckUpdate: (_scheduledAt: number) => false };
   }
   return mountInbox(panel, nav, list, status, refresh, more, findVisibleDeadline, findVisibleCheck);
 }
@@ -56,6 +57,7 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
   let loaded = false;
   let rows: HTMLLIElement[] = [];
   const sourceHrefByRow = new WeakMap<HTMLLIElement, string>();
+  const scheduledCheckByRow = new WeakMap<HTMLLIElement, number>();
   let unreadOnly = false;
   let query = '';
   let badgeCurrent = false;
@@ -110,20 +112,24 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
   }
 
   const canFilter = () => Boolean(session && !panel.hidden && !locked && loaded);
-  // Join existing loaded views only. An exact link can identify a source,
-  // not a run or an alert outside the current Inbox. Never change the filters.
-  const findVisibleUpdate = (sourceHref: string) => {
+  const focusMatchingUpdate = (matchesRow: (row: HTMLLIElement) => boolean) => {
     if (!canFilter() || !badgeCurrent || document.hidden) return false;
-    const linked = rows.filter(row => sourceHrefByRow.get(row) === sourceHref);
+    // Even a second match excluded by the current filter makes the target ambiguous.
+    const linked = rows.filter(matchesRow);
     const row = linked.length === 1 ? linked[0] : undefined;
     if (!row || !list.contains(row)) return false;
     const heading = row.querySelector('h3');
-    if (!heading || !heading.getClientRects().length) return false;
+    if (!heading || heading.closest('[hidden], [inert]') || !heading.getClientRects().length) return false;
     location.hash = panel.id;
     heading.tabIndex = -1;
     heading.focus();
     return true;
   };
+  // An exact source link identifies a source, not a run. A check timestamp
+  // instead identifies only the already-loaded notices linked by the Worker.
+  const findVisibleUpdate = (sourceHref: string) => focusMatchingUpdate(row => sourceHrefByRow.get(row) === sourceHref);
+  const findVisibleCheckUpdate = (scheduledAt: number) => focusMatchingUpdate(row =>
+    scheduledCheckByRow.get(row) === scheduledAt);
   const applyFilters = () => {
     list.replaceChildren(...rows.filter(matches));
     reflectFilter();
@@ -183,6 +189,7 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
     actions.className = 'inbox-actions';
     let checkNavigation: { button: HTMLButtonElement; feedback: HTMLElement } | undefined;
     if (typeof scheduledAt === 'number' && Number.isSafeInteger(scheduledAt) && scheduledAt > 0 && scheduledAt <= 8.64e15) {
+      scheduledCheckByRow.set(item, scheduledAt);
       const check = document.createElement('time');
       check.dataset.inboxCanvasCheck = '';
       check.dateTime = new Date(scheduledAt).toISOString();
@@ -363,5 +370,5 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
     controls(false);
     if (signedIn) void load();
   };
-  return { show, findVisibleUpdate };
+  return { show, findVisibleUpdate, findVisibleCheckUpdate };
 }

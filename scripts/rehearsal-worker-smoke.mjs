@@ -885,9 +885,11 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
       }
     });
     const findCheck = row.getByRole('button', { name: 'Find scheduled Canvas check in Activity: ' + entry.title });
-    const exactActivity = history.getByRole('listitem').filter({
+    const exactActivityRow = history.getByRole('listitem').filter({
       has: page.locator(`time[datetime="${new Date(entry.canvasCheckScheduledAt).toISOString()}"]`),
-    }).getByText('Deadline update added to Inbox', { exact: true });
+    }).filter({ hasText: 'Deadline update added to Inbox' });
+    const exactActivity = exactActivityRow.getByText('Deadline update added to Inbox', { exact: true });
+    const findUpdate = exactActivityRow.getByRole('button', { name: /^Find update in Inbox for the Canvas check scheduled / });
     const activityFilter = page.getByLabel('Filter scheduled checks', { exact: true });
     await activityFilter.selectOption('problems');
     await findCheck.press('Enter');
@@ -913,7 +915,15 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
       await hashIs('#activity');
       assert.equal(await focused(exactActivity), true);
       assert.equal(await activityFilter.inputValue(), 'updated');
+      await page.keyboard.press('Tab');
+      assert.equal(await focused(findUpdate), true);
+      await page.keyboard.press('Enter');
+      await hashIs('#inbox');
+      assert.equal(await focused(row.getByRole('heading', { name: entry.title, exact: true })), true);
       assert.equal(await row.getByText('Unread', { exact: true }).isVisible(), true);
+      await page.goBack();
+      await hashIs('#activity');
+      assert.equal(await activityFilter.inputValue(), 'updated');
       await page.goBack();
       await hashIs('#inbox');
     }
@@ -1173,10 +1183,15 @@ async function witnessRefusedInboxJump(browser, expected, movedDeadline) {
   const entry = expected.entries[0];
   const differentSource = new URL(entry.sourceUrl);
   differentSource.hash = '#assignment_99999999999999999999';
-  const decoy = { ...entry, id: 'synthetic-same-title', sourceUrl: differentSource.href };
+  const sameDayOffset = entry.canvasCheckScheduledAt % 86_400_000 >= 60_000 ? -60_000 : 60_000;
+  const adjacentAt = entry.canvasCheckScheduledAt + sameDayOffset;
+  assert.equal(new Date(adjacentAt).toISOString().slice(0, 10),
+    new Date(entry.canvasCheckScheduledAt).toISOString().slice(0, 10));
+  const decoy = { ...entry, id: 'synthetic-same-title', sourceUrl: differentSource.href, canvasCheckScheduledAt: adjacentAt };
   const duplicate = { ...entry, id: 'synthetic-same-link', title: 'Synthetic other receipt from the same link' };
   let fixture = { entries: [decoy], nextBefore: null };
   let unavailable = false;
+  let activityUnavailable = false;
   let measure = false;
   const activity = [];
   const blocked = [];
@@ -1195,6 +1210,7 @@ async function witnessRefusedInboxJump(browser, expected, movedDeadline) {
         assert.equal(url.search, '');
         return unavailable ? route.fulfill({ status: 503 }) : route.fulfill({ json: fixture });
       }
+      if (url.pathname === activityPath && activityUnavailable) return route.fulfill({ status: 503 });
       return route.continue();
     });
     const page = await context.newPage();
@@ -1225,6 +1241,38 @@ async function witnessRefusedInboxJump(browser, expected, movedDeadline) {
     const find = page.getByRole('button', { name: `Find in Inbox: ${movedDeadline.title}`, exact: true });
     const exactHeading = inbox.getByRole('heading', { name: entry.title, exact: true });
     const caseLabel = 'No unique visible Inbox update for this exact source link. Inbox filters were not changed.';
+    const activityPanel = page.locator('#activity');
+    const findUpdate = activityPanel.getByRole('button', { name: /^Find update in Inbox for the Canvas check scheduled / });
+    const activityFailure = 'No unique visible update in the loaded Inbox for this check. Inbox filters were not changed.';
+    const exactNotice = inbox.getByRole('listitem').filter({
+      has: page.locator(`time[data-inbox-canvas-check][datetime="${new Date(entry.canvasCheckScheduledAt).toISOString()}"]`),
+    }).getByRole('heading', { name: entry.title, exact: true });
+    async function openActivityOffline() {
+      await nav.getByRole('link', { name: 'Activity', exact: true }).press('Enter');
+      await page.waitForURL(url => url.hash === '#activity');
+      await context.setOffline(true);
+      await page.getByText('Browser offline', { exact: true }).waitFor();
+      measure = true;
+    }
+    async function finishActivityAttempt() {
+      assert.deepEqual(activity, []);
+      assert.equal(await page.evaluate(() => globalThis.refusedLookupTransactions), 0);
+      assert.equal(await context.pages().length, 1);
+      measure = false;
+      await context.setOffline(false);
+      await nav.getByRole('link', { name: 'Inbox', exact: true }).press('Enter');
+    }
+    async function refuseFromActivity() {
+      const filter = activityPanel.getByLabel('Filter scheduled checks', { exact: true });
+      await filter.selectOption('problems');
+      await filter.selectOption('all'); // Retire prior feedback so each refusal is observed afresh.
+      await openActivityOffline();
+      await findUpdate.press('Enter');
+      await activityPanel.getByText(activityFailure, { exact: true }).waitFor();
+      assert.equal(new URL(page.url()).hash, '#activity');
+      assert.equal(await findUpdate.evaluate(button => document.activeElement === button), true);
+      await finishActivityAttempt();
+    }
     async function refuse() {
       await nav.getByRole('link', { name: 'Today', exact: true }).press('Enter');
       assert.equal(new URL(page.url()).hash, '#planner');
@@ -1245,15 +1293,33 @@ async function witnessRefusedInboxJump(browser, expected, movedDeadline) {
     await exactHeading.waitFor();
     assert.equal(await inbox.getByRole('link', { name: 'Open in Canvas' }).getAttribute('href'), differentSource.href);
     await refuse(); // The title alone must not select the different assignment.
+    await refuseFromActivity(); // Same title, same recorded time, and an adjacent check do not match.
+
+    fixture = { entries: [decoy, entry], nextBefore: null };
+    await refresh.press('Enter');
+    await exactNotice.waitFor();
+    await openActivityOffline();
+    await findUpdate.press('Enter');
+    await page.waitForURL(url => url.hash === '#inbox');
+    assert.equal(await exactNotice.evaluate(heading => document.activeElement === heading), true);
+    assert.equal(await inbox.getByText('Unread', { exact: true }).count(), 2);
+    await finishActivityAttempt();
+
+    const search = inbox.getByRole('searchbox', { name: 'Find in loaded Inbox updates', exact: true });
+    await search.fill('synthetic unrelated search');
+    assert.equal(await exactNotice.count(), 0);
+    await refuseFromActivity();
+    assert.equal(await search.inputValue(), 'synthetic unrelated search');
+    await search.fill('');
 
     fixture = { entries: [entry, duplicate], nextBefore: null };
     await refresh.press('Enter');
     await inbox.getByRole('heading', { name: duplicate.title, exact: true }).waitFor();
-    const search = inbox.getByRole('searchbox', { name: 'Find in loaded Inbox updates', exact: true });
     await search.fill(entry.title);
     assert.equal(await exactHeading.count(), 1);
     assert.equal(await inbox.getByRole('heading', { name: duplicate.title, exact: true }).count(), 0);
     await refuse(); // Even a filtered-out duplicate makes the exact source ambiguous.
+    await refuseFromActivity(); // A filtered-out second notice for the same occurrence also makes the jump ambiguous.
     assert.equal(await search.inputValue(), entry.title);
 
     fixture = { entries: [entry], nextBefore: null };
@@ -1265,7 +1331,18 @@ async function witnessRefusedInboxJump(browser, expected, movedDeadline) {
     await inbox.getByText('Could not load updates. Try Refresh inbox.', { exact: true }).waitFor();
     assert.equal(await exactHeading.count(), 1);
     await refuse(); // A retained row after a failed refresh is not an available projection.
+    await refuseFromActivity();
     assert.equal(await inbox.getByText('Unread', { exact: true }).isVisible(), true);
+
+    unavailable = false;
+    await refresh.press('Enter');
+    await inbox.getByRole('button', { name: 'Refresh inbox', exact: true }).waitFor();
+    await page.waitForFunction(() => !document.querySelector('#inbox-refresh').disabled);
+    activityUnavailable = true;
+    await activityPanel.getByRole('button', { name: 'Refresh activity', exact: true }).press('Enter');
+    await activityPanel.getByText('Could not refresh calendar checks. The last loaded results are still shown.',
+      { exact: true }).waitFor();
+    await refuseFromActivity(); // Source must be current even when the destination notice is current.
     assert.deepEqual(blocked, []);
   } finally { await context.close(); }
 }

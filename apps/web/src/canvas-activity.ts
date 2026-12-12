@@ -6,7 +6,7 @@ const problemOutcomes = new Set<CanvasActivityEntry['outcome']>([
   'capacity', 'source_failed', 'dispatch_expired', 'workflow_failed',
 ]);
 
-export function wireCanvasActivity() {
+export function wireCanvasActivity(findVisibleCheckUpdate: (scheduledAt: number) => boolean) {
   const section = document.getElementById('activity');
   const refresh = document.querySelector<HTMLButtonElement>('#activity-refresh');
   const status = document.getElementById('activity-status');
@@ -153,7 +153,31 @@ export function wireCanvasActivity() {
     items.replaceChildren(...entries.map(entry => {
       const item = checkRow(entry);
       paintedChecks.set(entry, item);
-      if (entry.finishedAt !== null) item.append(renderTime(entry.finishedAt, 'Finished: '));
+      if (entry.finishedAt !== null) {
+        item.append(renderTime(entry.finishedAt, 'Finished: '));
+        if (entry.outcome === 'updated') {
+          const findUpdate = document.createElement('button');
+          findUpdate.type = 'button';
+          findUpdate.textContent = 'Find update in Inbox';
+          findUpdate.setAttribute('aria-label', 'Find update in Inbox for the Canvas check scheduled ' +
+            format.format(entry.scheduledAt));
+          const feedback = document.createElement('p');
+          feedback.setAttribute('role', 'status');
+          feedback.hidden = true;
+          findUpdate.addEventListener('click', event => {
+            if (!event.isTrusted || !signedIn || document.hidden || paintedChecks.get(entry) !== item ||
+                !items.contains(item) || findUpdate.closest('[hidden], [inert]') ||
+                !findUpdate.getClientRects().length) return;
+            const uniqueCheck = current && !pending &&
+              loaded?.filter(check => check.scheduledAt === entry.scheduledAt).length === 1;
+            const found = uniqueCheck && findVisibleCheckUpdate(entry.scheduledAt);
+            feedback.hidden = found;
+            feedback.textContent = found ? '' :
+              'No unique visible update in the loaded Inbox for this check. Inbox filters were not changed.';
+          });
+          item.append(findUpdate, feedback);
+        }
+      }
       return item;
     }));
     results.textContent = selectedDay ? entries.length ?

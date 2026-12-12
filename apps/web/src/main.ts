@@ -184,8 +184,9 @@ const showQuickReview = wireQuickReview();
 const showPracticeTarget = wirePracticeTarget();
 const showCanvas = wireCanvasConnection();
 const showGoals = wireGoals();
-const { show: showActivity, findVisibleCheck } = wireCanvasActivity();
-const { show: showInbox, findVisibleUpdate } = wireInbox(sourceHref => findVisibleDeadline(sourceHref), findVisibleCheck);
+const { show: showActivity, findVisibleCheck } = wireCanvasActivity(scheduledAt => findVisibleCheckUpdate(scheduledAt));
+const { show: showInbox, findVisibleUpdate, findVisibleCheckUpdate } =
+  wireInbox(sourceHref => findVisibleDeadline(sourceHref), findVisibleCheck);
 const { show: showCanvasToday, findVisibleDeadline } = wireCanvasToday(planner.prepareCalendarDeadline,
   findVisibleUpdate, planner.previewCanvasDeadline, planner.prepareCanvasStudyBlock, planner.previewCanvasWeek,
   currentCanvasWeekExclusions);
