@@ -533,6 +533,7 @@ try {
       await assertFocused(lastNav);
       assert.equal(await page.evaluate(() => document.querySelectorAll('#owner-heading').length), 1);
     }
+    await page.setViewportSize({ width: 320, height: 720 });
     await assertNarrowOwnerReflow(page, [desk]);
     await desk.getByRole('link', { name: 'Subjects', exact: true }).press('Enter');
     await page.waitForURL(url => url.hash === '#subjects');
