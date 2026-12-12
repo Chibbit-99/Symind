@@ -5525,18 +5525,22 @@ try {
       await Promise.all([dialog, remove(name).press('Enter')]);
     };
     const receipts = stale.locator('#manual-deadline-activity-items li');
+    const restoreRemoval = stale.getByRole('button', { name: 'Restore removed deadline', exact: true });
+    const restoreDetails = stale.locator('#draft-undo-removal-details');
     await instrument();
     stale.on('request', capture);
     await dirty();
     const original = /Synthetic exact single removal\nDue: 2027-03-10\nSubject: Synthetic old subject\nNot completed/;
     await confirmRemoval(target, false, original);
     assert.deepEqual(await trace(), { tx: 0, puts: 0, aborts: 0 });
+    assert.equal(await restoreRemoval.count(), 0);
     await assertDirty();
     await confirmRemoval(target, true, original);
     await stale.getByText('The reviewed deadline changed or is gone. Nothing was removed. Reload and review again.',
       { exact: true }).waitFor();
     await stale.waitForFunction(() => window.singleRemovalTrace.aborts === 1);
     assert.deepEqual(await trace(), { tx: 1, puts: 0, aborts: 1 });
+    assert.equal(await restoreRemoval.count(), 0);
     assert.deepEqual(await receipts.allTextContents(), ['Add deadline', 'Add deadline']);
     await assertDirty();
     assert.deepEqual(requests, []);
@@ -5550,6 +5554,11 @@ try {
     await instrument();
     stale.on('request', capture);
     await dirty();
+    const targetRow = stale.locator('[data-deadline-row]').filter({
+      hasText: target + ' · Due 2027-03-14 · Synthetic newer subject · Snoozed until 2027-03-11',
+    });
+    const exactId = await targetRow.getAttribute('data-deadline-row');
+    assert.ok(exactId);
     await confirmRemoval(target, true,
       /Synthetic exact single removal\nDue: 2027-03-14\nSubject: Synthetic newer subject\nNot completed\nSnooze date: 2027-03-11/);
     await stale.getByText('Draft removed from this browser.', { exact: true }).waitFor();
@@ -5558,19 +5567,39 @@ try {
     await assertDirty();
     assert.deepEqual(await trace(), { tx: 1, puts: 1, aborts: 0 });
     assert.deepEqual(await receipts.allTextContents(), ['Remove deadline']);
+    await restoreRemoval.waitFor();
+    assert.equal(await restoreDetails.textContent(),
+      target + ' · Due 2027-03-14 · Synthetic newer subject · Not completed · Snooze date: 2027-03-11');
+    await restoreRemoval.dispatchEvent('click');
+    assert.deepEqual(await trace(), { tx: 1, puts: 1, aborts: 0 }, 'An untrusted click cannot restore a removed deadline.');
+    await restoreRemoval.press('Enter');
+    await stale.getByText('Removed deadline restored in this browser.', { exact: true }).waitFor();
+    await targetRow.waitFor();
+    assert.equal(await targetRow.getAttribute('data-deadline-row'), exactId);
+    assert.equal(await restoreRemoval.count(), 0);
+    assert.equal(await restoreDetails.textContent(), '');
+    assert.deepEqual(await trace(), { tx: 2, puts: 2, aborts: 0 });
+    await assertDirty();
+    assert.deepEqual(await receipts.allTextContents(), ['Restore removed deadline', 'Remove deadline']);
 
+    // Remove it once more so the existing Lock proof still detects late writes.
+    await confirmRemoval(target, true, /Synthetic exact single removal/);
+    await restoreRemoval.waitFor();
     await stale.evaluate(() => { window.lockBeforeSingleRemovalRead = true; });
     await confirmRemoval(retained, true, /Synthetic separate retained deadline/);
     await assertOwnerPresentationCleared(stale);
     await stale.waitForFunction(() => window.singleRemovalTrace.aborts === 1);
-    assert.deepEqual(await trace(), { tx: 2, puts: 1, aborts: 1 });
+    assert.deepEqual(await trace(), { tx: 4, puts: 3, aborts: 1 });
     assert.equal(await receipts.count(), 0);
+    assert.equal(await restoreRemoval.count(), 0);
+    assert.equal(await restoreDetails.textContent(), '');
     assert.deepEqual(requests, [], 'Confirm, cancellation, refusing stale data, and local tab lock must not send requests.');
     stale.off('request', capture);
     await stale.reload();
     await remove(retained).waitFor();
     assert.equal(await remove(target).count(), 0);
-    console.log('Browser single deadline removal: exact cross-tab review, zero-write cancel/stale/lock, and explicit fresh removal.');
+    assert.equal(await restoreRemoval.count(), 0);
+    console.log('Browser single deadline removal and explicit undo: exact IDs, zero-write cancel/stale/lock, and dirty inputs kept.');
   } finally {
     await removeContext.close();
   }

@@ -998,7 +998,7 @@ function wireNextStudyAction(panel: HTMLElement, findDeadline: (draft: DraftTask
 
 
 
-type DeadlineActivityKind = DraftAction['kind'] | 'add-week';
+type DeadlineActivityKind = DraftAction['kind'] | 'add-week' | 'undo-remove';
 type ManualPlannerActivityKind = DeadlineActivityKind | `block-${StudyBlockActivityKind}`;
 type ManualPlannerActivityFilter = DeadlineActivityKind | 'all' | 'study-blocks';
 
@@ -1011,6 +1011,7 @@ function wireManualPlannerActivity() {
     add: 'Add deadline', edit: 'Edit deadline', complete: 'Mark deadline done', reopen: 'Reopen deadline',
     snooze: 'Snooze deadline', unsnooze: 'Unsnooze deadline', remove: 'Remove deadline',
     'add-week': 'Add reviewed study sessions',
+    'undo-remove': 'Restore removed deadline',
     'block-add': 'Add study block',
     'block-edit': 'Edit study block',
     'block-remove': 'Remove study block',
@@ -2076,6 +2077,27 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     };
   }
 
+  const deadlineUndo = document.createElement('div');
+  const deadlineUndoDetails = document.createElement('p');
+  deadlineUndoDetails.id = 'draft-undo-removal-details';
+  const restoreDeadline = document.createElement('button');
+  restoreDeadline.type = 'button';
+  restoreDeadline.textContent = 'Restore removed deadline';
+  restoreDeadline.setAttribute('aria-describedby', deadlineUndoDetails.id);
+  deadlineUndo.append(deadlineUndoDetails, restoreDeadline);
+  status.after(deadlineUndo);
+  let removedDeadline: DraftTask | null = null;
+  let deadlineUndoEpoch = 0;
+  const clearDeadlineUndo = () => {
+    deadlineUndoEpoch++;
+    removedDeadline = null;
+    deadlineUndo.hidden = true;
+    deadlineUndoDetails.textContent = '';
+    restoreDeadline.disabled = true;
+  };
+  clearDeadlineUndo();
+  window.addEventListener('pagehide', clearDeadlineUndo);
+
   const resetFilters = document.createElement('button');
   resetFilters.type = 'button';
   resetFilters.id = 'draft-filters-reset';
@@ -2408,6 +2430,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     const reviewing = cleanupReview !== null || renameReview !== null;
     const unavailable = panel.hidden || !store || !agendaTasksReady || busy || editing !== null || snoozing !== null;
     const narrowed = bulkBlockedByView();
+    restoreDeadline.disabled = unavailable || reviewing || deadlineUndo.hidden;
     cleanupTrigger.disabled = unavailable || reviewing || narrowed || subject === undefined ||
       !tasks.some(task => task.completed && inSubjectScope(task, subject));
     cleanup.hidden = cleanupReview === null;
@@ -2806,6 +2829,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
         bulkSubject() === review.from && renameName.value.trim() === review.to);
       if (attempt !== session) return;
       tasks = result;
+      clearDeadlineUndo();
       renameForm.reset();
       draw(false, bulkSubject() === review.from ? review.to : subjectScope());
       status.textContent = `Renamed the subject on ${review.reviewed.length} manual deadline(s) in this browser.`;
@@ -2859,6 +2883,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       const result = await store.removeCompleted(review.tasks);
       if (attempt !== session) return;
       tasks = result;
+      clearDeadlineUndo();
       draw(true);
       status.textContent = `Removed ${review.tasks.length} completed deadline(s) from this browser.`;
     } catch (error) {
@@ -2891,6 +2916,9 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     const recordAcknowledgment = plannerActivity.begin(change.kind);
     let keepSnoozeFocus = false;
     let focusEditReview = false;
+    let focusDeadlineUndo = false;
+    const undoEpoch = deadlineUndoEpoch;
+    const removalControl = change.kind === 'remove' ? document.activeElement : null;
     try {
       const result = change.kind === 'remove'
         ? await store.removeReviewed(change.reviewed, change.mayWrite)
@@ -2904,7 +2932,9 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
         keepSnoozeFocus = customSnooze;
         return;
       }
+      const canOfferUndo = deadlineUndoEpoch === undoEpoch && document.visibilityState === 'visible';
       tasks = result;
+      clearDeadlineUndo();
       recordAcknowledgment();
       if (change.kind === 'add') {
         form.reset();
@@ -2914,6 +2944,16 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       if (change.kind === 'edit' || (change.kind === 'remove' && editing?.id === change.id)) clearEdit();
       if (change.kind !== 'add' && change.id === snoozing?.id) clearSnooze();
       draw(change.kind === 'edit');
+      if (change.kind === 'remove' && canOfferUndo) {
+        removedDeadline = change.reviewed;
+        const { title, subject, dueDate, completed, snoozedUntil } = removedDeadline;
+        const state = completed ? 'Completed' : 'Not completed';
+        const snooze = snoozedUntil ? ' · Snooze date: ' + snoozedUntil : '';
+        deadlineUndoDetails.textContent = `${title} · Due ${dueDate} · ${subject || 'No subject'} · ${state}${snooze}`;
+        deadlineUndo.hidden = false;
+        focusDeadlineUndo = removalControl instanceof HTMLButtonElement && !removalControl.isConnected &&
+          document.activeElement === document.body;
+      }
       status.textContent = change.kind === 'remove' ? 'Draft removed from this browser.' :
         change.kind === 'edit' ? 'Deadline updated in this browser.' :
         customSnooze && change.kind === 'snooze' ? `Snoozed until ${change.until} in this browser.` : 'Draft saved in this browser.';
@@ -2945,9 +2985,52 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
         updateCleanupControls();
         if (keepSnoozeFocus && !snoozeForm.hidden && document.visibilityState === 'visible') snoozeDate.focus();
         if (focusEditReview && !editForm.hidden && document.visibilityState === 'visible') reviewEdit.focus();
+        if (focusDeadlineUndo && !restoreDeadline.disabled && document.visibilityState === 'visible') restoreDeadline.focus();
       }
     }
   };
+
+  restoreDeadline.addEventListener('click', async event => {
+    const reviewed = removedDeadline;
+    const db = store;
+    const attempt = session;
+    const active = () => attempt === session && store === db && !panel.hidden;
+    const mayWrite = () => active() && removedDeadline === reviewed && restoreDeadline.isConnected &&
+      !restoreDeadline.closest('[hidden], [inert]') && document.visibilityState === 'visible';
+    if (!event.isTrusted || !reviewed || !db || opening || busy || editing || snoozing || cleanupReview || renameReview ||
+        restoreDeadline.disabled || !mayWrite()) return;
+    const hadFocus = document.activeElement === restoreDeadline;
+    const record = plannerActivity.begin('undo-remove');
+    busy = true;
+    fieldset.disabled = true;
+    updateCleanupControls();
+    status.textContent = 'Restoring the removed deadline in this browser…';
+    let restored: DraftTask | null = null;
+    try {
+      const result = await db.restoreRemoved(reviewed, mayWrite);
+      // Deliver committed state to the same session even if the pre-write
+      // permission was retired after the transaction put.
+      if (!active()) return;
+      tasks = result;
+      restored = result.find(row => row.id === reviewed.id) ?? null;
+      draw();
+      record();
+      status.textContent = 'Removed deadline restored in this browser.';
+    } catch (error) {
+      if (active() && removedDeadline === reviewed) {
+        status.textContent = error instanceof Error ? error.message : 'Could not restore the removed deadline.';
+      }
+    } finally {
+      if (active()) {
+        clearDeadlineUndo();
+        busy = false;
+        fieldset.disabled = false;
+        updateCleanupControls();
+        if (hadFocus && document.visibilityState === 'visible' && document.activeElement === document.body &&
+          (!restored || findDisplayedDeadline(restored))) filter.focus();
+      }
+    }
+  });
 
   reviewSnooze.addEventListener('click', async event => {
     if (!event.isTrusted || snoozeReviewState !== 'needed' || !snoozing || !store ||
@@ -3194,6 +3277,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
         () => attempt === session && !panel.hidden && mayWrite());
       if (attempt !== session || panel.hidden || !mayWrite()) return stale;
       tasks = result;
+      clearDeadlineUndo();
       draw(true);
       return { added: true, message: `${rows.length} new manual deadline(s) added in this browser.` };
     } catch (error) {
@@ -3272,6 +3356,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
         (!includesSubjects || subjectShelf?.canRestore() === true));
       if (attempt !== session) return 'stale';
       if (result.kind !== 'restored') return result.kind === 'empty' ? 'failed' : result.kind;
+      clearDeadlineUndo();
       tasks = result.copy.deadlines;
       studyHours.acceptRestore(result.copy.preferredStudyHours);
       studyBlocks.acceptSavedBlocks(result.copy.studyBlocks);
@@ -3305,6 +3390,7 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     drawRailProgress(null);
     showManualCopy(null);
     updateDeadlineCalendar(null);
+    clearDeadlineUndo();
     plannerActivity.clear();
     clearCopyInspection();
     clearDeadlinePaste();
