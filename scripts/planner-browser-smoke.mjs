@@ -6800,7 +6800,10 @@ try {
       await download.waitFor();
       await include.press('Space');
       await download.waitFor({ state: 'hidden' });
-      assert.equal(await download.getAttribute('href'), null);
+      assert.equal(await download.count(), 0);
+      const inactiveDownload = copyRegion.locator('#manual-planner-copy-download');
+      assert.equal(await inactiveDownload.isHidden(), true);
+      assert.equal(await inactiveDownload.getAttribute('href'), null);
       await prepare.press('Enter');
       await download.waitFor();
       await copyRegion.getByText('Review what this copy contains', { exact: true }).click();
