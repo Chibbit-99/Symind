@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import {
   addQuickReviewHints, advanceQuickRecall, beginQuickReview, createQuickRatingUndo, deferQuickReview, encodeMissedQuickReviewFile, encodeQuickReviewFile, encodeQuickReviewQuestions, parseQuickReview, parseQuickReviewFile,
   parseQuickReviewCsvFile, parseQuickReviewTextFile, parseStructuredQuickReview, quickReviewView, retryQuickReview, revealQuickReview, revealQuickReviewHint, scoreQuickReview,
-  combineQuickReviewFiles, previousQuickRecall, quickReviewLineRange, revisitLastQuickRecall, startQuickFeedback, validateEditedQuickReview,
+  combineQuickReviewFiles, missedQuickReviewEntries, previousQuickRecall, quickReviewLineRange, revisitLastQuickRecall, startQuickFeedback, validateEditedQuickReview,
 } from '../apps/web/src/quick-review.ts';
 
 test('accepts bounded manual pipes or pasted tab-separated pairs, preserving literal text', () => {
@@ -656,4 +656,36 @@ test('questions-only text keeps selected prompt order and literal text without a
   for (const prompt of ['', ' ', 'Embedded\nline', 'Embedded\u0000control', 'q'.repeat(241)]) {
     assert.equal(encodeQuickReviewQuestions([{ ...a, prompt }]), null);
   }
+});
+
+test('missed inspection uses authored positions and exact duplicate cards, only after an opted-in round', () => {
+  const cards = [
+    { prompt: 'Same prompt', answer: 'First literal answer', hint: 'Never show without a hint action' },
+    { prompt: 'Correct prompt', answer: 'Correct answer' },
+    { prompt: 'Same prompt', answer: 'Third literal answer' },
+  ];
+  const complete = (keep: boolean) => {
+    let review = beginQuickReview(cards, keep, false, 'as-written', () => 0);
+    assert.deepEqual(missedQuickReviewEntries(review), []);
+    const rated: string[] = [];
+    for (let index = 0; index < cards.length; index++) {
+      review = revealQuickReview(review);
+      const view = quickReviewView(review);
+      if (view?.kind !== 'card' || !view.answer) assert.fail('Expected the revealed round card');
+      rated.push(view.answer);
+      review = scoreQuickReview(review, view.answer === cards[1]?.answer ? 'got' : 'needs-practice');
+    }
+    assert.deepEqual(rated, [cards[1]?.answer, cards[2]?.answer, cards[0]?.answer], 'Score order differs from authored order.');
+    return review;
+  };
+  const done = complete(true);
+  const entries = missedQuickReviewEntries(done);
+  assert.deepEqual(entries.map(({ position }) => position), [0, 2]);
+  assert.equal(entries[0]?.card, cards[0]);
+  assert.equal(entries[1]?.card, cards[2]);
+  assert.deepEqual(missedQuickReviewEntries(complete(false)), []);
+  let retry = retryQuickReview(done);
+  for (let index = 0; index < entries.length; index++) retry = scoreQuickReview(revealQuickReview(retry), 'needs-practice');
+  assert.deepEqual(missedQuickReviewEntries(retry), [], 'The one retry keeps nothing for a second debrief.');
+  assert.deepEqual(missedQuickReviewEntries(null), []);
 });

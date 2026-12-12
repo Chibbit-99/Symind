@@ -358,9 +358,14 @@ export function createQuickRatingUndo() {
   };
 }
 
+export function missedQuickReviewEntries(review: Review | null): readonly QueuedCard[] {
+  if (review?.kind !== 'done' || !review.retryQueue?.length || review.retryQueue.length > MAX_CARDS) return [];
+  return review.retryQueue.toSorted((a, b) => a.position - b.position);
+}
+
 function missedQuickReviewCards(review: Review | null): Card[] | null {
-  if (review?.kind !== 'done' || !review.retryQueue?.length || review.retryQueue.length > MAX_CARDS) return null;
-  return review.retryQueue.toSorted((a, b) => a.position - b.position).map(({ card }) => card);
+  const missed = missedQuickReviewEntries(review);
+  return missed.length ? missed.map(({ card }) => card) : null;
 }
 
 export function retryQuickReview(review: Review | null): Review | null {
@@ -578,6 +583,79 @@ export function wireQuickReview() {
   startFile.after(questionPreview);
 
   let review: Review | null = null;
+  const inspectMissed = document.createElement('button');
+  inspectMissed.type = 'button';
+  inspectMissed.textContent = 'Inspect missed cards';
+  inspectMissed.hidden = true;
+  const inspection = document.createElement('section');
+  inspection.id = 'quick-review-missed-inspection';
+  inspection.setAttribute('aria-label', 'Missed cards from this review');
+  inspection.hidden = true;
+  const inspectionRows = document.createElement('ol');
+  inspection.append(inspectionRows);
+  inspectMissed.setAttribute('aria-controls', inspection.id);
+  inspectMissed.setAttribute('aria-expanded', 'false');
+  missedFile.after(inspectMissed, inspection);
+  let inspectedReview: Review | null = null;
+  let openedAnswer: { button: HTMLButtonElement; output: HTMLElement; number: number } | null = null;
+  const closeMissedAnswer = () => {
+    if (!openedAnswer) return;
+    openedAnswer.button.setAttribute('aria-expanded', 'false');
+    openedAnswer.button.textContent = `Show answer for missed card ${openedAnswer.number}`;
+    openedAnswer.output.textContent = '';
+    openedAnswer.output.hidden = true;
+    openedAnswer = null;
+  };
+  const closeMissedInspection = () => {
+    closeMissedAnswer();
+    inspectedReview = null;
+    inspectionRows.replaceChildren();
+    inspection.hidden = true;
+    inspectMissed.setAttribute('aria-expanded', 'false');
+  };
+  const canInspect = (control: HTMLElement) =>
+    !panel.hidden && !inspectMissed.hidden && !document.hidden && panel.contains(control) &&
+    !control.closest('[hidden], [inert]');
+  inspectMissed.addEventListener('click', event => {
+    if (!event.isTrusted || !canInspect(inspectMissed)) return;
+    if (inspectedReview === review) { closeMissedInspection(); return; }
+    const completed = review;
+    const missed = missedQuickReviewEntries(completed);
+    if (!completed || !missed.length) return;
+    inspectedReview = completed;
+    inspectionRows.replaceChildren(...missed.map(({ card: { prompt, answer }, position }) => {
+      const row = document.createElement('li');
+      row.value = position + 1;
+      const question = document.createElement('p');
+      question.textContent = prompt;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = `Show answer for missed card ${position + 1}`;
+      button.setAttribute('aria-expanded', 'false');
+      const output = document.createElement('p');
+      output.id = `quick-review-missed-answer-${position + 1}`;
+      output.hidden = true;
+      button.setAttribute('aria-controls', output.id);
+      button.addEventListener('click', activation => {
+        if (!activation.isTrusted || inspectedReview !== completed || review !== completed ||
+            !canInspect(button) || !inspectionRows.contains(button)) return;
+        const same = openedAnswer?.button === button;
+        closeMissedAnswer();
+        if (same) return;
+        output.textContent = answer;
+        output.hidden = false;
+        button.setAttribute('aria-expanded', 'true');
+        button.textContent = `Hide answer for missed card ${position + 1}`;
+        openedAnswer = { button, output, number: position + 1 };
+      });
+      row.append(question, button, output);
+      return row;
+    }));
+    inspection.hidden = false;
+    inspectMissed.setAttribute('aria-expanded', 'true');
+  });
+  window.addEventListener('hashchange', closeMissedInspection);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) closeMissedInspection(); });
   let useFields = false;
   let fileEpoch = 0;
   let loading = false;
@@ -885,6 +963,8 @@ export function wireQuickReview() {
     retry.disabled = retry.hidden;
     missedFile.hidden = retry.hidden;
     prepareMissed.disabled = missedFile.hidden;
+    inspectMissed.hidden = retry.hidden;
+    if (inspectedReview && inspectedReview !== review) closeMissedInspection();
     if (preparedMissed !== review) clearMissedDownload();
     drawFiles();
   };
