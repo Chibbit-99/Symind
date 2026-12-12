@@ -1,5 +1,7 @@
 import { canvasStep, runCanvasStep, scheduleCanvas, canvasCron } from '../apps/worker/src/calendar-scheduler.ts';
 import { canvasToday } from '../apps/worker/src/canvas-today.ts';
+import { canvasActivity } from '../apps/worker/src/canvas-activity.ts';
+import { inboxPage } from '../apps/worker/src/inbox.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -177,6 +179,111 @@ test('a source-limited refresh preserves the working set and advances to the nex
     }
     assert.equal(sql.prepare('SELECT records_json FROM canvas_working_cache').get()?.records_json, before);
     assert.equal(sql.prepare('SELECT count(*) AS n FROM inbox_items').get()?.n, 0);
+  } finally { sql.close(); }
+});
+
+test('the next scheduled check publishes a move that a source-limited response could not establish', async () => {
+  const { db, sql } = setup();
+  const wednesday = Date.parse('2027-02-03T12:45:00Z');
+  const thursday = Date.parse('2027-02-04T12:45:00Z');
+  const dispatches: string[] = [];
+  const reads: number[] = [];
+  let responsePulls = 0;
+  let responseCancels = 0;
+  const runtime = { ...env, DB: db, CANVAS_SCHEDULE_ENABLED: '1', CANVAS_DEADLINES: {
+    async create({ id, params }: { id: string; params: { id: string } }) {
+      assert.equal(id, params.id);
+      dispatches.push(id);
+    },
+    async get() { throw new Error('A fresh synthetic occurrence needs no Workflow reconciliation.'); },
+  } };
+  const inbox = () => inboxPage(db, runtime, new URLSearchParams());
+  const cache = () => ({ ...sql.prepare('SELECT * FROM canvas_working_cache').get() });
+  const mutations = () => sql.prepare('SELECT total_changes() AS count').get()?.count;
+  const tick = (at: number) => scheduleCanvas({ cron: canvasCron, scheduledTime: at }, runtime, at);
+  const options = (at: number, response: () => Response) => ({
+    clock: () => at + 50,
+    transport: async (url: string) => {
+      assert.equal(url, link);
+      reads.push(at);
+      return response();
+    },
+  });
+  const run = async (at: number, response: () => Response, expected: 'completed' | 'failed') => {
+    assert.equal(await tick(at), 'dispatched');
+    assert.equal(dispatches.at(-1), idFor(at));
+    assert.equal(await runCanvasStep(runtime, { id: idFor(at) }, options(at, response)), expected);
+  };
+  const replay = async (at: number) => {
+    const unchanged = mutations();
+    const alreadyRead = reads.length;
+    assert.equal(await tick(at), 'not_due');
+    assert.equal(await runCanvasStep(runtime, { id: idFor(at) }, options(at, () => {
+      throw new Error('A terminal occurrence must never contact the source again.');
+    })), 'not_current');
+    assert.equal(reads.length, alreadyRead);
+    assert.equal(mutations(), unchanged, 'Replay must not write, even if the same values would result.');
+  };
+  try {
+    await arm(db);
+    await run(friday, () => body('baseline'), 'completed');
+    const baseline = await canvasToday(db, runtime, friday + 100);
+    const original = baseline.deadlines.find(row => row.title === 'Chemistry lab notes');
+    assert.deepEqual(original?.due, { kind: 'instant', value: '2027-01-29T16:00:00.000Z' });
+    const before = cache();
+    // Keep the moved due instant after the independent quiet check. Otherwise
+    // crossing that date could legitimately produce a second, different notice.
+    const future = (await body('moved').text()).replaceAll('20270202T140000', '20270205T140000');
+    const moved = new TextEncoder().encode(future);
+    const limited = () => new Response(new ReadableStream({
+      pull(controller) { responsePulls++; controller.enqueue(moved); controller.close(); },
+      cancel() { responseCancels++; },
+    }, { highWaterMark: 0 }), { status: 429, headers: { 'Content-Type': 'text/calendar', 'Retry-After': '300' } });
+    await run(monday, limited, 'failed');
+    assert.equal(responsePulls, 0, 'An unsuccessful response cannot supply calendar bytes.');
+    assert.equal(responseCancels, 1);
+    assert.deepEqual(cache(), { ...before, attempted_at: monday + 50, diagnostic: 'rate_limited' });
+    const held = await canvasToday(db, runtime, monday + 100);
+    assert.equal(held.state, 'source_limited');
+    assert.equal(held.lastSuccess, friday + 50);
+    assert.equal(held.nextCheckAt, tuesday);
+    assert.deepEqual(held.deadlines.find(row => row.title === 'Chemistry lab notes'), original);
+    assert.deepEqual(await inbox(), { entries: [], nextBefore: null });
+    assert.deepEqual(await canvasActivity(db), { entries: [
+      { scheduledAt: monday, finishedAt: monday + 50, outcome: 'source_failed' },
+      { scheduledAt: friday, finishedAt: friday + 50, outcome: 'baseline' },
+    ] });
+    await replay(monday);
+
+    const healthy = () => new Response(future, { headers: { 'Content-Type': 'text/calendar' } });
+    await run(tuesday, healthy, 'completed');
+    const recovered = await canvasToday(db, runtime, tuesday + 100);
+    const sourceUrl = `${origin}/calendar?include_contexts=course_5&month=02&year=2027#assignment_41`;
+    assert.equal(recovered.state, 'current');
+    assert.equal(recovered.lastSuccess, tuesday + 50);
+    assert.equal(recovered.nextCheckAt, wednesday);
+    assert.deepEqual(recovered.deadlines.find(row => row.title === 'Chemistry lab notes'),
+      { title: 'Chemistry lab notes', due: { kind: 'instant', value: '2027-02-05T14:00:00.000Z' }, sourceUrl });
+    const receipt = { entries: [{
+      id: `${idFor(tuesday)}:event-assignment-41`, title: 'Deadline moved: Chemistry lab notes',
+      sourceUrl, canvasCheckScheduledAt: tuesday, createdAt: tuesday + 50, readAt: null,
+    }], nextBefore: null };
+    assert.deepEqual(await inbox(), receipt);
+    assert.deepEqual(reads, [friday, monday, tuesday]);
+    await replay(tuesday);
+
+    await run(wednesday, healthy, 'completed');
+    assert.deepEqual(reads, [friday, monday, tuesday, wednesday], 'The independent quiet check still reads once.');
+    assert.deepEqual(dispatches, [friday, monday, tuesday, wednesday].map(idFor));
+    assert.deepEqual(await inbox(), receipt);
+    assert.deepEqual(await canvasToday(db, runtime, wednesday + 100),
+      { ...recovered, lastSuccess: wednesday + 50, nextCheckAt: thursday });
+    assert.deepEqual((await canvasActivity(db)).entries, [
+      { scheduledAt: wednesday, finishedAt: wednesday + 50, outcome: 'quiet' },
+      { scheduledAt: tuesday, finishedAt: tuesday + 50, outcome: 'updated' },
+      { scheduledAt: monday, finishedAt: monday + 50, outcome: 'source_failed' },
+      { scheduledAt: friday, finishedAt: friday + 50, outcome: 'baseline' },
+    ]);
   } finally { sql.close(); }
 });
 
