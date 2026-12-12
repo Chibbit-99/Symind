@@ -141,6 +141,65 @@ test('completion and reopening compare the exact deadline in the write transacti
   }
 });
 
+test('undo of one removed deadline preserves ID, completion, snooze and unrelated stored changes', async t => {
+  const factory = new IDBFactory();
+  const planner = await openDraftStore(factory);
+  const other = await openDraftStore(factory);
+  t.after(() => { planner.close(); other.close(); });
+  await planner.update(make('snoozed', '2027-03-10', 'Chemistry'));
+  await planner.update(make('complete', '2027-03-11', 'Music'));
+  await changeReviewedSnooze(planner, 'snoozed', { today: '2027-03-10', until: '2027-03-13' });
+  await changeReviewedStatus(planner, 'complete', 'complete');
+  const [snoozed, completed] = await planner.read();
+  assert.ok(snoozed && completed);
+
+  await planner.removeReviewed(snoozed, () => true);
+  const kept = await other.update(make('other-tab'));
+  await assert.rejects(planner.restoreRemoved(snoozed, () => false), /no longer current/);
+  assert.deepEqual(await other.read(), kept);
+  assert.deepEqual(await planner.restoreRemoved(snoozed, () => true), [...kept, snoozed]);
+  await assert.rejects(other.restoreRemoved(snoozed, () => true), /already in use/);
+  await planner.removeReviewed(completed, () => true);
+  await other.restoreRemoved(completed, () => true);
+  assert.deepEqual(await planner.read(), [kept[1], snoozed, completed]);
+});
+
+test('undo refuses absent and malformed storage, a reoccupied ID and late capacity without writing', async t => {
+  const factory = new IDBFactory();
+  const planner = await openDraftStore(factory);
+  t.after(() => planner.close());
+  const removed = { ...make('removed').input, completed: false, snoozedUntil: null };
+  await assert.rejects(planner.restoreRemoved(removed, () => true), /list is unavailable/);
+  const raw = await new Promise<IDBDatabase>((resolve, reject) => {
+    const open = factory.open('symind-browser-drafts');
+    open.onerror = reject;
+    open.onsuccess = () => resolve(open.result);
+  });
+  t.after(() => raw.close());
+  const seed = async (rows: unknown) => new Promise<void>((resolve, reject) => {
+    const tx = raw.transaction('planner', 'readwrite');
+    tx.objectStore('planner').put(rows, 'drafts');
+    tx.oncomplete = () => resolve();
+    tx.onabort = reject;
+  });
+  for (const damaged of [null, { drafts: [] }, [removed, removed], [{ id: 'invalid-but-has-id' }]]) {
+    await seed(damaged);
+    await assert.rejects(planner.restoreRemoved(removed, () => true), /list is unavailable/);
+  }
+  const replacement = { ...removed, title: 'Kept replacement' };
+  await seed([replacement]);
+  await assert.rejects(planner.restoreRemoved(removed, () => true), /already in use/);
+  assert.deepEqual(await planner.read(), [replacement]);
+  const full = Array.from({ length: MAX_DRAFTS }, (_, index) => ({ ...removed, id: 'other-' + index }));
+  await seed(full);
+  await assert.rejects(planner.restoreRemoved(removed, () => true), /draft list is full/);
+  assert.deepEqual(await planner.read(), full);
+  await seed([]);
+  await assert.rejects(planner.restoreRemoved({ ...removed, snoozedUntil: '2027-02-29' }, () => true),
+    /removed deadline is invalid/);
+  assert.deepEqual(await planner.read(), []);
+});
+
 test('reviewed backup deadlines append atomically as new open tasks into occupied storage', async () => {
   const factory = new IDBFactory();
   const store = await openDraftStore(factory);

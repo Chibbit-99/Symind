@@ -315,6 +315,7 @@ export type ReviewedSubjectRename = { from: string; to: string; reviewed: readon
 type DraftMutation = DraftChange | { kind: 'remove-completed'; reviewed: readonly DraftTask[] } |
   { kind: 'append-from-copy'; reviewed: readonly DraftInput[]; mayWrite: () => boolean } |
   { kind: 'remove-reviewed'; reviewed: DraftTask; mayWrite: () => boolean } |
+  { kind: 'restore-removed'; reviewed: DraftTask; mayWrite: () => boolean } |
   ({ kind: 'rename-subject'; mayWrite: () => boolean } & ReviewedSubjectRename);
 
 function appendReviewedCopy(drafts: DraftTask[], reviewed: readonly DraftInput[]): DraftTask[] {
@@ -374,6 +375,22 @@ function removeReviewedDeadline(drafts: DraftTask[], reviewed: DraftTask): Draft
     throw new Error(changedDeadline);
   }
   return drafts.filter(draft => draft.id !== reviewed.id);
+}
+
+function restoreRemovedDeadline(drafts: unknown, reviewed: DraftTask): DraftTask[] {
+  const unavailable = 'The saved deadline list is unavailable. Nothing was restored.';
+  if (!Array.isArray(drafts)) throw new Error(unavailable);
+  let current: DraftTask[];
+  try { current = exportArray(drafts, MAX_DRAFTS, normalizeSavedDeadline); }
+  catch { throw new Error(unavailable); }
+  if (current.some(task => task.id === reviewed.id)) {
+    throw new Error('That deadline ID is already in use. Nothing was restored.');
+  }
+  if (current.length === MAX_DRAFTS) throw new Error('The browser draft list is full. Nothing was restored.');
+  let restored: DraftTask;
+  try { restored = normalizeSavedDeadline(reviewed); }
+  catch { throw new Error('The removed deadline is invalid. Nothing was restored.'); }
+  return [...drafts, restored];
 }
 
 const changedCompleted = 'The reviewed completed deadlines changed. Nothing was removed. Reload and review again.';
@@ -438,25 +455,27 @@ function exportArray<T extends { id: string }>(input: unknown, limit: number, co
   return rows;
 }
 
+function normalizeSavedDeadline(row: unknown): DraftTask {
+  const completed = exportField(row, 'completed');
+  const snoozed = exportField(row, 'snoozedUntil');
+  if (typeof completed !== 'boolean') throw new Error(invalidPlannerCopy);
+  let snoozedUntil: string | null = null;
+  if (snoozed !== null) {
+    if (typeof snoozed !== 'string' || snoozed.length !== 10 || !isLocalDay(snoozed) || completed) {
+      throw new Error(invalidPlannerCopy);
+    }
+    snoozedUntil = snoozed;
+  }
+  const title = exportString(row, 'title', 160);
+  const subject = exportString(row, 'subject', 60);
+  const details = validateDraftDetails({ title, subject, dueDate: exportString(row, 'dueDate', 10) });
+  if (title !== details.title || subject !== details.subject) throw new Error(invalidPlannerCopy);
+  return { id: exportId(row), ...details, completed, snoozedUntil };
+}
+
 function normalizeManualPlannerCopy(drafts: unknown, blocks: unknown, hours: unknown, names?: unknown) {
   try {
-    const deadlines = exportArray(drafts, MAX_DRAFTS, (row): DraftTask => {
-      const completed = exportField(row, 'completed');
-      const snoozed = exportField(row, 'snoozedUntil');
-      if (typeof completed !== 'boolean') throw new Error(invalidPlannerCopy);
-      let snoozedUntil: string | null = null;
-      if (snoozed !== null) {
-        if (typeof snoozed !== 'string' || snoozed.length !== 10 || !isLocalDay(snoozed) || completed) {
-          throw new Error(invalidPlannerCopy);
-        }
-        snoozedUntil = snoozed;
-      }
-      const title = exportString(row, 'title', 160);
-      const subject = exportString(row, 'subject', 60);
-      const details = validateDraftDetails({ title, subject, dueDate: exportString(row, 'dueDate', 10) });
-      if (title !== details.title || subject !== details.subject) throw new Error(invalidPlannerCopy);
-      return { id: exportId(row), ...details, completed, snoozedUntil };
-    });
+    const deadlines = exportArray(drafts, MAX_DRAFTS, normalizeSavedDeadline);
     const studyBlocks = exportArray(blocks, MAX_STUDY_BLOCKS, row => {
       const title = exportString(row, 'title', 160);
       const block = validateStudyBlock({ id: exportId(row), title, day: exportString(row, 'day', 10), ...exportHours(row) });
@@ -605,6 +624,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
   update: (change: DraftChange) => Promise<DraftTask[]>;
   appendDeadlinesFromCopy: (reviewed: readonly DraftInput[], mayWrite: () => boolean) => Promise<DraftTask[]>;
   removeReviewed: (reviewed: DraftTask, mayWrite: () => boolean) => Promise<DraftTask[]>;
+  restoreRemoved: (reviewed: DraftTask, mayWrite: () => boolean) => Promise<DraftTask[]>;
   removeCompleted: (reviewed: readonly DraftTask[]) => Promise<DraftTask[]>;
   renameSubject: (review: ReviewedSubjectRename, mayWrite: () => boolean) => Promise<DraftTask[]>;
   close: () => void;
@@ -676,6 +696,9 @@ export function openDraftStore(factory: IDBFactory): Promise<{
               if (change?.kind === 'rename-subject' && !change.mayWrite()) {
                 throw new Error('The rename review is no longer current. Nothing was renamed.');
               }
+              if (change?.kind === 'restore-removed' && !change.mayWrite()) {
+                throw new Error('The undo is no longer current. Nothing was restored.');
+              }
               if (change?.kind === 'remove-reviewed' && !change.mayWrite()) {
                 throw new Error('The removal review is no longer current. Nothing was removed.');
               }
@@ -684,6 +707,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
               }
               output = change?.kind === 'append-from-copy' ? appendReviewedCopy(current, change.reviewed) :
                 change?.kind === 'remove-reviewed' ? removeReviewedDeadline(current, change.reviewed) :
+                change?.kind === 'restore-removed' ? restoreRemovedDeadline(request.result, change.reviewed) :
                 change?.kind === 'remove-completed' ? removeReviewedCompleted(current, change.reviewed) :
                 change?.kind === 'rename-subject' ? renameReviewedSubject(current, change) :
                 change ? apply(current, change) : current;
@@ -885,6 +909,7 @@ export function openDraftStore(factory: IDBFactory): Promise<{
           return access({ kind: 'append-from-copy', reviewed: copied, mayWrite });
         },
         removeReviewed: (reviewed, mayWrite) => access({ kind: 'remove-reviewed', reviewed: { ...reviewed }, mayWrite }),
+        restoreRemoved: (reviewed, mayWrite) => access({ kind: 'restore-removed', reviewed: { ...reviewed }, mayWrite }),
         removeCompleted: async reviewed => {
           if (reviewed.length === 0 || reviewed.length > MAX_DRAFTS) throw new Error(changedCompleted);
           return access({ kind: 'remove-completed', reviewed: reviewed.map(draft => ({ ...draft })) });
