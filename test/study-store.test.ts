@@ -151,6 +151,11 @@ test('a SQLite backup above the portable limit restores every note into a fresh 
   const profile = join(folder, 'new profile');
   mkdirSync(profile);
   const targetPath = join(profile, 'symind-study.sqlite');
+  const cli = fileURLToPath(new URL('../scripts/study-archive.mjs', import.meta.url));
+  const verify = (...paths: string[]) => spawnSync(process.execPath, [cli, 'verify-recovery-sqlite', ...paths], {
+    encoding: 'utf8', timeout: 30_000,
+    cwd: folder, env: { ...process.env, TMPDIR: profile, TMP: profile, TEMP: profile },
+  });
   try {
     const source = openStudyStore(join(folder, 'original.sqlite'));
     let saved: ReturnType<typeof source.create>;
@@ -173,10 +178,53 @@ test('a SQLite backup above the portable limit restores every note into a fresh 
       assert.throws(() => restore.restoreBackupIntoEmptyArchive(backup), /requires an empty/);
     } finally { restore.close(); }
     const reopened = openStudyStore(targetPath);
+    let recoveredBackup: string;
     try {
       assert.deepEqual(reopened.read(saved.id), saved);
       assert.equal(reopened.search('prism')[0]?.id, saved.id);
+      recoveredBackup = reopened.backupToNewFolder(join(folder, 'Recovery copy'));
     } finally { reopened.close(); }
+
+    const backupBefore = readFileSync(backup);
+    const recoveryBefore = readFileSync(targetPath);
+    const recoveredBefore = readFileSync(recoveredBackup);
+    const equal = verify(backup, recoveredBackup);
+    assert.equal(equal.status, 0, equal.error?.message ?? equal.stderr);
+    assert.equal(equal.stderr, '');
+    assert.equal(equal.stdout, 'Recovered SQLite note records match. Verified 260 note(s). No files changed.\n');
+    for (const paths of [[backup, backup], [backup, 'relative.sqlite'], [backup, recoveredBackup, 'extra']]) {
+      const refused = verify(...paths);
+      assert.equal(refused.status, 1);
+      assert.equal(refused.stdout, '');
+      assert.equal(refused.stderr, 'Symind archive: Could not compare two separate detached Symind SQLite backups.\n');
+    }
+    assert.deepEqual(readFileSync(backup), backupBefore);
+    assert.deepEqual(readFileSync(targetPath), recoveryBefore);
+    assert.deepEqual(readFileSync(recoveredBackup), recoveredBefore);
+
+    const changed = openStudyStore(targetPath);
+    let changedBackup: string;
+    try {
+      assert(changed.update(saved.id, saved.revision, { title: saved.title, body: saved.body }, 125));
+      changedBackup = changed.backupToNewFolder(join(folder, 'Changed recovery copy'));
+    } finally { changed.close(); }
+    const changedBefore = readFileSync(changedBackup);
+    const different = verify(backup, changedBackup);
+    assert.equal(different.status, 2, different.error?.message ?? different.stderr);
+    assert.equal(different.stdout, '');
+    assert.equal(different.stderr, 'Symind archive: Recovered SQLite note records differ.\n');
+
+    const sidecar = `${changedBackup}-journal`;
+    writeFileSync(sidecar, 'synthetic pending file');
+    const unsafe = verify(backup, changedBackup);
+    assert.equal(unsafe.status, 1);
+    assert.equal(unsafe.stdout, '');
+    assert.equal(unsafe.stderr, 'Symind archive: Could not compare two separate detached Symind SQLite backups.\n');
+    assert.equal(readFileSync(sidecar, 'utf8'), 'synthetic pending file');
+    assert.deepEqual(readFileSync(backup), backupBefore);
+    assert.deepEqual(readFileSync(changedBackup), changedBefore);
+    assert.deepEqual(readdirSync(profile), ['symind-study.sqlite']);
+    assert.deepEqual(readdirSync(dirname(backup)), ['symind-study.sqlite']);
   } finally { rmSync(folder, { recursive: true, force: true }); }
 });
 
