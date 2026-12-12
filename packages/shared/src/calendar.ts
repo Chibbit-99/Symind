@@ -35,6 +35,8 @@ export type CalendarPreview = { items: CalendarItem[]; skipped: number };
 type Instant = Extract<CalendarTime, { kind: 'instant' }>;
 export type CalendarPreviewItem = CalendarItem & {
   explicitUtcEnd?: Instant; explicitNamedEnd?: Instant; allDayLastDate?: string;
+  /** Preview only: explicitly transparent, or an unusable TRANSP declaration. */
+  noAvailability?: true;
 };
 type BrowserCalendarPreview = { items: CalendarPreviewItem[]; skipped: number };
 
@@ -208,10 +210,13 @@ function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitEnd = f
   const stack: string[] = [];
   const byId = new Map<string, {
     sequence: number; item: CalendarItem | null; inactive: boolean; ambiguous?: boolean;
-    explicitUtcEnd?: Instant; explicitNamedEnd?: Instant; allDayLastDate?: string;
+    explicitUtcEnd?: Instant; explicitNamedEnd?: Instant; allDayLastDate?: string; noAvailability?: true;
   }>();
   const parseMoment = moments(limits.namedDates);
-  let current: { fields: Map<string, Property>; duplicate: boolean; end?: Property | null; duration?: boolean } | null = null;
+  let current: {
+    fields: Map<string, Property>; duplicate: boolean; end?: Property | null; duration?: boolean;
+    transparency?: Property | null;
+  } | null = null;
   let rootSeen = false;
   let embeddedTimeZone = false;
   let version = false;
@@ -258,6 +263,11 @@ function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitEnd = f
       const item: CalendarItem | null = !inactive && when ? {
         uid, kind, when, title: title || 'Untitled', sourceUrl: sourceLink(get('URL')), sequence,
       } : null;
+      // An absent TRANSP defaults to OPAQUE; an explicit declaration
+      // that isn't an unambiguous OPAQUE must not consume planner time.
+      const transparency = entry.transparency;
+      const noAvailability = transparency !== undefined &&
+        (transparency === null || transparency.parameters.size > 0 || transparency.value.toUpperCase() !== 'OPAQUE');
       const end = entry.duration ? null : entry.end;
       // Timed ends and explicitly bounded all-day spans are preview-only.
       const endTime = item?.when.kind === 'instant' &&
@@ -278,7 +288,8 @@ function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitEnd = f
       const previous = byId.get(id);
       if (!previous || previous.sequence < sequence) {
         byId.set(id, { sequence, item, inactive, ...(explicitUtcEnd ? { explicitUtcEnd } : {}),
-          ...(explicitNamedEnd ? { explicitNamedEnd } : {}), ...(allDayLastDate ? { allDayLastDate } : {}) });
+          ...(explicitNamedEnd ? { explicitNamedEnd } : {}), ...(allDayLastDate ? { allDayLastDate } : {}),
+          ...(noAvailability ? { noAvailability: true } : {}) });
       } else if (previous.sequence === sequence) {
         if (previous.inactive !== inactive ||
           (!inactive && JSON.stringify(previous.item) !== JSON.stringify(item))) previous.ambiguous = true;
@@ -286,6 +297,7 @@ function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitEnd = f
         if (previous.explicitUtcEnd?.value !== explicitUtcEnd?.value) delete previous.explicitUtcEnd;
         if (previous.explicitNamedEnd?.value !== explicitNamedEnd?.value) delete previous.explicitNamedEnd;
         if (previous.allDayLastDate !== allDayLastDate) delete previous.allDayLastDate;
+        if (noAvailability) previous.noAvailability = true;
       }
     } else if (!stack.length) {
       throw new Error('Choose a single iCalendar export.');
@@ -293,8 +305,9 @@ function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitEnd = f
       if (version || field.value !== '2.0' || field.parameters.size) throw new Error('Unsupported calendar version.');
       version = true;
     } else if (includeExplicitEnd && stack.length === 2 && stack[1] === 'VEVENT' && current &&
-      (key === 'DTEND' || key === 'DURATION')) {
+      (key === 'DTEND' || key === 'DURATION' || key === 'TRANSP')) {
       if (key === 'DURATION') current.duration = true;
+      else if (key === 'TRANSP') current.transparency = current.transparency === undefined ? field : null;
       else current.end = current.end === undefined ? field : null;
     } else if (stack.length === 2 && current && fields.has(key)) {
       if (current.fields.has(key) && !recurrenceFields.includes(key)) current.duplicate = true;
@@ -305,10 +318,13 @@ function parseCalendar(bytes: Uint8Array, limits: Limits, includeExplicitEnd = f
   const items: CalendarPreviewItem[] = [];
   for (const row of byId.values()) {
     if (!row.item || row.ambiguous) skipped++;
-    else if (row.explicitUtcEnd) items.push({ ...row.item, explicitUtcEnd: row.explicitUtcEnd });
-    else if (row.explicitNamedEnd && !embeddedTimeZone) items.push({ ...row.item, explicitNamedEnd: row.explicitNamedEnd });
-    else if (row.allDayLastDate) items.push({ ...row.item, allDayLastDate: row.allDayLastDate });
-    else items.push(row.item);
+    else {
+      const item: CalendarPreviewItem = row.noAvailability ? { ...row.item, noAvailability: true } : row.item;
+      if (row.explicitUtcEnd) items.push({ ...item, explicitUtcEnd: row.explicitUtcEnd });
+      else if (row.explicitNamedEnd && !embeddedTimeZone) items.push({ ...item, explicitNamedEnd: row.explicitNamedEnd });
+      else if (row.allDayLastDate) items.push({ ...item, allDayLastDate: row.allDayLastDate });
+      else items.push(item);
+    }
   }
   return { items, skipped };
 }

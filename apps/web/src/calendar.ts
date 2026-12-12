@@ -17,7 +17,8 @@ function label(time: CalendarTime): string {
   }
 }
 
-function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd' | 'explicitNamedEnd' | 'allDayLastDate'>)[],
+type PreviewTiming = Pick<CalendarPreviewItem, 'explicitUtcEnd' | 'explicitNamedEnd' | 'allDayLastDate' | 'noAvailability'>;
+function render(items: (ImportedItem & PreviewTiming)[],
   use?: (control: HTMLButtonElement, item: ImportedItem) => void, showPreviewEnd = false,
   avoid?: (control: HTMLButtonElement, item: typeof items[number], target: 'slot' | 'week' | 'canvas-week') => void): DocumentFragment {
   const rows = document.createDocumentFragment();
@@ -39,6 +40,7 @@ function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd
       end.textContent = label(explicitEnd);
       li.append(' · Ends ', end);
     }
+    if (showPreviewEnd && item.noAvailability) li.append(' · Not used to block study time.');
     if (item.sourceUrl) {
       const url = new URL(item.sourceUrl);
       if (url.protocol === 'https:' && !url.username && !url.password) {
@@ -835,10 +837,11 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
       }, true, (control, item, target) => {
         const currentSource = () => livePreviewRow(control);
         if (!currentSource()) return;
-        const timing = { kind: item.kind, when: item.when,
+        const timing = { kind: item.kind, when: item.when, noAvailability: item.noAvailability,
           explicitUtcEnd: item.explicitUtcEnd, explicitNamedEnd: item.explicitNamedEnd };
         const interval = temporaryCalendarConflict(timing, new Date());
-        const dates = { kind: item.kind, when: item.when, allDayLastDate: item.allDayLastDate };
+        const dates = { kind: item.kind, when: item.when, noAvailability: item.noAvailability,
+          allDayLastDate: item.allDayLastDate };
         if (target === 'slot') {
           if (item.explicitNamedEnd || !interval || !avoid(interval)) {
             status.textContent = 'This time cannot be used in the study-slot finder right now. Nothing was saved.';

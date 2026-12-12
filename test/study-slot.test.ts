@@ -535,6 +535,48 @@ test('a reviewed explicit all-day span excludes only its local dates from weekly
   assert.equal(manualWeekIsCurrent(plan, hours, [], 30, now), false);
 });
 
+test('transparent or invalid busy declarations remain visible but never reserve study availability', () => {
+  const now = at('2027-02-15', '08:00:00');
+  const allDay = (uid: string, ...extra: string[]) => ['BEGIN:VEVENT', 'UID:' + uid, 'SUMMARY:All-day label',
+    'DTSTART;VALUE=DATE:20270215', 'DTEND;VALUE=DATE:20270217', ...extra, 'END:VEVENT'];
+  const timed = (uid: string, ...extra: string[]) => ['BEGIN:VEVENT', 'UID:' + uid, 'SUMMARY:Timed label',
+    'DTSTART:' + at('2027-02-15', '11:00:00').toISOString().replace(/[-:]|\.000/g, ''),
+    'DTEND:' + at('2027-02-15', '11:40:00').toISOString().replace(/[-:]|\.000/g, ''), ...extra, 'END:VEVENT'];
+  const bytes = new TextEncoder().encode([
+    'BEGIN:VCALENDAR', 'VERSION:2.0',
+    ...allDay('default-busy'), ...allDay('clear', 'TRANSP:transparent'),
+    ...allDay('duplicate', 'TRANSP:OPAQUE', 'TRANSP:TRANSPARENT'),
+    ...allDay('ambiguous', 'TRANSP:OPAQUE'), ...allDay('ambiguous', 'TRANSP:TRANSPARENT'),
+    ...allDay('new-revision', 'TRANSP:TRANSPARENT'), ...allDay('new-revision', 'SEQUENCE:1', 'TRANSP:OPAQUE'),
+    ...timed('opaque-time', 'TRANSP:OPAQUE'), ...timed('transparent-time', 'TRANSP:TRANSPARENT'),
+    ...timed('malformed-time', 'TRANSP:UNRECOGNIZED'), 'END:VCALENDAR', '',
+  ].join('\r\n'));
+  const preview = previewCalendar(bytes);
+  assert.equal(preview.skipped, 0);
+  const row = (uid: string) => {
+    const result = preview.items.find(item => item.uid === uid);
+    assert.ok(result);
+    return result;
+  };
+  for (const uid of ['clear', 'duplicate', 'ambiguous']) {
+    const item = row(uid);
+    assert.equal(item.noAvailability, true);
+    assert.equal(item.allDayLastDate, '2027-02-16');
+    assert.equal(temporaryAllDayDates(item, now), null);
+  }
+  for (const uid of ['default-busy', 'new-revision']) {
+    assert.deepEqual(temporaryAllDayDates(row(uid), now), { day: '2027-02-15', lastDay: '2027-02-16' });
+    assert.equal(temporaryAllDayDates(row(uid), at('2027-02-17')), null);
+  }
+  assert.deepEqual(temporaryCalendarConflict(row('opaque-time'), now), { day: '2027-02-15', start: '11:00', end: '11:40' });
+  for (const uid of ['transparent-time', 'malformed-time']) {
+    const item = row(uid);
+    assert.ok(item.explicitUtcEnd);
+    assert.equal(item.noAvailability, true);
+    assert.equal(temporaryCalendarConflict(item, now), null);
+  }
+});
+
 test('weekly preview combines two selected intervals and does not silently accept a third', () => {
   const now = at('2027-03-10', '08:00:00');
   const tasks = [deadline('a', '2027-03-11'), deadline('b', '2027-03-12')];

@@ -41,10 +41,10 @@ const calendarConflicts = (value: WeeklyConflicts | undefined): readonly WeeklyC
 // Keep only local clock coordinates from the current, explicitly timed preview.
 // Never carry file data, labels, UIDs or source links into the slot finder.
 export function temporaryCalendarConflict(
-  item: Pick<CalendarPreviewItem, 'kind' | 'when' | 'explicitUtcEnd' | 'explicitNamedEnd'>,
+  item: Pick<CalendarPreviewItem, 'kind' | 'when' | 'explicitUtcEnd' | 'explicitNamedEnd' | 'noAvailability'>,
   now: Date,
 ): TemporaryCalendarConflict | null {
-  if (item.kind !== 'event' || item.when.kind !== 'instant' || !Number.isFinite(now.getTime())) return null;
+  if (item.noAvailability || item.kind !== 'event' || item.when.kind !== 'instant' || !Number.isFinite(now.getTime())) return null;
   const zone = item.when.timeZone;
   const explicitEnd = zone === 'UTC' ? item.explicitUtcEnd : zone.includes('/') ? item.explicitNamedEnd : undefined;
   if (!explicitEnd || explicitEnd.timeZone !== zone) return null;
@@ -80,10 +80,10 @@ export function temporaryCalendarConflict(
 // Only explicit multi-day spans from an unsaved preview. The parser has
 // already converted exclusive DTEND to the last included calendar date.
 export function temporaryAllDayDates(
-  item: Pick<CalendarPreviewItem, 'kind' | 'when' | 'allDayLastDate'>, now: Date,
+  item: Pick<CalendarPreviewItem, 'kind' | 'when' | 'allDayLastDate' | 'noAvailability'>, now: Date,
 ): TemporaryAllDayDates | null {
   const lastDay = item.allDayLastDate;
-  if (item.kind !== 'event' || item.when.kind !== 'date' || !lastDay ||
+  if (item.noAvailability || item.kind !== 'event' || item.when.kind !== 'date' || !lastDay ||
       !Number.isFinite(now.getTime()) || !isLocalDay(item.when.value) || !isLocalDay(lastDay)) return null;
   const day = item.when.value;
   const starts = new Date(day + 'T12:00:00');
