@@ -11673,6 +11673,39 @@ try {
     assert.equal(await weeklyStatus.textContent(), '');
     await previewWeek.press('Enter');
     assert.match(await weeklyStatus.textContent(), /^3 of 5 Canvas deadlines fit.*Other calendars are not checked/);
+    // Two exact local exports with equal-title assignments; no source URL
+    // becomes an actionable link or changes the existing Canvas week.
+    await calendarWeek.getByText('Compare moved all-day deadlines', { exact: true }).click();
+    const comparison = calendarWeek.getByRole('form', { name: 'Compare local calendar deadline dates' });
+    const snapshot = (one, two) => Buffer.from(['BEGIN:VCALENDAR', 'VERSION:2.0',
+      ...[one, two].flatMap((date, index) => ['BEGIN:VTODO', 'UID:synthetic-' + index,
+        'SUMMARY:Same synthetic assignment title', 'DUE;VALUE=DATE:' + date,
+        'URL:https://example.invalid/private-fixture', 'END:VTODO']), 'END:VCALENDAR', '',
+    ].join('\r\n'));
+    const upload = (name, buffer) => ({ name, mimeType: 'text/calendar', buffer });
+    const newerExport = comparison.getByLabel('Newer calendar export');
+    await comparison.getByLabel('Older calendar export').setInputFiles(upload('old.ics', snapshot('20270312', '20270313')));
+    await newerExport.setInputFiles(upload('new.ics', snapshot('20270314', '20270313')));
+    await comparison.getByLabel('From date').fill('2027-03-12');
+    await comparison.getByLabel('Through date').fill('2027-03-14');
+    await comparison.getByLabel('These exports are from the same calendar').check();
+    const compareDates = comparison.getByRole('button', { name: 'Compare deadline dates' });
+    const movedDates = comparison.getByRole('list', { name: 'Moved all-day deadlines' });
+    await compareDates.press('Enter');
+    await comparison.getByRole('status').getByText('Matched 2 all-day deadline(s) in both files. 1 had a different due date. Nothing was saved.',
+      { exact: true }).waitFor();
+    assert.deepEqual(await movedDates.getByRole('listitem').allTextContents(),
+      ['Same synthetic assignment title · 2027-03-12 → 2027-03-14']);
+    assert.equal(await movedDates.getByRole('link').count(), 0);
+    await newerExport.setInputFiles(upload('quiet.ics', snapshot('20270312', '20270313')));
+    assert.equal(await movedDates.isVisible(), false);
+    await compareDates.press('Enter');
+    await comparison.getByRole('status').getByText(/0 had a different due date/).waitFor();
+    assert.equal(await movedDates.isVisible(), false);
+    await comparison.getByRole('button', { name: 'Clear deadline comparison' }).press('Enter');
+    assert.equal(await newerExport.inputValue(), '');
+    assert.equal(await comparison.getByRole('status').textContent(), '');
+    assert.equal(await weeklySuggestions.isVisible(), true);
     assert.equal(await todayPage.locator('#study-block-list li').count(), 1);
     assert.deepEqual(await studyDraftValues(), blankBlock);
     await todayPage.clock.setSystemTime(new Date('2027-03-13T00:00:02Z'));
