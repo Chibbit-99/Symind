@@ -144,7 +144,7 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
     weekExclusion = exclusion;
     const plan = previewStudyWeek(snapshot.deadlines, now, exclusion ?? undefined);
     if (plan.kind !== 'plan') {
-      weekStatus.textContent = plan.kind === 'insufficient' ? 'At least two distinct date-only Canvas deadlines are needed.' :
+      weekStatus.textContent = plan.kind === 'insufficient' ? 'At least two distinct upcoming Canvas deadlines with source links are needed.' :
         'Load saved study hours and manual blocks in this tab first.';
       return;
     }
@@ -155,19 +155,23 @@ export function wireCanvasToday(prepareDraft: PrepareCalendarDeadline, findVisib
       source.target = '_blank';
       source.rel = 'noopener noreferrer';
       source.textContent = 'Open source';
-      source.setAttribute('aria-label', `Open Canvas source: ${candidate.title} · Due ${candidate.dueDate}`);
-      const time = slot ? `${slot.day} · ${slot.start}–${slot.end} local time` : 'No 25-minute slot before its due date';
-      row.append(`${candidate.title} · Due ${candidate.dueDate} · ${time}. `, source);
+      const timed = candidate.cutoff !== null;
+      const due = timed ? `${candidate.dueValue} (UTC)` : candidate.dueDate;
+      source.setAttribute('aria-label', `Open Canvas source: ${candidate.title} · Due ${due}`);
+      const time = slot ? `${slot.day} · ${slot.start}–${slot.end} local time` :
+        `No 25-minute slot before its due ${timed ? 'time' : 'date'}`;
+      row.append(`${candidate.title} · Due ${due} · ${time}. `, source);
       return row;
     }));
     weekRows.hidden = false;
     const fitted = plan.rows.filter(row => row.slot !== null).length;
     const calendarScope = exclusion
-      ? 'Avoids one selected unsaved calendar time from this tab only. This is not complete calendar availability. Timed deadlines are not checked.'
-      : 'Other calendars and timed deadlines are not checked.';
-    weekStatus.textContent = `${fitted} of ${plan.rows.length} date-only deadlines fit. ` +
+      ? 'Avoids one selected unsaved calendar time from this tab only. This is not complete calendar availability.'
+      : 'Other calendars are not checked.';
+    weekStatus.textContent = `${fitted} of ${plan.rows.length} Canvas deadlines fit. ` +
       'Uses last-loaded saved study hours and manual blocks for today and the next six local dates. ' +
-      `At most the five earliest eligible deadlines are included. ${calendarScope} Nothing was saved.`;
+      'At most the five earliest eligible deadlines are included. Timed due dates are shown in UTC. ' +
+      `${calendarScope} Nothing was saved.`;
     weekClock = { started: now.getTime(), expires: plan.expiresAt, day: localDay(now), zone: localZone() };
     watchWeekClock();
   };
