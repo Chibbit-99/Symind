@@ -42,6 +42,8 @@ reported version. It does not download or install Chrome.
 node scripts/extension-toolbar-manual.mjs --preflight
 # Replace both arguments with the exact local binary path and its pinned version.
 node scripts/extension-toolbar-manual.mjs /absolute/path/to/chrome X.Y.Z.W
+# Optional: record exact downloaded bytes in the disposable profile.
+node scripts/extension-toolbar-manual.mjs /absolute/path/to/chrome X.Y.Z.W --verify-download
 ```
 
 Use a non-root interactive Linux desktop with Chrome's normal sandbox. The
@@ -53,7 +55,25 @@ as above. Run the checks below from step 1 without starting a separate fixture
 server. Close Chrome when finished; the launcher stops the fixture server
 and removes the temporary files. Ctrl+C or the 15-minute timeout aborts the
 run and cleans up the launched browser and files. This is an operator check:
-the script does not click the toolbar, inspect the popup, or record a pass.
+the script does not click the toolbar or inspect the popup.
+
+With `--verify-download`, use the two marked Unicode lines in the supplied
+fixture and follow the two terminal prompts instead of the regular steps
+below. Open the extension manager in a separate tab to avoid reloading the
+fixture. In stage 1 use the real toolbar, **Preview selection**, **Prepare
+selection text**, and **Clear preview** without downloading. Press Enter in
+the terminal. The harness checks that the disposable download folder is
+still empty. In stage 2, reopen the toolbar without reloading the fixture,
+preview and prepare those same lines, and explicitly choose **Download
+selection text**. Wait for the one download to finish and close the test
+browser. The harness checks exact UTF-8 bytes (including the newline), the
+filename, and that no second fixture request occurred. It prints the
+download digest and then cleans it up. These are file and network receipts,
+not an independent count of Chrome API invocations or a test of a native
+Save/Cancel chooser. Record the actual
+toolbar click, blank initial popup, visible text/sanitized link and Clear
+behavior separately. Do not type an address into the synthetic profile or
+operate your ordinary Chrome profile during this check.
 
 ### Synthetic fixture and manual checks
 
@@ -112,6 +132,7 @@ The actual toolbar popup began blank. Pointer input scoped to that live
 popup selected **Preview selection**, showing only the synthetic
 selection and a link without its query or fragment. **Clear preview**
 removed the result. The separate diagnostic branch did not change the
-packager or extension files on `main`. This result does not verify
-Windows or macOS, publish the extension, or validate account pairing,
+packager or extension files on `main`. This was before text export and
+does not verify a toolbar download. It does not verify Windows or macOS,
+publish the extension, or validate account pairing,
 capture upload or the offline queue.
