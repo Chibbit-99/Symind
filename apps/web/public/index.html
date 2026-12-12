@@ -1034,6 +1034,25 @@
               <button id="calendar-clear-preview" type="button" aria-controls="calendar-items" hidden>Clear preview</button>
             </div>
           </section>
+          <details class="desk-feed-card desk-calendar-card">
+            <summary>Compare moved all-day deadlines</summary>
+            <form id="calendar-date-comparison" aria-label="Compare local calendar deadline dates" aria-describedby="calendar-date-comparison-help">
+              <p id="calendar-date-comparison-help">Choose an older and newer .ics export from the same calendar. Each file can be up to 24 KiB and 48 items.
+                Choose up to 31 calendar dates. Only all-day assignments with both dates in that range are compared.
+                This does not identify additions or removals, or upload or save either file.</p>
+              <label>Older calendar export <input name="older" type="file" accept=".ics,text/calendar" required></label>
+              <label>Newer calendar export <input name="newer" type="file" accept=".ics,text/calendar" required></label>
+              <label>From date <input name="from" type="date" required></label>
+              <label>Through date <input name="through" type="date" required></label>
+              <label><input name="same" type="checkbox" required> These exports are from the same calendar</label>
+              <div class="desk-calendar-actions">
+                <button type="submit" disabled>Compare deadline dates</button>
+                <button type="reset">Clear deadline comparison</button>
+              </div>
+              <p role="status"></p>
+              <ol aria-label="Moved all-day deadlines" hidden></ol>
+            </form>
+          </details>
           <section class="desk-feed-card desk-calendar-card" aria-labelledby="calendar-saved-heading">
             <div class="desk-settings-title">
               <span class="desk-icon-block"><svg class="desk-icon" aria-hidden="true" focusable="false"><use href="#desk-i-calendar"></use></svg></span>

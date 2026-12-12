@@ -10,6 +10,7 @@ import { wireQuickReview } from './quick-review.ts';
 import { wirePlanner } from './planner.ts';
 import { wirePracticeTarget } from './practice-target.ts';
 import { wireCalendarPreview } from './calendar.ts';
+import { wireCalendarDateComparison } from './calendar-date-comparison.ts';
 import { isHealth } from '../../../packages/shared/src/contracts.ts';
 
 const HEALTH_CHECK_TIMEOUT_MS = 8_000;
@@ -152,6 +153,7 @@ const planner = wirePlanner(focusTimer.prepareDuration);
 const { show: showCalendar, currentCanvasWeekExclusions } = wireCalendarPreview(
   planner.prepareCalendarDeadline, planner.showSavedFileDeadlineCounts,
   planner.avoidCalendarEvent, planner.clearCalendarConflict, planner.avoidWeeklyCalendarEvent);
+const showCalendarDateComparison = wireCalendarDateComparison();
 const showQuickReview = wireQuickReview();
 const showPracticeTarget = wirePracticeTarget();
 const showCanvas = wireCanvasConnection();
@@ -209,6 +211,7 @@ async function ownerAccess() {
     showServiceOwner(signedIn);
     planner.show(signedIn);
     showCalendar(signedIn);
+    showCalendarDateComparison(signedIn);
     focusTimer.show(signedIn);
     showQuickReview(signedIn);
     showPracticeTarget(signedIn);
