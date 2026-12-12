@@ -1156,12 +1156,13 @@ function wireManualDeadlineCalendar(panel: HTMLElement) {
 
 function wireManualPlannerCopy(panel: HTMLElement) {
   const prepare = panel.querySelector<HTMLButtonElement>('#manual-planner-copy-prepare');
+  const includeSubjects = panel.querySelector<HTMLInputElement>('#manual-planner-copy-subjects');
   const cancel = panel.querySelector<HTMLButtonElement>('#manual-planner-copy-cancel');
   const download = panel.querySelector<HTMLAnchorElement>('#manual-planner-copy-download');
   const status = panel.querySelector<HTMLElement>('#manual-planner-copy-status');
   const preview = panel.querySelector<HTMLDetailsElement>('#manual-planner-copy-preview');
   const details = wirePlannerCopyDetails(panel, 'manual-planner-copy');
-  if (!prepare || !cancel || !download || !status || !preview || !details) return (_store: PlannerStore | null) => {};
+  if (!prepare || !cancel || !download || !status || !preview || !details || !includeSubjects) return (_store: PlannerStore | null) => {};
 
   let store: PlannerStore | null = null;
   let generation = 0;
@@ -1182,9 +1183,10 @@ function wireManualPlannerCopy(panel: HTMLElement) {
     preview.hidden = true;
     preview.open = false;
     details.clear();
-    prepare.disabled = !store;
+    prepare.disabled = includeSubjects.disabled = !store;
     status.textContent = '';
   };
+  includeSubjects.addEventListener('change', clear);
   preview.addEventListener('toggle', () => {
     if (inspection && preview.open && !preview.closest('[hidden], [inert]')) details.draw(inspection);
     else details.clear();
@@ -1198,7 +1200,8 @@ function wireManualPlannerCopy(panel: HTMLElement) {
     cancel.hidden = false;
     status.textContent = 'Reading the saved manual planner on this browser…';
     try {
-      const copy = await store.prepareManualCopy();
+      const choice = includeSubjects.checked;
+      const copy = await store.prepareManualCopy(choice);
       if (current !== generation || panel.hidden) return;
       const bytes = new TextEncoder().encode(copy.json);
       inspection = inspectManualPlannerCopy(bytes);
@@ -1210,6 +1213,7 @@ function wireManualPlannerCopy(panel: HTMLElement) {
       preview.hidden = false;
       status.textContent = `Prepared ${copy.deadlines} manual deadline(s), ${copy.blocks} study block(s) and ` +
         (copy.hasPreferredHours ? 'saved preferred hours.' : 'no saved preferred hours.') +
+        (copy.savedSubjectCount === undefined ? '' : ` Included separately saved subject names: ${copy.savedSubjectCount}.`) +
         ' Review the contents, download the prepared copy, or discard it. Later edits will not change this copy.';
     } catch {
       if (current !== generation || panel.hidden) return;
@@ -1233,7 +1237,7 @@ function wireManualPlannerCopy(panel: HTMLElement) {
     if (!objectUrl || panel.hidden || !store) event.preventDefault();
   });
   window.addEventListener('pagehide', clear);
-  return (next: PlannerStore | null) => { store = next; clear(); };
+  return (next: PlannerStore | null) => { store = next; includeSubjects.checked = false; clear(); };
 }
 
 type AppendCopyDeadlines = (rows: readonly DraftDetails[], mayWrite: () => boolean) => Promise<string>;
@@ -1257,6 +1261,13 @@ function wirePlannerCopyDetails(
   const moreDeadlines = panel.querySelector<HTMLElement>(`#${prefix}-more-deadlines`);
   const moreBlocks = panel.querySelector<HTMLElement>(`#${prefix}-more-blocks`);
   if (!hours || !deadlines || !blocks || !moreDeadlines || !moreBlocks) return null;
+
+  const subjects = document.createElement('section');
+  const subjectSummary = document.createElement('p');
+  const subjectNames = document.createElement('ul');
+  subjects.append(subjectSummary, subjectNames);
+  subjects.hidden = true;
+  hours.after(subjects);
 
   const range = (count: number, shown: number, noun: string, offset: number) => {
     if (!count) return '';
@@ -1287,6 +1298,9 @@ function wirePlannerCopyDetails(
     drawDeadlines,
     clear() {
       hours.textContent = '';
+      subjects.hidden = true;
+      subjectNames.replaceChildren();
+      subjectSummary.textContent = '';
       moreDeadlines.textContent = '';
       moreBlocks.textContent = '';
       deadlines.replaceChildren();
@@ -1294,6 +1308,10 @@ function wirePlannerCopyDetails(
     },
     draw(copy: ManualPlannerInspection, offset?: number, blockOffset = offset) {
       drawDeadlines(copy, offset);
+      const names = copy.savedSubjectNames;
+      subjects.hidden = names === undefined;
+      subjectSummary.textContent = names ? `Separately saved subject names in the file: ${names.length}.` : '';
+      subjectNames.replaceChildren(...renderPlannerCopyRows(names ?? []));
       hours.textContent = copy.preferredStudyHours
         ? `Preferred study hours in the file: ${copy.preferredStudyHours.start}–${copy.preferredStudyHours.end}.`
         : 'No preferred study hours in the file.';
@@ -1628,10 +1646,11 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
   return clear;
 }
 
-type ConfirmLocalRestore = (bytes: Uint8Array) => Promise<'blocked' | 'occupied' | 'restored' | 'failed' | 'stale'>;
+type ConfirmLocalRestore = (bytes: Uint8Array, includesSubjects: boolean) => Promise<'blocked' | 'occupied' | 'restored' | 'failed' | 'stale'>;
 
 function wireManualPlannerRestore(
-  panel: HTMLElement, restore: ConfirmLocalRestore, checkDestination: () => Promise<ManualRestoreDestination | null>,
+  panel: HTMLElement, restore: ConfirmLocalRestore,
+  checkDestination: (includesSubjects: boolean) => Promise<ManualRestoreDestination | null>,
 ) {
   const chooser = panel.querySelector<HTMLInputElement>('#manual-planner-restore-file');
   const review = panel.querySelector<HTMLElement>('#manual-planner-restore-review');
@@ -1740,7 +1759,7 @@ function wireManualPlannerRestore(
       const first = pages.page(0);
       if (!first) throw new Error('Invalid restore review');
       const { copy } = first;
-      if (!copy.deadlineCount && !copy.blockCount && !copy.preferredStudyHours) {
+      if (!copy.deadlineCount && !copy.blockCount && !copy.preferredStudyHours && !copy.savedSubjectNames?.length) {
         status.textContent = 'This copy contains no saved manual planner records to restore.';
         return;
       }
@@ -1750,6 +1769,7 @@ function wireManualPlannerRestore(
       review.hidden = false;
       status.textContent = `Review: ${copy.deadlineCount} deadline(s), ${copy.blockCount} study block(s), and ` +
         (copy.preferredStudyHours ? 'saved preferred hours. ' : 'no saved preferred hours. ') +
+        (copy.savedSubjectNames ? `Separately saved subject names: ${copy.savedSubjectNames.length}. ` : '') +
         'Nothing is restored unless you confirm.';
       if (document.activeElement === chooser) cancel.focus();
     } catch {
@@ -1765,7 +1785,7 @@ function wireManualPlannerRestore(
     destinationCheck = token;
     check.setAttribute('aria-disabled', 'true');
     checkStatus.textContent = 'Checking this browser planner…';
-    const result = await checkDestination();
+    const result = await checkDestination(reviewed.copy.savedSubjectNames !== undefined);
     if (destinationCheck !== token || review.hidden || panel.hidden || sending) return;
     clearCheck();
     if (document.visibilityState !== 'visible') return;
@@ -1800,7 +1820,7 @@ function wireManualPlannerRestore(
     details.clear();
     status.textContent = 'Checking that this browser planner is empty…';
     if (handoff) status.focus();
-    const outcome = await restore(snapshot.bytes);
+    const outcome = await restore(snapshot.bytes, snapshot.copy.savedSubjectNames !== undefined);
     if (panel.hidden || attempt !== generation) return;
     if (outcome === 'blocked') {
       sending = false;
@@ -1813,13 +1833,16 @@ function wireManualPlannerRestore(
     }
     clear();
     if (outcome === 'restored') {
-      status.textContent = 'Reviewed manual planner copy restored in this browser only.';
+      status.textContent = snapshot.copy.savedSubjectNames?.length ?
+        'Reviewed manual planner copy restored in this browser only. Open Saved subject names in Subjects to use the restored names.' :
+        'Reviewed manual planner copy restored in this browser only.';
       deadlinesLink.hidden = !snapshot.copy.deadlineCount;
       blocksLink.hidden = !snapshot.copy.blockCount;
       hoursLink.hidden = !snapshot.copy.preferredStudyHours;
       links.hidden = deadlinesLink.hidden && blocksLink.hidden && hoursLink.hidden;
     } else if (outcome === 'occupied') status.textContent = 'This browser planner already has saved data. Nothing was restored.';
     else if (outcome === 'failed') status.textContent = 'Could not finish local restore. Nothing was restored.';
+    else status.textContent = 'The restore review is no longer current. Nothing was restored.';
   });
   window.addEventListener('pagehide', clear);
   return clear;
@@ -3031,12 +3054,12 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
           'The Preferred study hours form is unavailable. Nothing was changed.';
   });
 
-  const clearRestore = wireManualPlannerRestore(panel, async bytes => {
+  const clearRestore = wireManualPlannerRestore(panel, async (bytes, includesSubjects) => {
     if (panel.hidden) return 'stale';
     if (!store || opening || busy || !agendaTasksReady || fieldset.disabled || !studyHours?.restoreReady() ||
       !studyBlocks?.restoreReady() || editing || snoozing !== null || cleanupReview || renameReview ||
       titleInput.value !== '' || subjectInput.value !== '' || due.value !== defaultDraftDay || due.validity.badInput ||
-      studyHours.dirty() || studyBlocks.dirty()) return 'blocked';
+      studyHours.dirty() || studyBlocks.dirty() || (includesSubjects && !subjectShelf?.canRestore())) return 'blocked';
     const attempt = session;
     busy = true;
     fieldset.disabled = true;
@@ -3044,12 +3067,14 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
     studyBlocks.lockRestore(true);
     updateCleanupControls();
     try {
-      const result = await store.restoreManualCopy(bytes);
+      const result = await store.restoreManualCopy(bytes, () => attempt === session && !panel.hidden &&
+        (!includesSubjects || subjectShelf?.canRestore() === true));
       if (attempt !== session) return 'stale';
-      if (result.kind !== 'restored') return result.kind === 'occupied' ? 'occupied' : 'failed';
+      if (result.kind !== 'restored') return result.kind === 'empty' ? 'failed' : result.kind;
       tasks = result.copy.deadlines;
       studyHours.acceptRestore(result.copy.preferredStudyHours);
       studyBlocks.acceptSavedBlocks(result.copy.studyBlocks);
+      if (result.copy.version === 2 && result.copy.savedSubjects.length) subjectShelf?.acceptRestored(result.copy.savedSubjects);
       draw();
       return 'restored';
     } catch { return attempt === session ? 'failed' : 'stale'; }
@@ -3062,11 +3087,11 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
         updateCleanupControls();
       }
     }
-  }, async () => {
+  }, async includesSubjects => {
     if (panel.hidden || !store || opening) return null;
     const attempt = session;
     try {
-      const destination = await store.checkManualRestoreDestination();
+      const destination = await store.checkManualRestoreDestination(includesSubjects);
       return attempt === session && !panel.hidden ? destination : null;
     } catch { return null; }
   });

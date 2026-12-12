@@ -282,7 +282,7 @@ export function wireSubjectShelf(panel: HTMLElement, store: () => ShelfStore | n
   shelf.id = 'subject-shelf';
   shelf.setAttribute('aria-label', 'Saved subject names');
   const help = document.createElement('p');
-  help.textContent = 'Names are saved only in this browser on this device, not in the desktop archive or planner backup. ' +
+  help.textContent = 'Names stay in this browser unless you explicitly include them in a local planner copy. They are not part of the desktop archive. ' +
     'Forgetting a name here does not remove subjects or deadlines. Close and reopen to see changes from other tabs.';
   const form = document.createElement('form');
   form.setAttribute('aria-label', 'Save a subject name');
@@ -466,5 +466,17 @@ export function wireSubjectShelf(panel: HTMLElement, store: () => ShelfStore | n
   });
   reset();
   window.addEventListener('pagehide', reset);
-  return { reset, refreshDeadlineNames, show: () => { toggle.hidden = false; } };
+  return {
+    reset, refreshDeadlineNames, show: () => { toggle.hidden = false; },
+    canRestore: () => !busy && input.value === '',
+    acceptRestored(subjects: SavedSubject[]) {
+      if (shelf.hidden) return;
+      generation++;
+      names = subjects;
+      render();
+      form.hidden = false;
+      refreshDeadlineNames();
+      status.textContent = 'Subject names restored on this browser.';
+    },
+  };
 }

@@ -418,7 +418,7 @@ function exportArray<T extends { id: string }>(input: unknown, limit: number, co
   return rows;
 }
 
-function normalizeManualPlannerCopy(drafts: unknown, blocks: unknown, hours: unknown) {
+function normalizeManualPlannerCopy(drafts: unknown, blocks: unknown, hours: unknown, names?: unknown) {
   try {
     const deadlines = exportArray(drafts, MAX_DRAFTS, (row): DraftTask => {
       const completed = exportField(row, 'completed');
@@ -444,7 +444,12 @@ function normalizeManualPlannerCopy(drafts: unknown, blocks: unknown, hours: unk
       return block;
     });
     const preferredStudyHours = hours === undefined ? null : exportHours(hours);
-    return { kind: 'symind-manual-planner-copy', version: 1, deadlines, studyBlocks, preferredStudyHours } as const;
+    const common = { kind: 'symind-manual-planner-copy', version: names === undefined ? 1 : 2, deadlines, studyBlocks,
+      preferredStudyHours } as const;
+    if (names === undefined) return { ...common, version: 1 } as const;
+    const savedSubjects = checkedSavedSubjects(exportArray(names, MAX_SAVED_SUBJECTS,
+      row => ({ id: exportId(row), name: exportString(row, 'name', MAX_SAVED_SUBJECT_NAME) })));
+    return { ...common, version: 2, savedSubjects } as const;
   } catch { throw new Error(invalidPlannerCopy); }
 }
 
@@ -454,10 +459,11 @@ function encodeManualPlannerCopy(copy: ReturnType<typeof normalizeManualPlannerC
   return json;
 }
 
-function plannerCopyFromKeys(drafts: unknown, blocks: unknown, hours: unknown) {
-  const copy = normalizeManualPlannerCopy(drafts, blocks, hours);
+function plannerCopyFromKeys(drafts: unknown, blocks: unknown, hours: unknown, names?: unknown) {
+  const copy = normalizeManualPlannerCopy(drafts, blocks, hours, names);
   return { json: encodeManualPlannerCopy(copy), deadlines: copy.deadlines.length, blocks: copy.studyBlocks.length,
-    hasPreferredHours: copy.preferredStudyHours !== null };
+    hasPreferredHours: copy.preferredStudyHours !== null,
+    ...(copy.version === 2 ? { savedSubjectCount: copy.savedSubjects.length } : {}) };
 }
 
 function decodeManualPlannerCopy(bytes: Uint8Array) {
@@ -466,13 +472,14 @@ function decodeManualPlannerCopy(bytes: Uint8Array) {
   try {
     const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
     const row: unknown = JSON.parse(text);
-    if (exportField(row, 'kind') !== 'symind-manual-planner-copy' || exportField(row, 'version') !== 1) {
+    const version = exportField(row, 'version');
+    if (exportField(row, 'kind') !== 'symind-manual-planner-copy' || (version !== 1 && version !== 2)) {
       throw new Error(invalidFile);
     }
     const hours = exportField(row, 'preferredStudyHours');
     const copy = normalizeManualPlannerCopy(exportField(row, 'deadlines'), exportField(row, 'studyBlocks'),
-      hours === null ? undefined : hours);
-    // This field order, whitespace and escaping are from the v1 writer. Exact
+      hours === null ? undefined : hours, version === 2 ? exportField(row, 'savedSubjects') : undefined);
+    // Field order, whitespace and escaping are from the matching writer. Exact
     // round trip also rejects extra keys, duplicate keys and edited files.
     if (encodeManualPlannerCopy(copy) !== text) throw new Error(invalidFile);
     return copy;
@@ -490,6 +497,7 @@ function plannerCopyPreview(copy: ReturnType<typeof decodeManualPlannerCopy>, of
       ({ title, subject, dueDate, completed, snoozedUntil })),
     blocks: copy.studyBlocks.slice(offset, end).map(({ title, day, start, end }) => ({ title, day, start, end })),
     preferredStudyHours: copy.preferredStudyHours ? { ...copy.preferredStudyHours } : null,
+    ...(copy.version === 2 ? { savedSubjectNames: copy.savedSubjects.map(({ name }) => name) } : {}),
   };
 }
 
@@ -551,21 +559,21 @@ function prepareStudyWeekBatch(
 }
 
 export type ManualRestoreDestination = { kind: 'empty' | 'occupied'; checkedAt: number };
-const countManualPlannerKeys = (table: IDBObjectStore) =>
-  ['drafts', studyBlocksKey, studyHoursKey].map(key => table.count(key));
+const countManualPlannerKeys = (table: IDBObjectStore, includesSubjects: boolean) =>
+  ['drafts', studyBlocksKey, studyHoursKey, ...(includesSubjects ? [subjectShelfKey] : [])].map(key => table.count(key));
 
 type ManualPlannerRestore =
   | { kind: 'empty' }
-  | { kind: 'occupied' }
+  | { kind: 'occupied' | 'stale' }
   | { kind: 'restored'; copy: ReturnType<typeof decodeManualPlannerCopy> };
 
 export function openDraftStore(factory: IDBFactory): Promise<{
   read: () => Promise<DraftTask[]>;
   readSavedSubjects: () => Promise<SavedSubject[]>;
   changeSavedSubjects: (change: SubjectShelfMutation, mayWrite: () => boolean) => Promise<SubjectShelfResult>;
-  prepareManualCopy: () => Promise<ReturnType<typeof plannerCopyFromKeys>>;
-  checkManualRestoreDestination: () => Promise<ManualRestoreDestination>;
-  restoreManualCopy: (bytes: Uint8Array) => Promise<ManualPlannerRestore>;
+  prepareManualCopy: (includeSubjects?: boolean) => Promise<ReturnType<typeof plannerCopyFromKeys>>;
+  checkManualRestoreDestination: (includesSubjects?: boolean) => Promise<ManualRestoreDestination>;
+  restoreManualCopy: (bytes: Uint8Array, mayWrite?: () => boolean) => Promise<ManualPlannerRestore>;
   readStudyBlocks: () => Promise<StudyBlock[]>;
   updateStudyBlocks: (change: StudyBlockChange) => Promise<StudyBlock[]>;
   copyStudyBlock: (review: ReviewedStudyBlockCopy, mayWrite: () => boolean) => Promise<StudyBlock[]>;
@@ -727,24 +735,28 @@ export function openDraftStore(factory: IDBFactory): Promise<{
           }
         });
       }
-      function prepareManualCopy(): Promise<ReturnType<typeof plannerCopyFromKeys>> {
+      function prepareManualCopy(includeSubjects = false): Promise<ReturnType<typeof plannerCopyFromKeys>> {
         return new Promise((finish, fail) => {
           const tx = db.transaction('planner', 'readonly');
           const table = tx.objectStore('planner');
           const drafts = table.get('drafts');
           const blocks = table.get(studyBlocksKey);
           const hours = table.get(studyHoursKey);
+          const names = includeSubjects ? table.openCursor(subjectShelfKey) : null;
           tx.onabort = () => fail(new Error(invalidPlannerCopy));
           tx.oncomplete = () => {
-            try { finish(plannerCopyFromKeys(drafts.result, blocks.result, hours.result)); }
+            try {
+              finish(plannerCopyFromKeys(drafts.result, blocks.result, hours.result,
+                names ? names.result ? checkedSavedSubjects(names.result.value) : [] : undefined));
+            }
             catch { fail(new Error(invalidPlannerCopy)); }
           };
         });
       }
-      function checkManualRestoreDestination(): Promise<ManualRestoreDestination> {
+      function checkManualRestoreDestination(includesSubjects = false): Promise<ManualRestoreDestination> {
         return new Promise((finish, fail) => {
           const tx = db.transaction('planner', 'readonly');
-          const checks = countManualPlannerKeys(tx.objectStore('planner'));
+          const checks = countManualPlannerKeys(tx.objectStore('planner'), includesSubjects);
           tx.onabort = () => fail(new Error('Could not check browser planner storage.'));
           tx.oncomplete = () => finish({
             kind: checks.some(check => check.result !== 0) ? 'occupied' : 'empty',
@@ -752,15 +764,18 @@ export function openDraftStore(factory: IDBFactory): Promise<{
           });
         });
       }
-      async function restoreManualCopy(bytes: Uint8Array): Promise<ManualPlannerRestore> {
+      async function restoreManualCopy(bytes: Uint8Array, mayWrite = () => true): Promise<ManualPlannerRestore> {
         // Decode before opening the transaction. Nothing can write an unreviewed
         // field or use a mutable byte buffer after this synchronous decode.
         const copy = decodeManualPlannerCopy(bytes);
-        if (!copy.deadlines.length && !copy.studyBlocks.length && !copy.preferredStudyHours) return { kind: 'empty' };
+        const subjects = copy.version === 2 ? copy.savedSubjects : null;
+        if (!copy.deadlines.length && !copy.studyBlocks.length && !copy.preferredStudyHours && !subjects?.length) {
+          return { kind: 'empty' };
+        }
         return new Promise((finish, fail) => {
           const tx = db.transaction('planner', 'readwrite');
           const table = tx.objectStore('planner');
-          const checks = countManualPlannerKeys(table);
+          const checks = countManualPlannerKeys(table, subjects !== null);
           let remaining = checks.length;
           let outcome: ManualPlannerRestore = { kind: 'occupied' };
           tx.onabort = () => fail(new Error('Could not finish local restore. Nothing was restored.'));
@@ -770,9 +785,11 @@ export function openDraftStore(factory: IDBFactory): Promise<{
               remaining--;
               if (remaining !== 0 || checks.some(check => check.result !== 0)) return;
               try {
+                if (!mayWrite()) { outcome = { kind: 'stale' }; return; }
                 if (copy.deadlines.length) table.add(copy.deadlines, 'drafts');
                 if (copy.studyBlocks.length) table.add(copy.studyBlocks, studyBlocksKey);
                 if (copy.preferredStudyHours) table.add(copy.preferredStudyHours, studyHoursKey);
+                if (subjects?.length) table.add(subjects, subjectShelfKey);
                 outcome = { kind: 'restored', copy };
               } catch { tx.abort(); }
             };
