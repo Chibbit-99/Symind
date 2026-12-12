@@ -81,3 +81,26 @@ Status `1` means an input was rejected or could not be read. Only a match
 prints a verified count. The check never opens an SQLite archive or changes
 either file. It does not authenticate the files or verify search; test search
 separately in the trial archive before relying on it.
+
+## Check a large SQLite recovery directly
+
+For archives too large for portable JSON, compare the original detached
+backup to a detached backup made from the separate SQLite recovery:
+
+```text
+node scripts/study-archive.mjs verify-recovery-sqlite "/absolute/private/backup.sqlite" "/absolute/private/recovered-backup.sqlite"
+```
+
+Use the existing \`backup\` command to make the recovered copy. Never point
+this check at either running archive. Both inputs must pass the detached
+backup check above (up to 512 MiB and 25,000 notes each, no links or sidecars).
+The command rejects using the same file twice and never restores, repairs,
+or writes either input. Neither file should change while being checked.
+
+Exit status `0` means the recoverable note records match, including each exact
+ID, title, text, timestamp and revision. The result does not depend on physical
+row order or layout. Status `2` means both inputs were valid but their note
+records differ. Status `1` means an input was rejected or could not be read.
+Only a match prints a verified note count. No note text, digest or input path
+is printed. This is not an authenticity check or proof of search; reopen the
+trial recovery separately and test search before relying on it.

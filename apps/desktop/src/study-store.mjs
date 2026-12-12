@@ -252,8 +252,8 @@ function canonicalNotesSql() {
   } finally { canonical.close(); }
 }
 
-// Detached backup check only. Never use immutable mode for an active archive or restore.
-export function verifyStudyBackup(file, expectedIdentity = undefined) {
+// Immutable mode is only for detached backups, never a live archive or restore.
+export function verifyStudyBackup(file, expectedIdentity, visit = () => {}) {
   try {
     if (typeof file !== 'string' || !isAbsolute(file) ||
       (process.platform === 'win32' && (!/^[A-Za-z]:[\\/]/.test(file) || file.slice(2).includes(':')))) {
@@ -288,7 +288,7 @@ export function verifyStudyBackup(file, expectedIdentity = undefined) {
         let notes = 0;
         for (const row of rows) {
           if (++notes > maxVerifiedBackupNotes) throw new Error('Backup exceeds the verification note limit.');
-          archiveNote(row);
+          visit(archiveNote(row));
         }
         return notes;
       }, uri);

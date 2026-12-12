@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { lstatSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { desktopArchivePath } from '../apps/desktop/src/archive-path.mjs';
 import { archiveFileOperation, isArchiveCommand, portablePreflight, readExport } from '../apps/desktop/src/archive-files.mjs';
@@ -10,6 +12,7 @@ const usage = `Symind local archive tools (Node.js 24)
   node scripts/study-archive.mjs verify-json <notes.json>
   node scripts/study-archive.mjs compare-json <older-notes.json> <newer-notes.json>
   node scripts/study-archive.mjs verify-recovery-json <original-notes.json> <recovered-notes.json>
+  node scripts/study-archive.mjs verify-recovery-sqlite <original-backup.sqlite> <recovered-backup.sqlite>
   node scripts/study-archive.mjs export <archive.sqlite> <new-notes.json>
   node scripts/study-archive.mjs restore-sqlite <backup.sqlite> <new-archive.sqlite>
   node scripts/study-archive.mjs restore-json <notes.json> <new-archive.sqlite>
@@ -43,6 +46,29 @@ function comparePortableNotes(older, newer) {
   return { added, removed: previous.size, changed, unchanged };
 }
 
+function backupFingerprint(path, identity) {
+  // Store only a fixed-size hash per validated note, not its text. Sorting
+  // by exact ID makes this independent of SQLite row order and layout.
+  const records = new Map();
+  const count = verifyStudyBackup(path, identity, note => {
+    records.set(note.id, createHash('sha256').update(JSON.stringify(note)).digest());
+  });
+  const hash = createHash('sha256');
+  for (const id of [...records.keys()].sort()) hash.update(records.get(id));
+  return { count, digest: hash.digest('hex') };
+}
+
+function compareRecoveredStudyBackups(original, recovered) {
+  const a = lstatSync(original, { bigint: true });
+  const b = lstatSync(recovered, { bigint: true });
+  if (a.dev === b.dev && a.ino === b.ino) throw new Error('Choose two separate backup files.');
+  // Bind each checked file to its observed identity. The shared verifier
+  // rejects nonordinary files, invalid identities and changing inputs.
+  const left = backupFingerprint(original, a);
+  const right = backupFingerprint(recovered, b);
+  return left.count === right.count && left.digest === right.digest ? left.count : null;
+}
+
 function main(args) {
   if (!args.length || (args.length === 1 && args[0] === '--help')) {
     console.log(usage);
@@ -57,6 +83,22 @@ function main(args) {
     if (args.length !== 2) throw new Error('Provide exactly one absolute detached backup path.');
     const count = verifyStudyBackup(input);
     console.log(`SQLite backup verified: ${count} recoverable note(s). No restore was performed.`);
+    return;
+  }
+  if (command === 'verify-recovery-sqlite') {
+    let count;
+    try {
+      if (args.length !== 3 || !localPortablePath(input) || !localPortablePath(output)) throw new Error();
+      count = compareRecoveredStudyBackups(input, output);
+    } catch {
+      throw new Error('Could not compare two separate detached Symind SQLite backups.');
+    }
+    if (count === null) {
+      console.error('Symind archive: Recovered SQLite note records differ.');
+      process.exitCode = 2;
+    } else {
+      console.log(`Recovered SQLite note records match. Verified ${count} note(s). No files changed.`);
+    }
     return;
   }
   if (command === 'verify-json') {
