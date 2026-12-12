@@ -19,7 +19,7 @@ function label(time: CalendarTime): string {
 
 function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd' | 'explicitNamedEnd' | 'allDayLastDate'>)[],
   use?: (control: HTMLButtonElement, item: ImportedItem) => void, showPreviewEnd = false,
-  avoid?: (control: HTMLButtonElement, item: typeof items[number], target: 'slot' | 'week') => void): DocumentFragment {
+  avoid?: (control: HTMLButtonElement, item: typeof items[number], target: 'slot' | 'week' | 'canvas-week') => void): DocumentFragment {
   const rows = document.createDocumentFragment();
   for (const item of items) {
     const li = document.createElement('li');
@@ -69,11 +69,13 @@ function render(items: (ImportedItem & Pick<CalendarPreviewItem, 'explicitUtcEnd
       const choices = allDay ? [['week', 'Avoid all-day dates in weekly preview']] as const :
         timed && item.explicitNamedEnd ? [['week', 'Avoid in weekly preview']] as const :
         timed ? [['slot', 'Avoid in study slots'], ['week', 'Avoid in weekly preview']] as const : [];
-      for (const [target, label] of choices) {
+      const canvasChoice = ['canvas-week', 'Set aside for Canvas week'] as const;
+      for (const [target, label] of allDay || timed ? [...choices, canvasChoice] : choices) {
         const action = document.createElement('button');
         action.type = 'button';
         action.textContent = label;
         action.setAttribute('aria-label', `${label}: ${item.title}`);
+        if (target === 'canvas-week') action.setAttribute('aria-pressed', 'false');
         action.addEventListener('click', event => {
           if (target === 'slot' || event.isTrusted) avoid(action, item, target);
         });
@@ -429,7 +431,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
   if (!section || !input || !status || !list || !save || !clear || !compare || !comparison || !remove || !review || !confirmRemoval ||
     !cancelRemoval || !savedMeta || !savedItems || !storageStatus || !reviewSaved ||
     !retention || !retentionDates || !useRange || !first || !last || !reviewRange || !retentionStatus) {
-    return (_visible: boolean) => {};
+    return { show: (_visible: boolean) => {}, currentCanvasWeekExclusion: (_now: Date) => null };
   }
 
   const findTools = document.createElement('div');
@@ -474,7 +476,22 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     for (const marker of list.querySelectorAll('[data-calendar-retention]')) marker.remove();
     closeComparison();
   };
+  type CanvasSelection = { control: HTMLButtonElement; exclusion: ReviewedCalendarExclusion };
+  let canvasSelection: CanvasSelection | null = null;
+  const setCanvasSelection = (next: CanvasSelection | null) => {
+    if (canvasSelection === next) return;
+    canvasSelection?.control.setAttribute('aria-pressed', 'false');
+    canvasSelection = next;
+    next?.control.setAttribute('aria-pressed', 'true');
+    document.dispatchEvent(new Event('symind-canvas-week-calendar'));
+  };
+  const currentCanvasWeekExclusion = (now: Date) =>
+    canvasSelection?.exclusion.isCurrent(now) ? canvasSelection.exclusion : null;
+  document.addEventListener('focusin', () => {
+    if (canvasSelection && !currentCanvasWeekExclusion(new Date())) setCanvasSelection(null);
+  });
   const resetPreview = () => {
+    setCanvasSelection(null);
     clearRangeReview();
     useRange.checked = false;
     first.value = last.value = '';
@@ -843,6 +860,18 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
         const identity = weeklyIdentities.get(control) ?? {};
         weeklyIdentities.set(control, identity);
         const exclusion = allDay ?? interval;
+        if (target === 'canvas-week') {
+          if (canvasSelection?.control === control) {
+            setCanvasSelection(null);
+            status.textContent = 'Temporary calendar time removed from Canvas week. Nothing was saved.';
+          } else if (exclusion && isCurrent(new Date())) {
+            setCanvasSelection({ control, exclusion: { interval: exclusion, isCurrent, source: weeklySource, identity } });
+            status.textContent = 'One temporary calendar time is ready for Canvas week. Nothing was saved.';
+          } else {
+            status.textContent = 'This time is no longer current. Nothing was set aside or saved.';
+          }
+          return;
+        }
         if (!exclusion || !avoidWeekly({ interval: exclusion, isCurrent, source: weeklySource, identity })) {
           status.textContent = 'Could not add this time. The weekly preview keeps up to two exclusions. Nothing was saved.';
         }
@@ -1014,7 +1043,7 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
       'The saved calendar changed in another tab. This tab did not remove anything.');
   });
 
-  return (visible: boolean) => {
+  const show = (visible: boolean) => {
     section.hidden = !visible;
     closeTimedReview();
     agenda?.show(visible);
@@ -1036,4 +1065,5 @@ export function wireCalendarPreview(prepare: PrepareCalendarDeadline, receiveCou
     controls();
     if (visible) void store(db => db.read(), '');
   };
+  return { show, currentCanvasWeekExclusion };
 }

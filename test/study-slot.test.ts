@@ -710,3 +710,25 @@ test('Canvas week expiry uses a real unambiguous start after DST gaps and folds'
     env: { ...process.env, TZ: 'America/Los_Angeles' }, timeout: 5000,
   });
 });
+
+test('Canvas weekly preview optionally avoids one selected timed interval or all-day span', () => {
+  const now = at('2027-03-12', '08:00:00');
+  const deadlines = [1, 2].map(id => ({ title: 'Same title',
+    due: { kind: 'date' as const, value: '2027-03-15' }, sourceUrl: 'https://example.invalid/' + id }));
+  const busy = [block('09:00', '09:15', '2027-03-12')];
+  const ordinary = previewCanvasStudyWeek(deadlines, hours, busy, now);
+  if (ordinary.kind !== 'plan') assert.fail();
+  assert.equal(ordinary.rows[0]?.slot?.start, '09:15');
+
+  const timed = previewCanvasStudyWeek(deadlines, hours, busy, now, { day: '2027-03-12', start: '09:40', end: '10:30' });
+  if (timed.kind !== 'plan') assert.fail();
+  assert.deepEqual(timed.rows.map(({ slot }) => slot?.start), ['09:15', '10:30']);
+  assert.equal(timed.expiresAt, ordinary.expiresAt);
+  assert.deepEqual(timed.rows.map(({ candidate }) => candidate.href), deadlines.map(({ sourceUrl }) => sourceUrl));
+
+  const allDay = previewCanvasStudyWeek(deadlines, hours, busy, now, { day: '2027-03-12', lastDay: '2027-03-13' });
+  if (allDay.kind !== 'plan') assert.fail();
+  assert.deepEqual(allDay.rows.map(({ slot }) => slot?.day), ['2027-03-14', '2027-03-14']);
+  assert.equal(allDay.expiresAt, at('2027-03-13').getTime());
+  assert.deepEqual(busy, [block('09:00', '09:15', '2027-03-12')]);
+});

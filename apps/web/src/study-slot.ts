@@ -341,6 +341,7 @@ export function canvasWeekCandidates(deadlines: CanvasWeekDeadlines, now: Date):
 
 export function previewCanvasStudyWeek(
   deadlines: CanvasWeekDeadlines, hours: StudyHours, blocks: readonly StudyBlock[], now: Date,
+  exclusion?: WeeklyCalendarConflict,
 ): CanvasWeekPreview {
   const candidates = canvasWeekCandidates(deadlines, now);
   if (candidates.length < 2) return { kind: 'insufficient' };
@@ -354,7 +355,8 @@ export function previewCanvasStudyWeek(
   const afterNow = new Date(now.getTime() + 1);
   const today = localDay(now);
   if (localDay(afterNow) !== today) return { kind: 'unavailable' };
-  const plan = previewManualStudyWeek(tasks, tasks.map(({ id }) => id), hours, blocks, 25, afterNow);
+  const plan = previewManualStudyWeek(tasks, tasks.map(({ id }) => id), hours, blocks, 25, afterNow,
+    '', [], [], exclusion);
   if (!plan || plan.length !== candidates.length) return { kind: 'unavailable' };
   const slots = new Map(plan.map(({ task, slot }) => [task.id, slot]));
   const rows = candidates.map((candidate, index) => ({

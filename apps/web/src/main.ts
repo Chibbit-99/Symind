@@ -149,7 +149,8 @@ const reflectDeskLocation = wireDeskLocation();
 const showServiceOwner = wireServiceState();
 const focusTimer = wireFocusTimer();
 const planner = wirePlanner(focusTimer.prepareDuration);
-const showCalendar = wireCalendarPreview(planner.prepareCalendarDeadline, planner.showSavedFileDeadlineCounts,
+const { show: showCalendar, currentCanvasWeekExclusion } = wireCalendarPreview(
+  planner.prepareCalendarDeadline, planner.showSavedFileDeadlineCounts,
   planner.avoidCalendarEvent, planner.clearCalendarConflict, planner.avoidWeeklyCalendarEvent);
 const showQuickReview = wireQuickReview();
 const showPracticeTarget = wirePracticeTarget();
@@ -158,7 +159,8 @@ const showGoals = wireGoals();
 const { show: showInbox, findVisibleUpdate } = wireInbox(sourceHref => findVisibleDeadline(sourceHref));
 const showActivity = wireCanvasActivity();
 const { show: showCanvasToday, findVisibleDeadline } = wireCanvasToday(planner.prepareCalendarDeadline,
-  findVisibleUpdate, planner.previewCanvasDeadline, planner.prepareCanvasStudyBlock, planner.previewCanvasWeek);
+  findVisibleUpdate, planner.previewCanvasDeadline, planner.prepareCanvasStudyBlock, planner.previewCanvasWeek,
+  currentCanvasWeekExclusion);
 
 async function ownerAccess() {
   const status = document.getElementById('owner-status');

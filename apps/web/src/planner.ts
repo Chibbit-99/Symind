@@ -3143,10 +3143,12 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       return typeof due === 'number' ? previewCanvasTimedStudySlot(agendaHours, agendaBlocks, due, now) :
         previewCanvasDateStudySlot(agendaHours, agendaBlocks, due, now);
     },
-    previewCanvasWeek(deadlines: CanvasToday['deadlines'], now: Date): CanvasWeekPreview {
+    previewCanvasWeek(deadlines: CanvasToday['deadlines'], now: Date,
+      exclusion?: ReviewedCalendarExclusion): CanvasWeekPreview {
       if (panel.hidden || opening || busy || !store || !agendaHours ||
           typeof agendaHours !== 'object' || !agendaBlocks || !canvasBlocksReady) return { kind: 'unavailable' };
-      return previewCanvasStudyWeek(deadlines, agendaHours, agendaBlocks, now);
+      if (exclusion && !exclusion.isCurrent(now)) return { kind: 'unavailable' };
+      return previewCanvasStudyWeek(deadlines, agendaHours, agendaBlocks, now, exclusion?.interval);
     },
     avoidCalendarEvent(interval: TemporaryCalendarConflict) { return slot?.avoidCalendarEvent(interval) ?? false; },
     avoidWeeklyCalendarEvent(exclusion: ReviewedCalendarExclusion) { return manualWeek?.avoidCalendarEvent(exclusion) ?? false; },
