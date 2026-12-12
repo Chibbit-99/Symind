@@ -270,7 +270,8 @@ try {
         .getByRole('link', { name: 'View inbox', exact: true });
       for (const [width, size, font] of [[320, 100, ''], [390, 100, ''], [320, 200, 'DejaVu Sans'], [390, 200, 'DejaVu Sans']]) {
         await layoutAt(width, size, font);
-        await inboxAction.scrollIntoViewIfNeeded();
+        // Center even if Chromium considers the subpixel-clipped edge already visible.
+        await inboxAction.evaluate(link => link.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' }));
         const touch = await inboxAction.evaluate(link => {
           const r = link.getBoundingClientRect();
           const heading = link.parentElement.querySelector('h2').getBoundingClientRect();
@@ -281,6 +282,7 @@ try {
           const x = r.left + r.width / 2, y = r.top + 2;
           return { x, y, height: r.height, fullWidth: document.documentElement.scrollWidth <= innerWidth,
             separated: (r.left >= heading.right || r.top >= heading.bottom) && r.bottom <= cardTop,
+            bottom: r.bottom, viewportHeight: innerHeight,
             visible: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight,
             textFits: text.length > 0 && text.every(part => part.left >= r.left - 1 && part.right <= r.right + 1 &&
               part.top >= r.top - 1 && part.bottom <= r.bottom + 1),
