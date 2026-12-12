@@ -197,10 +197,13 @@ try {
     for (const [width, height, zoom] of [[1360, 900, 100], [851, 380, 100], [851, 380, 200], [850, 780, 100], [320, 780, 100], [320, 780, 200]]) {
       await page.setViewportSize({ width, height });
       await page.evaluate(size => { document.documentElement.style.fontSize = `${size}%`; }, zoom);
+      const ownerPlacement = width > 850 ? '.desk-rail > .desk-owner' : '.desk-layout > .desk-owner';
+      await page.locator(ownerPlacement).waitFor();
+      assert.equal(await page.locator('.desk-owner').count(), 1);
       const measure = await rail.evaluate(element => {
         const card = element.getBoundingClientRect();
         const meter = element.querySelector('progress').getBoundingClientRect();
-        const owner = element.nextElementSibling.getBoundingClientRect();
+        const owner = document.querySelector('.desk-owner').getBoundingClientRect();
         const frame = element.parentElement;
         const styles = getComputedStyle(element);
         return { width: document.documentElement.scrollWidth, card: [card.x, card.y, card.width, card.height],
