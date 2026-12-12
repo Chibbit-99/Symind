@@ -1,10 +1,20 @@
 // Regular Chrome DOM smoke only; cannot grant the toolbar activeTab lease.
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import { maxSelectionLinks, maxSelectionText, readSelection } from '../apps/extension/selection.js';
 
 const url = 'https://symind-selection.test/lesson?excluded=fixture';
 const frameUrl = 'https://symind-selection.test/frame';
+const popupUrl = 'https://symind-selection.test/popup.html';
+const source = name => new URL(`../apps/extension/${name}`, import.meta.url);
+const manifest = JSON.parse(await readFile(source('manifest.json'), 'utf8'));
+const popupAssets = new Map(await Promise.all([
+  ['popup.html', 'text/html'], ['popup.css', 'text/css'], ['popup.js', 'text/javascript'], ['selection.js', 'text/javascript'],
+].map(async ([name, contentType]) => [new URL(name, popupUrl).href, {
+  contentType, body: await readFile(source(name), 'utf8'),
+  headers: name.endsWith('.html') ? { 'Content-Security-Policy': manifest.content_security_policy.extension_pages } : {},
+}])));
 const fixture = `
 <!doctype html><meta charset="utf-8"><title>Synthetic selection fixture</title>
 <p id="study">The <strong>synthetic study</strong> passage links to
@@ -35,8 +45,10 @@ const browser = await chromium.launch({ ...launch, headless: true, timeout: 40_0
 });
 try {
   console.log('Chrome DOM smoke launch ready in %d ms; runtime %s.', launchElapsed(), browser.version());
-  const context = await browser.newContext({ serviceWorkers: 'block' });
+  const context = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: true,
+    viewport: { width: 320, height: 720 } });
   const outside = [];
+  const popupRequests = [];
   await context.route('**/*', route => {
     const request = route.request();
     if (request.method() === 'GET' && request.url() === url) return route.fulfill({ contentType: 'text/html', body: fixture });
@@ -44,6 +56,11 @@ try {
       return route.fulfill({ contentType: 'text/html', body: '<p id="frame-selection">Synthetic iframe text</p>' });
     }
     if (request.url() === 'https://symind-selection.test/favicon.ico') return route.fulfill({ status: 404 });
+    const asset = popupAssets.get(request.url());
+    if (asset && request.method() === 'GET') {
+      popupRequests.push(request.url());
+      return route.fulfill(asset);
+    }
     outside.push(request.url());
     return route.abort();
   });
@@ -128,6 +145,75 @@ try {
   assert.deepEqual(await frame.evaluate(readSelection, {
     expectedUrl: frameUrl, textLimit: maxSelectionText, linkLimit: maxSelectionLinks,
   }), { state: 'changed' });
+  const selectedText = 'Synthetic study selection <b>literal</b>\n学習 — second line';
+  await context.addInitScript(({ popup, activeUrl, selectedText }) => {
+    if (location.href !== popup) return;
+    globalThis.captureFixture = { selectedText, injections: 0, revoked: [] };
+    const revoke = URL.revokeObjectURL;
+    URL.revokeObjectURL = value => {
+      globalThis.captureFixture.revoked.push(value);
+      return revoke.call(URL, value);
+    };
+    globalThis.chrome ??= {};
+    Object.assign(globalThis.chrome, {
+      tabs: { query: async () => [{ id: 1, active: true, incognito: false, url: activeUrl }] },
+      scripting: { executeScript: async () => {
+        globalThis.captureFixture.injections++;
+        return [{ frameId: 0, result: { state: 'ready', text: globalThis.captureFixture.selectedText,
+          links: ['https://symind-selection.test/reference'], truncated: false } }];
+      } },
+    });
+  }, { popup: popupUrl, activeUrl: url, selectedText });
+  const popup = await context.newPage();
+  const errors = [];
+  popup.on('pageerror', error => errors.push(error.name));
+  await popup.goto(popupUrl);
+  assert.deepEqual(popupRequests.toSorted(), [...popupAssets.keys()].toSorted());
+  const assetCount = popupRequests.length;
+  await context.setOffline(true);
+  const preview = popup.getByRole('button', { name: 'Preview selection', exact: true });
+  const prepare = popup.getByRole('button', { name: 'Prepare selection text', exact: true });
+  const link = popup.locator('#capture-download');
+  let saved = 0;
+  popup.on('download', () => { saved++; });
+  assert.equal(await popup.evaluate(() => globalThis.captureFixture.injections), 0);
+  assert.equal(await link.getAttribute('href'), null);
+  await preview.press('Enter');
+  await prepare.waitFor();
+  assert.equal(await popup.locator('#text').textContent(), selectedText);
+  assert.match(await popup.locator('#links').textContent(), /symind-selection\.test\/reference/);
+  await prepare.press('Enter');
+  assert.equal(await popup.locator('#capture-status').textContent(), 'Text file ready. Nothing has been downloaded.');
+  assert.equal(await link.evaluate(el => el === document.activeElement), true);
+  const downloadedUrl = await link.getAttribute('href');
+  assert.ok(downloadedUrl?.startsWith('blob:'));
+  assert.equal(saved, 0);
+  const [file] = await Promise.all([popup.waitForEvent('download'), link.press('Enter')]);
+  assert.equal(file.suggestedFilename(), 'symind-selection.txt');
+  assert.deepEqual(await readFile(await file.path()), Buffer.from(selectedText));
+  assert.equal(saved, 1);
+  assert.equal(await popup.evaluate(() => globalThis.captureFixture.injections), 1);
+  await popup.getByRole('button', { name: 'Clear preview', exact: true }).press('Enter');
+  assert.equal(await link.getAttribute('href'), null);
+  assert.equal(await popup.locator('#text').textContent(), '');
+  await preview.press('Enter');
+  await prepare.press('Enter');
+  const replaced = await link.getAttribute('href');
+  await popup.evaluate(() => { globalThis.captureFixture.selectedText = 'Replacement selection'; });
+  await preview.press('Enter');
+  assert.equal(await link.getAttribute('href'), null);
+  await prepare.press('Enter');
+  const closed = await link.getAttribute('href');
+  await popup.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+  assert.equal(await link.getAttribute('href'), null);
+  assert.equal(await popup.locator('#text').textContent(), '');
+  const revocations = await popup.evaluate(() => globalThis.captureFixture.revoked);
+  for (const value of [downloadedUrl, replaced, closed]) {
+    assert.ok(value?.startsWith('blob:') && revocations.includes(value));
+  }
+  assert.equal(saved, 1);
+  assert.equal(popupRequests.length, assetCount);
+  assert.deepEqual(errors, []);
   assert.deepEqual(outside, []);
-  console.log('Chrome DOM smoke passed: bounded selected text, sanitized intersecting links, editable/frame rejection and synthetic-only requests. Toolbar grant not exercised.');
+  console.log('Chrome DOM smoke passed: bounded selected text, sanitized links, editable/frame rejection; exact CSP popup downloaded only visible UTF-8 text on explicit activation, and revoked stale links. Toolbar grant not exercised.');
 } finally { await browser.close(); }

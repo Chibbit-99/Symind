@@ -18,16 +18,19 @@ h2 { font-size: 1rem; }
 p { color: var(--muted); }
 .brand { font-size: .85rem; color: var(--accent); font-weight: 700; }
 .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .9rem; }
-button {
+button, #capture-download {
   font: inherit; font-size: .85rem; font-weight: 650; cursor: pointer;
   min-height: 2.35rem; padding: .35rem .65rem; border-radius: .45rem;
   border: 1px solid var(--stroke); background: var(--card); color: inherit;
 }
 #preview { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 button:disabled { cursor: not-allowed; opacity: .65; }
-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button:focus-visible, #capture-download:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 #status:not(:empty) { margin-block: .8rem; }
 #result { padding: .75rem; border: 1px solid var(--stroke); border-radius: .6rem; background: var(--card); }
 pre { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14rem; overflow: auto; margin: .45rem 0; }
 ul { margin-block: .4rem; padding-inline-start: 1.2rem; overflow-wrap: anywhere; }
 #links-section { margin-top: .65rem; }
+#capture-help { margin-block-start: .75rem; }
+#capture-status:not(:empty) { margin-block-start: .45rem; }
+#capture-download:not([hidden]) { display: inline-flex; align-items: center; }

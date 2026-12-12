@@ -26,6 +26,13 @@
         <p>Query strings and fragments are left out.</p>
         <ul id="links"></ul>
       </div>
+      <p id="capture-help">The download contains only the text shown above, in plaintext.
+        It does not add the listed links or the page address. Keep the file private.</p>
+      <div class="actions">
+        <button id="capture-prepare" type="button" aria-describedby="capture-help" disabled>Prepare selection text</button>
+        <a id="capture-download" download="symind-selection.txt" aria-describedby="capture-help" hidden>Download selection text</a>
+      </div>
+      <p id="capture-status" role="status"></p>
     </section>
   </main>
   <script type="module" src="popup.js"></script>

@@ -16,8 +16,23 @@ export function bindPreview(root, api) {
   const section = root.querySelector('#links-section');
   const links = root.querySelector('#links');
   const status = root.querySelector('#status');
+  const prepare = root.querySelector('#capture-prepare');
+  const download = root.querySelector('#capture-download');
+  const captureStatus = root.querySelector('#capture-status');
   let revision = 0;
+  let rendered = -1;
+  let prepared = null;
+  function clearDownload() {
+    if (prepared) URL.revokeObjectURL(prepared.url);
+    prepared = null;
+    download.removeAttribute('href');
+    download.hidden = true;
+    captureStatus.textContent = '';
+  }
   function wipe() {
+    rendered = -1;
+    clearDownload();
+    prepare.disabled = true;
     status.textContent = '';
     text.textContent = '';
     links.replaceChildren();
@@ -30,6 +45,31 @@ export function bindPreview(root, api) {
     preview.disabled = false;
     wipe();
     preview.focus();
+  });
+  prepare.addEventListener('click', event => {
+    if (!event.isTrusted || prepare.disabled || panel.hidden || rendered !== revision || !text.textContent) return;
+    clearDownload();
+    try {
+      const url = URL.createObjectURL(new Blob([text.textContent], { type: 'text/plain;charset=utf-8' }));
+      prepared = { url, revision };
+      download.href = url;
+      download.hidden = false;
+      captureStatus.textContent = 'Text file ready. Nothing has been downloaded.';
+      download.focus();
+    } catch {
+      clearDownload();
+      captureStatus.textContent = 'Could not prepare the text file. Nothing was downloaded.';
+    }
+  });
+  download.addEventListener('click', event => {
+    if (!event.isTrusted || !prepared || prepared.revision !== revision || rendered !== revision ||
+        panel.hidden || download.hidden || download.getAttribute('href') !== prepared.url) {
+      event.preventDefault();
+    }
+  });
+  root.defaultView?.addEventListener('pagehide', () => {
+    revision++;
+    wipe();
   });
   preview.addEventListener('click', async () => {
     if (preview.disabled) return;
@@ -46,6 +86,8 @@ export function bindPreview(root, api) {
       return;
     }
     text.textContent = item.text;
+    rendered = request;
+    prepare.disabled = false;
     for (const value of item.links) {
       const link = root.createElement('li');
       link.textContent = value;

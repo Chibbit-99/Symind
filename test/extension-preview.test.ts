@@ -87,7 +87,10 @@ class MockControl {
   hidden = false;
   disabled = false;
   children: MockControl[] = [];
-  click: (() => void | Promise<void>) | undefined;
+  href = '';
+  click: ((event?: { isTrusted: boolean; preventDefault(): void }) => void | Promise<void>) | undefined;
+  getAttribute(name: string) { assert.equal(name, 'href'); return this.href || null; }
+  removeAttribute(name: string) { assert.equal(name, 'href'); this.href = ''; }
   addEventListener(event: string, callback: MockControl['click']) { assert.equal(event, 'click'); this.click = callback; }
   replaceChildren() { this.children = []; }
   append(child: MockControl) { this.children.push(child); }
@@ -95,14 +98,21 @@ class MockControl {
 }
 
 function mockPopup() {
-  const controls = Object.fromEntries(['#preview', '#clear', '#result', '#text', '#links-section', '#links', '#status']
-    .map(id => [id, new MockControl()]));
+  const controls = Object.fromEntries([
+    '#preview', '#clear', '#result', '#text', '#links-section', '#links', '#status',
+    '#capture-prepare', '#capture-download', '#capture-status',
+  ].map(id => [id, new MockControl()]));
+  controls['#capture-prepare']!.disabled = true;
+  controls['#capture-download']!.hidden = true;
+  let onPageHide = () => {};
   return {
     controls,
     root: {
       querySelector(selector: string) { const control = controls[selector]; assert(control); return control; },
       createElement(name: string) { assert.equal(name, 'li'); return new MockControl(); },
+      defaultView: { addEventListener(type: string, listener: () => void) { assert.equal(type, 'pagehide'); onPageHide = listener; } },
     },
+    pageHide: () => onPageHide(),
   };
 }
 
@@ -128,6 +138,43 @@ test('opening the popup is inert, click previews plain data, and Clear defeats i
   await request;
   assert.equal(next.controls['#result']?.hidden, true);
   assert.equal(next.controls['#text']?.textContent, '');
+});
+
+test('an explicit plaintext export prepares only the visible text and retires its Blob on clear or popup close', async () => {
+  const { root, controls, pageHide } = mockPopup();
+  const { api, injections } = apiFor();
+  bindPreview(root, api);
+  const prepare = controls['#capture-prepare']!;
+  const download = controls['#capture-download']!;
+  let stopped = false;
+  const click = (isTrusted: boolean) => ({ isTrusted, preventDefault() { stopped = true; } });
+  await prepare.click?.(click(true));
+  assert.equal(download.href, '');
+  await controls['#preview']?.click?.();
+  await prepare.click?.(click(false));
+  assert.equal(download.href, '');
+  await prepare.click?.(click(true));
+  assert.match(download.href, /^blob:/);
+  const current = download.href;
+  assert.equal(await (await fetch(current)).text(), safe.text);
+  assert.equal(controls['#capture-status']?.textContent, 'Text file ready. Nothing has been downloaded.');
+  assert.equal(injections.length, 1, 'Preparing the file does not read the active tab again.');
+  await download.click?.(click(false));
+  assert.equal(stopped, true);
+  await controls['#clear']?.click?.();
+  assert.equal(download.href, '');
+  assert.equal(download.hidden, true);
+  await assert.rejects(fetch(current));
+  stopped = false;
+  await download.click?.(click(true));
+  assert.equal(stopped, true);
+  await controls['#preview']?.click?.();
+  await prepare.click?.(click(true));
+  const after = download.href;
+  pageHide();
+  assert.equal(download.href, '');
+  assert.equal(controls['#text']?.textContent, '');
+  await assert.rejects(fetch(after));
 });
 
 test('injected reader covers only selected text and rejects synthetic editor and stale-page fixtures', () => {
