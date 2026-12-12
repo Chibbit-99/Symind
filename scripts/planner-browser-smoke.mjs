@@ -508,7 +508,13 @@ try {
       assert.equal(compact.tabsHeight, 0);
       const header = JSON.stringify({ width, variant: compact.headerVariant, parts: compact.headerParts });
       assert.equal(compact.headerVariant, 'ready', header);
-      assert.equal(compact.headerHeight, 58, header);
+      if (width === 850) {
+        // The medium header keeps a 44px Appearance button below a separate Worker status row.
+        assert.ok(compact.headerHeight >= 61 && compact.headerHeight <= 63, header);
+        assert.equal(compact.top, compact.headerTop + compact.headerHeight, header);
+      } else {
+        assert.equal(compact.headerHeight, 58, header);
+      }
       if (width === 320) console.log('Browser Study desk compact header:', header);
       assert.ok(compact.bottom <= compact.contentTop && compact.linkColumns > 1 && compact.linksFit,
         'Compact navigation belongs above the actual workspace and fits its viewport.');
