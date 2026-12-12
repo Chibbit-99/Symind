@@ -1,8 +1,7 @@
 # Local Canvas D1 read budget
 
 These are local SQLite observations for two signed-in read paths. No hosted
-D1 quota, billing, CPU, or response time has been measured. No runtime query,
-retention rule, or account setting changes as part of this check.
+D1 quota, billing, CPU, or response time has been measured.
 
 ## Reproduce the check
 
@@ -23,8 +22,8 @@ and rows those statements return, not the fixture or `EXPLAIN` work.
 
 | Operation | SQLite observations | Index behavior |
 | --- | --- | --- |
-| Newest Inbox page | 1 statement, 31 rows returned by SQL, 30 shown | Ordered scan on the recent Inbox index; no separate sort. |
-| Older Inbox page | 2 statements, 1 cursor row plus 31 page rows; 30 shown with no duplicate IDs at the tie | Cursor ID lookup and timestamp-bounded search on the recent index; no separate sort. |
+| Newest Inbox page | 1 statement, 31 rows returned by SQL, 30 shown | Ordered scan on the recent Inbox index and one primary-key run lookup per page row; no separate sort. |
+| Older Inbox page | 2 statements, 1 cursor row plus 31 page rows; 30 shown with no duplicate IDs at the tie | Cursor ID lookup, timestamp-bounded search on the recent index, and one primary-key run lookup per page row; no separate sort. |
 | Latest Canvas Activity | 1 statement, 20 rows returned and shown, all for the pilot goal | Exact goal seek on the goal/scheduled-time index; no separate sort. |
 
 ## What this does not prove

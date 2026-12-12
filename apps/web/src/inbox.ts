@@ -175,8 +175,16 @@ function mountInbox(panel: HTMLElement, nav: HTMLElement | null, list: HTMLEleme
     const time = document.createElement('time');
     const date = new Date(entry.createdAt);
     time.dateTime = date.toISOString();
-    time.textContent = dateTime.format(date);
+    time.textContent = 'Update recorded: ' + dateTime.format(date);
     meta.append(tag, time);
+    const scheduledAt = entry.canvasCheckScheduledAt;
+    if (typeof scheduledAt === 'number' && Number.isSafeInteger(scheduledAt) && scheduledAt > 0 && scheduledAt <= 8.64e15) {
+      const check = document.createElement('time');
+      check.dataset.inboxCanvasCheck = '';
+      check.dateTime = new Date(scheduledAt).toISOString();
+      check.textContent = 'Scheduled Canvas check: ' + dateTime.format(scheduledAt);
+      meta.append(check);
+    }
     const actions = document.createElement('div');
     actions.className = 'inbox-actions';
     if (entry.sourceUrl) {

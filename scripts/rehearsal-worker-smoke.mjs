@@ -842,7 +842,17 @@ async function witnessScheduledPlanner(expected, movedDeadline) {
     await row.getByRole('heading', { name: entry.title, exact: true }).waitFor();
     assert.equal(await row.count(), 1);
     assert.equal(await row.getByText('Unread', { exact: true }).isVisible(), true);
-    assert.equal(await row.locator('time').getAttribute('datetime'), new Date(entry.createdAt).toISOString());
+    const recordedAt = row.locator('time:not([data-inbox-canvas-check])');
+    assert.equal(await recordedAt.getAttribute('datetime'), new Date(entry.createdAt).toISOString());
+    assert.match(await recordedAt.textContent(), /^Update recorded: /);
+    const check = row.locator('time[data-inbox-canvas-check]');
+    assert.equal(await check.getAttribute('datetime'), new Date(entry.canvasCheckScheduledAt).toISOString());
+    assert.match(await check.textContent(), /^Scheduled Canvas check: /);
+    assert.equal(await check.evaluate(el => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return [...range.getClientRects()].every(box => box.left >= 0 && box.right <= innerWidth);
+    }), true);
     const link = row.getByRole('link', { name: 'Open in Canvas', exact: true });
     assert.equal(await link.getAttribute('href'), entry.sourceUrl);
     assert.equal(await link.getAttribute('target'), '_blank');
@@ -1290,6 +1300,7 @@ async function witnessScheduledReceiptReadState(db, receipt, movedDeadline, move
       const entries = (await jsonReply(await inbox)).entries;
       assert.deepEqual(entries, [{
         id: receipt.id, title: receipt.title, createdAt: receipt.created_at, sourceUrl: receipt.source_url, readAt,
+        canvasCheckScheduledAt: movedAt,
       }]);
       const projection = await jsonReply(await today);
       assert.equal(projection.schedule, 'armed');
@@ -1567,6 +1578,7 @@ try {
   assert.equal(inbox.entries.length, 1);
   assert.equal(inbox.entries[0].title, items[0].title);
   assert.equal(inbox.entries[0].sourceUrl, after.sourceUrl);
+  assert.equal(inbox.entries[0].canvasCheckScheduledAt, movedAt);
   const activity = (await json(activityPath)).entries;
   assert.deepEqual(activity.map(row => row.outcome), ['quiet', 'updated', 'baseline']);
   assert.deepEqual(activity.map(row => row.scheduledAt),
