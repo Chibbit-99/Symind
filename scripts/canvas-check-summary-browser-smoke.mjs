@@ -89,7 +89,21 @@ async function checkBrowser(seeded) {
       const summary = page.locator('#activity-check-summary');
       const sample = summary.locator('#activity-check-sample');
       const outcomes = summary.locator('#activity-check-outcomes');
+      const lastRefresh = summary.locator('#activity-check-refresh');
       const problem = summary.locator('#activity-check-problem');
+      const assertScheduled = async (line, label, index) => {
+        const ms = scheduled(index);
+        const local = await page.evaluate(ms => new Intl.DateTimeFormat(undefined, {
+          dateStyle: 'medium', timeStyle: 'short',
+        }).format(ms), ms);
+        assert.equal(await line.textContent(), `${label} Scheduled: ${local}.`);
+        assert.equal(await line.locator('time').getAttribute('datetime'), new Date(ms).toISOString());
+      };
+      const assertLatestChecks = async (refreshIndex = 18) => {
+        await assertScheduled(lastRefresh, 'Latest scheduled check that refreshed Canvas: ' +
+          (refreshIndex === 18 ? 'Deadline update added to Inbox.' : 'First snapshot saved.'), refreshIndex);
+        await assertScheduled(problem, 'Latest scheduled check with a problem: Canvas refresh failed.', 20);
+      };
       const filter = page.getByLabel('Filter scheduled checks', { exact: true });
       const date = page.getByLabel('Scheduled date', { exact: true });
       const dateStatus = page.locator('#activity-filter-status');
@@ -109,6 +123,8 @@ async function checkBrowser(seeded) {
       assert.equal(await date.isVisible(), false);
       assert.equal(await reset.isVisible(), false);
       assert.equal(await sample.textContent(), '');
+      assert.equal(await lastRefresh.textContent(), '');
+      assert.equal(await lastRefresh.isVisible(), false);
       const signIn = async () => {
         const auth = Promise.all(['/api/owner/connections/canvas', '/api/owner/goals/school-day', '/api/owner/inbox',
           activityPath, '/api/owner/today/canvas'].map(path => page.waitForResponse(origin.origin + path)));
@@ -118,6 +134,7 @@ async function checkBrowser(seeded) {
       };
       await signIn();
       await sample.getByText('Check history is unavailable.', { exact: true }).waitFor();
+      assert.equal(await lastRefresh.isVisible(), false);
       assert.equal(await outcomes.isVisible(), false);
       assert.equal(await problem.isVisible(), false);
       const snapshot = () => summary.textContent();
@@ -162,8 +179,9 @@ async function checkBrowser(seeded) {
         assert.equal(await times.first().getAttribute('datetime'), new Date(scheduled(2)).toISOString());
         assert.equal(await times.last().getAttribute('datetime'), new Date(scheduled(21)).toISOString());
         assert.equal(await outcomes.textContent(), 'Queued: 1 · Canvas refresh failed: 1 · Calendar exceeds the pilot limit: 1 · Deadline update added to Inbox: 1 · First snapshot saved: 1 · Skipped: 1 · Check could not start or finish in time: 1 · Superseded by a schedule or connection change: 1 · No deadline changes: 12');
-        assert.equal(await problem.textContent(), 'Most recent recorded problem: Canvas refresh failed.');
+        await assertLatestChecks();
       } else {
+        assert.equal(await lastRefresh.isVisible(), false);
         assert.equal(await outcomes.isVisible(), false);
         assert.equal(await problem.isVisible(), false);
       }
@@ -182,7 +200,7 @@ async function checkBrowser(seeded) {
       await refreshTo('temporary-failure', 503);
       await sample.getByText('Could not refresh; this is the last loaded sample.', { exact: false }).waitFor();
       if (seeded) {
-        assert.equal(await problem.textContent(), 'Most recent recorded problem: Canvas refresh failed.');
+        await assertLatestChecks();
         assert.equal(await date.inputValue(), sharedDay);
         assert.equal(await rows.count(), 2);
       }
@@ -193,6 +211,7 @@ async function checkBrowser(seeded) {
         await dateStatus.getByText('No matching last-loaded checks scheduled on ' + sharedDay + '.', { exact: true }).waitFor();
         assert.equal(await date.inputValue(), sharedDay);
         assert.equal(await rows.count(), 0);
+        await assertLatestChecks(17);
         await refreshTo('actual', 200);
         await sample.getByText(fresh).waitFor();
         assert.equal(await date.inputValue(), sharedDay);
@@ -287,7 +306,8 @@ async function checkBrowser(seeded) {
       await refreshTo('actual', 401);
       await page.getByText('Sign in again to see calendar checks.', { exact: true }).waitFor();
       assert.equal(await summary.isVisible(), false);
-      assert.deepEqual(await Promise.all([sample.textContent(), outcomes.textContent(), problem.textContent()]), ['', '', '']);
+      assert.deepEqual(await Promise.all([sample.textContent(), outcomes.textContent(), lastRefresh.textContent(),
+        problem.textContent()]), ['', '', '', '']);
       assert.equal(await draft.inputValue(), 'Synthetic unsent deadline');
       assert.equal(await date.isVisible(), false);
       assert.equal(await reset.isVisible(), false);
@@ -318,7 +338,8 @@ async function checkBrowser(seeded) {
       assert.equal(await reset.isVisible(), false);
       assert.equal(requests.length, atLock);
       assert.equal(await summary.isVisible(), false);
-      assert.deepEqual(await Promise.all([sample.textContent(), outcomes.textContent(), problem.textContent()]), ['', '', '']);
+      assert.deepEqual(await Promise.all([sample.textContent(), outcomes.textContent(), lastRefresh.textContent(),
+        problem.textContent()]), ['', '', '', '']);
       assert.equal(await page.locator('#draft-form [name=title]').inputValue(), '');
       assert.equal(await date.isVisible(), false);
       assert.deepEqual(await dateOptions(), ['']);

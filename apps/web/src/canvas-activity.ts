@@ -1,6 +1,7 @@
 import { canvasRunLabels } from '../../../packages/shared/src/contracts.ts';
 import type { CanvasActivityEntry } from '../../../packages/shared/src/contracts.ts';
 
+const refreshOutcomes = new Set<CanvasActivityEntry['outcome']>(['baseline', 'quiet', 'updated']);
 const problemOutcomes = new Set<CanvasActivityEntry['outcome']>([
   'capacity', 'source_failed', 'dispatch_expired', 'workflow_failed',
 ]);
@@ -17,6 +18,7 @@ export function wireCanvasActivity() {
   const summary = document.getElementById('activity-check-summary');
   const sample = document.getElementById('activity-check-sample');
   const outcomes = document.getElementById('activity-check-outcomes');
+  const lastRefresh = document.getElementById('activity-check-refresh');
   const lastProblem = document.getElementById('activity-check-problem');
   const deskStatus = document.getElementById('desk-recent-checks-status');
   const deskItems = document.getElementById('desk-recent-checks-items');
@@ -65,12 +67,14 @@ export function wireCanvasActivity() {
   };
 
   const drawSummary = (state: 'loading' | 'loaded' | 'failed' | 'cleared') => {
-    if (!summary || !sample || !outcomes || !lastProblem) return;
+    if (!summary || !sample || !outcomes || !lastRefresh || !lastProblem) return;
     summary.hidden = state === 'cleared';
     sample.replaceChildren();
     outcomes.textContent = '';
     outcomes.hidden = true;
-    lastProblem.textContent = '';
+    lastRefresh.replaceChildren();
+    lastRefresh.hidden = true;
+    lastProblem.replaceChildren();
     lastProblem.hidden = true;
     if (state === 'cleared') return;
     if (loaded === null) {
@@ -97,11 +101,17 @@ export function wireCanvasActivity() {
     for (const { outcome } of loaded) counts.set(outcome, (counts.get(outcome) ?? 0) + 1);
     outcomes.textContent = [...counts].map(([outcome, total]) => `${canvasRunLabels[outcome]}: ${total}`).join(' · ');
     outcomes.hidden = false;
-    const problem = loaded.find(entry => problemOutcomes.has(entry.outcome));
-    if (problem) {
-      lastProblem.textContent = `Most recent recorded problem: ${canvasRunLabels[problem.outcome]}.`;
-      lastProblem.hidden = false;
-    }
+    const paintCheck = (target: HTMLElement, label: string, entry: CanvasActivityEntry | undefined) => {
+      if (!entry) return;
+      target.append(`${label}: ${canvasRunLabels[entry.outcome]}. `, renderTime(entry.scheduledAt, 'Scheduled: '), '.');
+      target.hidden = false;
+    };
+    // Records are ordered by scheduled occurrence, not finish time. A generic
+    // completed row does not prove that a Canvas refresh was recorded.
+    paintCheck(lastRefresh, 'Latest scheduled check that refreshed Canvas',
+      loaded.find(entry => entry.finishedAt !== null && refreshOutcomes.has(entry.outcome)));
+    paintCheck(lastProblem, 'Latest scheduled check with a problem',
+      loaded.find(entry => problemOutcomes.has(entry.outcome)));
   };
 
   const drawDateOptions = (selected: string) => {
