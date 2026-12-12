@@ -405,6 +405,7 @@ main:has(#desk-nav:not([hidden])) { max-width: none; padding: 0; }
     padding: 3px 5px; font-size: .79rem; text-align: start;
   }
   .desk-layout:has(#desk-nav:not([hidden])) .desk-main { padding-inline: 14px; }
+  #desk-actions-heading + .desk-quiet-link { display: inline-flex; align-items: center; min-block-size: 28px; }
   .desk-workspace-cards { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .desk-workspace-card { gap: 7px; padding: 11px; }
   .desk-action-row { padding: 11px; gap: 8px; }

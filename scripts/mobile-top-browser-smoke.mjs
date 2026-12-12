@@ -266,9 +266,49 @@ try {
         await page.keyboard.press('Tab');
         assert.equal(await focused(nav.getByRole('link', { name: 'Today', exact: true })), true);
       }
+      const inboxAction = page.getByRole('region', { name: 'Study actions', exact: true })
+        .getByRole('link', { name: 'View inbox', exact: true });
+      for (const [width, size, font] of [[320, 100, ''], [390, 100, ''], [320, 200, 'DejaVu Sans'], [390, 200, 'DejaVu Sans']]) {
+        await layoutAt(width, size, font);
+        await inboxAction.scrollIntoViewIfNeeded();
+        const touch = await inboxAction.evaluate(link => {
+          const r = link.getBoundingClientRect();
+          const heading = link.parentElement.querySelector('h2').getBoundingClientRect();
+          const cardTop = link.closest('section').querySelector('.desk-action-panel').getBoundingClientRect().top;
+          const range = document.createRange();
+          range.selectNodeContents(link);
+          const text = [...range.getClientRects()];
+          const x = r.left + r.width / 2, y = r.top + 2;
+          return { x, y, height: r.height, fullWidth: document.documentElement.scrollWidth <= innerWidth,
+            separated: (r.left >= heading.right || r.top >= heading.bottom) && r.bottom <= cardTop,
+            visible: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight,
+            textFits: text.length > 0 && text.every(part => part.left >= r.left - 1 && part.right <= r.right + 1 &&
+              part.top >= r.top - 1 && part.bottom <= r.bottom + 1),
+            hitsBeyondText: text.length > 0 && text.every(part => y < part.top) &&
+              link.contains(document.elementFromPoint(x, y)) };
+        });
+        assert.ok(touch.height >= 28 && touch.fullWidth && touch.separated && touch.visible && touch.textFits,
+          JSON.stringify({ colorScheme, width, size, touch }));
+        if (size === 100) {
+          assert.equal(touch.hitsBeyondText, true, JSON.stringify({ colorScheme, width, touch }));
+          await page.mouse.click(touch.x, touch.y);
+        } else {
+          await nav.getByRole('link', { name: 'Calendar files', exact: true }).focus();
+          await page.keyboard.press('Tab');
+          assert.equal(await focused(inboxAction), true);
+          await page.keyboard.press('Enter');
+        }
+        await page.waitForURL(url => url.hash === '#inbox');
+        assert.equal(await page.locator('#inbox').evaluate(node => node === document.activeElement), true);
+        await assertCurrent(['#inbox']);
+        await nav.getByRole('link', { name: 'Today', exact: true }).press('Enter');
+        await page.waitForURL(url => url.hash === '#planner');
+      }
       for (const [width, rail] of [[851, 192], [1360, 234]]) {
         const m = await layoutAt(width, 100, '');
         assert.deepEqual([m.width, m.header, m.railWidth, m.navRows, m.headingY, m.navInset], [width, 67, rail, 7, 150, 15]);
+        assert.ok(await inboxAction.evaluate(link => link.getBoundingClientRect().height < 28),
+          'Desktop retains its text-height quiet link.');
         if (width === 851) {
           await skipIntoWorkspace();
           await assertCurrent(['#planner'], ['#planner']);
