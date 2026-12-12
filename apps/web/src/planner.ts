@@ -1705,6 +1705,7 @@ function wirePlannerCopyInspection(panel: HTMLElement, append: AppendCopyDeadlin
   reviewBlocks.addEventListener('click', event => {
     if (!event.isTrusted || !blockAvailable() || reviewBlocks.disabled || sending || reviewed || reviewedBlocks) return;
     reviewedBlocks = selectedBlocks();
+    status.textContent = '';
     blockReviewRows.replaceChildren(...renderPlannerCopyRows(reviewedBlocks.map(describeBlock)));
     blockReviewPanel.hidden = false;
     updateSelection();
@@ -3163,17 +3164,23 @@ export function wirePlanner(prepareFocusDuration: (minutes: number) => boolean) 
       return { added: false, message: 'Finish or clear the current study block draft, then review again. No blocks were added.' };
     }
     const attempt = session;
-    const current = () => attempt === session && !panel.hidden && mayWrite() && !studyBlocks.dirty();
+    const destination = store;
+    const sameSession = () => attempt === session && !panel.hidden && store === destination;
+    const current = () => sameSession() && mayWrite() && !studyBlocks.dirty();
     busy = true;
     studyBlocks.lockRestore(true);
     try {
-      const next = await store.appendStudyBlocksFromCopy(rows.map(block => ({ ...block, id: crypto.randomUUID() })), current);
-      if (!current()) return stale;
-      studyBlocks.acceptSavedBlocks(next);
+      let next: StudyBlock[];
+      try {
+        next = await destination.appendStudyBlocksFromCopy(rows.map(block => ({ ...block, id: crypto.randomUUID() })), current);
+      } catch (error) {
+        if (!current()) return stale;
+        return { added: false, message: error instanceof Error ? error.message : 'Could not recover the selected blocks.' };
+      }
+      // The store resolves only after commit. Retiring the local review may
+      // prevent a write, but cannot undo an acknowledged transaction.
+      if (sameSession()) studyBlocks.acceptSavedBlocks(next);
       return { added: true, message: `${rows.length} recovered study block(s) added in this browser. Existing blocks were not replaced.` };
-    } catch (error) {
-      if (!current()) return stale;
-      return { added: false, message: error instanceof Error ? error.message : 'Could not recover the selected blocks.' };
     } finally {
       if (attempt === session) {
         busy = false;
