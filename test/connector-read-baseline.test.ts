@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { parseCalendarSnapshot } from '../packages/shared/src/calendar.ts';
 import { advanceConnectorDayBaseline } from '../packages/shared/src/connector-read-baseline.mts';
+import { observeAllDayCalendarBytes } from '../packages/shared/src/connector-read.ts';
 import type { ConnectorReadScope } from '../packages/shared/src/connector-read.ts';
 
 const first: ConnectorReadScope = { version: 2, sourceId: 'synthetic-first', sourceRevision: 1, read: 'assignment-deadlines',
@@ -189,4 +190,75 @@ test('a separately approved second lane cannot reuse its old baseline or receipt
     assert.equal(current({ ...second, sourceRevision: 3 }), null, 'matching revision is not enough for a disabled source');
     assert.equal(current(first), first);
   } finally { db.close(); }
+});
+
+const calendarBytes = (...properties: string[]) => new TextEncoder().encode([
+  'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Synthetic local observer fixture//EN',
+  ...properties, 'END:VCALENDAR', '',
+].join('\r\n'));
+
+function genericTask(date: string, ...fields: string[]): string[] {
+  return ['BEGIN:VTODO', 'UID:local-private-uid@synthetic.example', 'SUMMARY:Same synthetic deadline', date,
+    'URL:https://synthetic.example/private?key=fixture-only', ...fields, 'END:VTODO'];
+}
+
+test('local iCalendar bytes produce stable opaque dates only within the reviewed source and revision', async () => {
+  const a = { ...first, referenceOrigin: null };
+  const b = { ...second, referenceOrigin: null };
+  const initial = calendarBytes(...genericTask('DUE;VALUE=DATE:20280220'));
+  const moved = calendarBytes(...genericTask('DUE;VALUE=DATE:20280221'),
+    'BEGIN:VTODO', 'UID:out-of-range', 'SUMMARY:Not requested', 'DUE;VALUE=DATE:20280301', 'END:VTODO',
+    'BEGIN:VEVENT', 'UID:out-of-kind', 'SUMMARY:Not requested', 'DTSTART;VALUE=DATE:20280222', 'END:VEVENT');
+  const [aRead, bRead, moveRead, replacement] = await Promise.all([
+    observeAllDayCalendarBytes(a, initial, 1000), observeAllDayCalendarBytes(b, initial, 1000),
+    observeAllDayCalendarBytes(b, moved, 2000), observeAllDayCalendarBytes({ ...b, sourceRevision: 2 }, initial, 1000),
+  ]);
+  assert(aRead && bRead && moveRead && replacement);
+  const bItem = bRead.records[0];
+  assert.ok(bItem);
+  assert.match(bItem.source.itemId, /^[a-f0-9]{64}$/);
+  assert.notEqual(aRead.records[0]?.source.itemId, bItem.source.itemId);
+  assert.notEqual(replacement.records[0]?.source.itemId, bItem.source.itemId);
+  assert.equal(JSON.stringify(moveRead).includes('synthetic.example'), false);
+  assert.deepEqual(moveRead.records, [{ ...bItem, day: '2028-02-21' }]);
+  assert.equal(bItem.source.link, null);
+
+  const a0 = advanceConnectorDayBaseline(a, null, aRead);
+  const b0 = advanceConnectorDayBaseline(b, null, bRead);
+  assert.equal(a0.kind, 'advanced');
+  assert.equal(b0.kind, 'advanced');
+  assert.deepEqual(b0.changes, []);
+  assert.equal(advanceConnectorDayBaseline(a, a0.baseline, moveRead).kind, 'rejected');
+  assert.equal(advanceConnectorDayBaseline(b, b0.baseline, replacement).kind, 'rejected');
+  const b1 = advanceConnectorDayBaseline(b, b0.baseline, moveRead);
+  assert.equal(b1.changes.length, 1);
+  assert.deepEqual(b1.changes[0], { key: `${b.sourceId}/1/assignment-deadlines/${bItem.source.itemId}/2000`,
+    read: 'assignment-deadlines', sourceRevision: 1, source: bItem.source,
+    fromDay: '2028-02-20', toDay: '2028-02-21' });
+  assert.deepEqual(advanceConnectorDayBaseline(b, b1.baseline, moveRead).changes, []);
+  const events = await observeAllDayCalendarBytes({ ...b, read: 'calendar-events' }, moved, 2000);
+  assert.deepEqual(events?.records.map(row => [row.day, row.title]), [['2028-02-22', 'Not requested']]);
+});
+
+test('a malformed, unsupported or over-cap local calendar cannot retire the last complete baseline', async () => {
+  const scope = { ...second, referenceOrigin: null };
+  const initial = calendarBytes(...genericTask('DUE;VALUE=DATE:20280220'));
+  const complete = await observeAllDayCalendarBytes(scope, initial, 1000);
+  const good = advanceConnectorDayBaseline(scope, null, complete);
+  assert.equal(good.kind, 'advanced');
+  const cases = [
+    [calendarBytes(...genericTask('DUE;TZID=America/New_York:20280220T120000')), 'failed', 'bad-source-data'],
+    [calendarBytes(...genericTask('DUE;VALUE=DATE:20280220', 'RRULE:FREQ=WEEKLY')), 'failed', 'bad-source-data'],
+    [calendarBytes(...genericTask('DUE;VALUE=DATE:20280230')), 'failed', 'bad-source-data'],
+    [new Uint8Array(24 * 1024 + 1), 'capacity', 'resource-limit'],
+  ] as const;
+  for (const [bytes, outcome, error] of cases) {
+    const report = await observeAllDayCalendarBytes(scope, bytes, 2000);
+    assert.deepEqual(report, { version: 2, sourceId: scope.sourceId, sourceRevision: 1, read: scope.read,
+      attemptedAt: 2000, lastSuccess: null, outcome, error, records: [] });
+    assert.deepEqual(advanceConnectorDayBaseline(scope, good.baseline, report),
+      { kind: 'unchanged', baseline: good.baseline, changes: [] });
+  }
+  assert.equal(await observeAllDayCalendarBytes(second, initial, 2000), null, 'Never promote feed URLs to references.');
+  assert.equal(await observeAllDayCalendarBytes(scope, initial, -1), null);
 });
