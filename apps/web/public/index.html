@@ -911,6 +911,10 @@
             <option value="upcoming">Today and later</option>
             <option value="past">Before today</option>
           </select>
+          <label for="study-block-title-search">Find study blocks by title</label>
+          <input id="study-block-title-search" type="search" maxlength="160" autocomplete="off"
+            aria-controls="study-block-list" aria-describedby="study-block-filter-help" disabled>
+          <button id="study-block-title-search-clear" type="button" disabled>Clear study block title search</button>
           <p id="study-block-filter-help">This only changes this list. All saved blocks still count in your plan.</p>
           <p id="study-block-filter-status" role="status"></p>
           <div id="study-block-list"></div>
