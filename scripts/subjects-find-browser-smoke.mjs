@@ -674,6 +674,84 @@ async function witnessShelf(colorScheme) {
     const write = ['planner', 'put', 'saved-subject-names-v1'];
     assert.deepEqual(await writes(a), [write]);
     assert.deepEqual(await writes(b), [write, write, write]);
+
+    const visibility = await a.evaluateHandle(() => {
+      const cursor = IDBObjectStore.prototype.openCursor;
+      const put = IDBObjectStore.prototype.put;
+      const key = 'saved-subject-names-v1';
+      let planned = '', hiddenAt = '', completed = false;
+      const hide = stage => {
+        if (planned !== stage) return;
+        planned = '';
+        hiddenAt = stage;
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+      };
+      IDBObjectStore.prototype.openCursor = function (...args) {
+        const request = cursor.apply(this, args);
+        if (args[0] === key && this.transaction.mode === 'readwrite' && planned) {
+          this.transaction.addEventListener('complete', () => { completed = true; }, { once: true });
+          if (planned === 'before-put') request.addEventListener('success', () => hide('before-put'), { once: true });
+        }
+        return request;
+      };
+      IDBObjectStore.prototype.put = function (...args) {
+        const request = put.apply(this, args);
+        if (args[1] === key) hide('after-put');
+        return request;
+      };
+      const resume = () => { delete document.visibilityState; };
+      return {
+        arm(stage) { planned = stage; hiddenAt = ''; completed = false; },
+        completed: () => completed,
+        hiddenAt: () => hiddenAt,
+        resume,
+        restore() {
+          resume();
+          IDBObjectStore.prototype.openCursor = cursor;
+          IDBObjectStore.prototype.put = put;
+        },
+      };
+    });
+    const settled = async expected => {
+      await a.waitForFunction(control => control.completed() &&
+        !document.querySelector('#subject-shelf button[type="submit"]').hasAttribute('aria-disabled'), visibility);
+      assert.equal(await visibility.evaluate(control => control.hiddenAt()), expected);
+      assert.equal(await a.evaluate(() => document.visibilityState), 'hidden');
+    };
+    const temporaryName = 'Synthetic committed before hiding';
+    try {
+      await A.name.fill(temporaryName);
+      await visibility.evaluate(control => control.arm('before-put'));
+      await A.save.press('Enter');
+      await settled('before-put');
+      await visibility.evaluate(control => control.resume());
+      assert.deepEqual(await writes(a), [write]);
+      assert.equal(await A.name.inputValue(), temporaryName);
+      assert.deepEqual(await names(A).allTextContents(), ['<b>literal</b>', 'Café [lab]+']);
+
+      await visibility.evaluate(control => control.arm('after-put'));
+      await A.save.press('Enter');
+      await settled('after-put');
+      await visibility.evaluate(control => control.resume());
+      await A.shelf.getByText('Subject name saved on this browser.', { exact: true }).waitFor();
+      assert.equal(await A.name.inputValue(), '');
+      assert.deepEqual(await names(A).allTextContents(), ['<b>literal</b>', 'Café [lab]+', temporaryName]);
+      assert.deepEqual(await writes(a), [write, write]);
+
+      // This forget still uses put because two other saved names remain.
+      const remove = A.shelf.getByRole('button', { name: 'Forget saved name: ' + temporaryName, exact: true });
+      await visibility.evaluate(control => control.arm('after-put'));
+      await remove.press('Enter');
+      await settled('after-put');
+      assert.equal(await A.name.evaluate(input => document.activeElement === input), false);
+      await visibility.evaluate(control => control.resume());
+      await A.shelf.getByText('Name forgotten. No deadlines were removed.', { exact: true }).waitFor();
+      assert.deepEqual(await names(A).allTextContents(), ['<b>literal</b>', 'Café [lab]+']);
+      assert.deepEqual(await writes(a), [write, write, write]);
+    } finally {
+      await visibility.evaluate(control => control.restore());
+      await visibility.dispose();
+    }
     await A.name.fill('Unsaved name should clear');
     const retired = await forget(A).elementHandle();
     await a.getByRole('button', { name: 'Lock this tab', exact: true }).press('Enter');
@@ -683,7 +761,7 @@ async function witnessShelf(colorScheme) {
     assert.equal(await A.toggle.isVisible(), false);
     assert.equal(await a.locator('#subject-shelf-name').inputValue(), '');
     assert.equal(await a.locator('#subject-shelf li').count(), 0);
-    assert.deepEqual(await writes(a), [write]);
+    assert.deepEqual(await writes(a), [write, write, write]);
     assert.deepEqual(requests, []);
     await context.setOffline(false);
     await ready(a);
