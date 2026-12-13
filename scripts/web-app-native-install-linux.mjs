@@ -475,21 +475,26 @@ try {
     // command keeps through OS synchronization. Probe it only once and let
     // XDG, known private helpers and the window paint progress independently.
     const helpers = {};
+    // Chrome still held the exact install lock when the earlier 6.5s probe ended.
+    // Give OS registration a bounded window and keep exactly one post-click
+    // registrar request; do not repeat either of the native Install clicks.
+    const installWindow = 24_000;
+    const installStartedAt = performance.now();
     const [windowReceipt, entryReceipt, registeredAfter, shortcutsAfter, helperReceipt] = await Promise.all([
-      observeUntil(visibleApp, Boolean, 6500, 900),
+      observeUntil(visibleApp, Boolean, installWindow, 2000),
       observeUntil(async () => ({
         menu: await desktopInventory(applications, chrome, profile, id),
         desktopItems: await desktopInventory(desktop, chrome, profile, id),
-      }), value => value.menu.exact.length === 1, 6500, 600),
-      delay(4200).then(() => registeredBefore.state === 'ok'
-        ? measured(() => installedInProfile(profilePipe, fixture.location), 1000) : { state: 'not-retried' }),
-      delay(5100).then(() => shortcutsBefore.state === 'ok'
+      }), value => value.menu.exact.length === 1, installWindow, 1200),
+      delay(1000).then(() => registeredBefore.state === 'ok'
+        ? measured(() => installedInProfile(profilePipe, fixture.location), installWindow - 1000) : { state: 'not-retried' }),
+      delay(installWindow - 1500).then(() => shortcutsBefore.state === 'ok'
         ? measured(() => shortcutCounts(histogramPipe), 1000) : { state: 'not-retried' }),
       observeUntil(async () => {
         const sample = await shortcutHelpers(browser, chrome);
         for (const [kind, count] of Object.entries(sample ?? {})) helpers[kind] = Math.max(helpers[kind] ?? 0, count);
         return Boolean(sample);
-      }, () => false, 6100, 600),
+      }, () => false, installWindow, 1200),
     ]);
     const independent = windowReceipt.value;
     const { menu, desktopItems } = entryReceipt.value ?? {};
@@ -497,6 +502,7 @@ try {
       .map(([key, value]) => [key, value - (shortcutsBefore.value?.[key] ?? 0)]).filter(([, count]) => count > 0));
     const receiptLabel = result => result.state === 'ok' ? result.value ?? 'no-histogram' : result.state;
     step('Independent install receipts: ' + JSON.stringify({
+      elapsedMs: Math.round(performance.now() - installStartedAt),
       registeredBefore: receiptLabel(registeredBefore), registeredAfter: receiptLabel(registeredAfter),
       windowObserver: windowReceipt.state, visibleStandalone: Boolean(independent), entryObserver: entryReceipt.state,
       applications: menu ? { count: menu.count, kinds: menu.kinds } : null,
