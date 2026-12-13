@@ -80,6 +80,34 @@ export function wireGoals() {
     plannedDeviceTime.hidden = true;
     plannedDeviceTime.replaceChildren();
   };
+  const drawDevicePlan = () => {
+    if (document.hidden) return;
+    const goal = last?.goal;
+    if (panel.hidden || !readyForReview || recovery !== null || !last?.sourceReady || !last.dispatchEnabled ||
+        goal?.status !== 'active' || goal.nextRunAt === null) {
+      clearDevicePlan();
+      return;
+    }
+    const deviceFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    const deviceZone = deviceFormat.resolvedOptions().timeZone;
+    if (deviceZone === new Intl.DateTimeFormat(undefined, { timeZone: goal.timeZone }).resolvedOptions().timeZone) {
+      clearDevicePlan();
+      return;
+    }
+    // Reproject the same reported instant, not a second plan or a run receipt.
+    const prefix = 'Last reported plan on this device: ';
+    const suffix = ` (${deviceZone}).`;
+    const when = new Date(goal.nextRunAt);
+    const stamp = when.toISOString();
+    const wall = deviceFormat.format(when);
+    if (!plannedDeviceTime.hidden && plannedDeviceTime.querySelector('time')?.dateTime === stamp &&
+        plannedDeviceTime.textContent === prefix + wall + suffix) return;
+    const equivalent = document.createElement('time');
+    equivalent.dateTime = stamp;
+    equivalent.textContent = wall;
+    plannedDeviceTime.replaceChildren(prefix, equivalent, suffix);
+    plannedDeviceTime.hidden = false;
+  };
   let boundaryTimer: number | undefined;
   const cancelBoundary = () => {
     if (boundaryTimer !== undefined) window.clearTimeout(boundaryTimer);
@@ -110,8 +138,12 @@ export function wireGoals() {
     // Outside the timer range, wait for focus, visibility or a new server projection.
     if (remaining <= 2_147_483_647) boundaryTimer = window.setTimeout(drawElapsed, remaining);
   };
-  document.addEventListener('visibilitychange', drawElapsed);
-  window.addEventListener('focus', drawElapsed);
+  const drawLocalPlan = () => {
+    drawDevicePlan();
+    drawElapsed();
+  };
+  document.addEventListener('visibilitychange', drawLocalPlan);
+  window.addEventListener('focus', drawLocalPlan);
   window.addEventListener('pagehide', clearElapsed);
   const reflect = () => {
     retry.hidden = panel.hidden || !retryOffered;
@@ -167,16 +199,6 @@ export function wireGoals() {
       const goalFormat = new Intl.DateTimeFormat(undefined,
         { dateStyle: 'medium', timeStyle: 'short', timeZone: goal.timeZone });
       status.textContent = `Schedule armed. Next planned check: ${goalFormat.format(when)} (${goal.timeZone}).`;
-      // This is the same reported instant, not a second plan or a run receipt.
-      const deviceFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-      const deviceZone = deviceFormat.resolvedOptions().timeZone;
-      if (recovery === null && deviceZone !== goalFormat.resolvedOptions().timeZone) {
-        const equivalent = document.createElement('time');
-        equivalent.dateTime = when.toISOString();
-        equivalent.textContent = deviceFormat.format(when);
-        plannedDeviceTime.replaceChildren('Last reported plan on this device: ', equivalent, ` (${deviceZone}).`);
-        plannedDeviceTime.hidden = false;
-      }
     }
     if (!state.dispatchEnabled) status.textContent += ' ' + disabled;
     if (checkedUncertain) {
@@ -188,7 +210,7 @@ export function wireGoals() {
     else if (recovery === 'conflict') status.textContent += ' Reload saved goal settings before reviewing your draft again.';
     else if (state.sourceReady && !reviewVersion) status.textContent += ' Schedule review is unavailable. Reload before changing it.';
     readyForReview = true;
-    drawElapsed();
+    drawLocalPlan();
   };
   const request = async (change?: { action: 'pause' } | Readonly<Save>, approved?: string, checkSaved = false) => {
     if (panel.hidden || (change && pending) || (change?.action === 'pause' && recovery === 'uncertain-pause') ||

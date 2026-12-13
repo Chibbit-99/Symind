@@ -200,7 +200,7 @@ async function witness(colorScheme) {
   await context.close();
 }
 async function witnessElapsed(colorScheme) {
-  const context = await browser.newContext({ serviceWorkers: 'block', timezoneId: 'UTC', locale: 'en-US', colorScheme,
+  const context = await browser.newContext({ serviceWorkers: 'block', locale: 'en-US', colorScheme,
     viewport: { width: 320, height: 800 } });
   try {
     const path = '/api/owner/goals/school-day';
@@ -235,6 +235,13 @@ async function witnessElapsed(colorScheme) {
     await page.clock.install({ time: new Date(start - 60_000) });
     await page.clock.pauseAt(new Date(start));
     await page.goto(origin.href);
+    // Own the override on one page CDP session so it can change in place.
+    const timezone = await context.newCDPSession(page);
+    const setDeviceZone = async timezoneId => {
+      await timezone.send('Emulation.setTimezoneOverride', { timezoneId });
+      assert.equal(await page.evaluate(() => new Intl.DateTimeFormat().resolvedOptions().timeZone), timezoneId);
+    };
+    await setDeviceZone('UTC');
     const notice = page.locator('#goal-planned-elapsed');
     const devicePlan = page.locator('#goal-planned-device-time');
     const noDevicePlan = async () => {
@@ -320,6 +327,20 @@ async function witnessElapsed(colorScheme) {
     });
     await elapsed.waitFor();
     await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    await expectDevicePlan();
+    const savedPlan = await scheduled.textContent();
+    await setDeviceZone('Pacific/Auckland');
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    assert.match(await devicePlan.textContent(), /^Last reported plan on this device: Mar 17, 2027, 1:00.* \(Pacific\/Auckland\)\.$/);
+    assert.equal(await devicePlan.locator('time').getAttribute('datetime'), new Date(planned).toISOString());
+    assert.equal(await scheduled.textContent(), savedPlan);
+    assert.equal(await review.textContent(), draft);
+    assert.equal(await review.getByRole('button', { name: 'Cancel review', exact: true }).evaluate(focused), true);
+    await setDeviceZone('America/New_York');
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await noDevicePlan();
+    await setDeviceZone('UTC');
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await expectDevicePlan();
     assert.equal(await notice.evaluate(el => {
       const range = document.createRange();
