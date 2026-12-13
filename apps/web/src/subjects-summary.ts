@@ -407,13 +407,17 @@ export function wireSubjectShelf(panel: HTMLElement, store: () => ShelfStore | n
     if (!db || busy || form.hidden || !visible(control)) return;
     const current = generation;
     const submitted = input.value;
-    const mayWrite = () => current === generation && store() === db && visible(control);
+    const sameShelf = () => current === generation && store() === db && section.contains(shelf) &&
+      panel.contains(shelf) && !form.hidden && !shelf.closest('[hidden], [inert]');
+    const mayWrite = () => sameShelf() && visible(control);
     busy = true;
     add.setAttribute('aria-disabled', 'true');
     try {
       const result = await db.changeSavedSubjects({ kind, subject }, mayWrite);
-      if (!mayWrite() || result.kind === 'stale') return;
-      const focusName = kind === 'forget' && document.activeElement === control;
+      // The write guard is checked before issuing the mutation. Once it
+      // finishes, refresh this same shelf even if the browser tab went hidden.
+      if (!sameShelf() || result.kind === 'stale') return;
+      const focusName = kind === 'forget' && visible(control) && document.activeElement === control;
       names = result.subjects;
       render();
       refreshDeadlineNames();
