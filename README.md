@@ -110,6 +110,20 @@ Clearing browser site data removes them. Use a private browser profile
 rather than a shared profile. Nothing in this list is sent to the Worker or
 D1, and no desktop SQLite archive or cross-device sync is available yet.
 
+### Copy or move your saved manual planner
+
+Before switching browser profiles or site addresses, open **Copy saved manual
+planner data**, choose **Prepare local copy**, then **Download prepared JSON
+copy**. Keep that file private: it contains saved deadlines, study blocks and
+preferred hours in plain text. It leaves out unsaved inputs, calendar files,
+connected sources and the desktop archive.
+
+In the destination profile or site, use **Restore into a fresh browser
+planner** with the original, unedited file. Restore does not upload, merge
+or overwrite anything. It refuses if the destination already has manual
+planner data, even an empty saved list. If you included subject names, the
+destination also needs an empty subject shelf.
+
 ### Configure the Canvas pilot
 
 The private feed settings currently save and disconnect a URL; they do not
