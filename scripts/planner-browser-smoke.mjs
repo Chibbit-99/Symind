@@ -3340,7 +3340,12 @@ try {
         await calendarSource.press('Enter');
         await assertFocused(discardCalendar);
         await calendarReview.getByText(`${blockTitle} · ${sourceDay} · ${clock} · UTC`, { exact: true }).waitFor();
-        await assertNarrowOwnerReflow(copyPage, [calendarReview, calendarDownload]);
+        const exportWarning = calendarReview.getByText(
+          'This file contains the title and times for one event. It doesn’t sync with your calendar. Importing it again can create a duplicate.',
+          { exact: true },
+        );
+        await exportWarning.waitFor({ state: 'visible' });
+        await assertNarrowOwnerReflow(copyPage, [calendarReview, exportWarning, calendarDownload]);
         let prevented = await rawCalendarLink.evaluate(link =>
           !link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })));
         assert.equal(prevented, true);
