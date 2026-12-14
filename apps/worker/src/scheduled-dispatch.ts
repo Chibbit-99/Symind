@@ -65,7 +65,27 @@ export async function dispatchDueDeadline(db: SessionDb, workflow: DeadlineWorkf
       AND g.next_run_at = r.scheduled_at AND c.config_revision = r.source_revision
       AND c.id = ? AND c.enabled = 1 AND c.encrypted_config IS NOT NULL
   `).bind(id, CANVAS_CONNECTION_ID).first<{ status: 'pending' | 'running'; created_at: number; lease_until: number | null }>();
-  if (!pending) return 'superseded';
+  if (!pending) {
+    // A feed replacement or schedule edit can leave this due slot occupied by an
+    // earlier revision. Keep its identity fenced and let later weekdays dispatch.
+    // A concurrent pause, edit, completed dispatch or missing slot is a no-op.
+    const schedule = JSON.parse(due.schedule_json) as { localTime: string };
+    const next = nextWeekdayOccurrence(Math.max(tick, now), { localTime: schedule.localTime, timeZone: due.time_zone });
+    if (next) {
+      await db.prepare(`
+        UPDATE goals AS g SET next_run_at = ?
+        WHERE g.id = ? AND g.status = 'active' AND g.revision = ? AND g.next_run_at = ?
+          AND EXISTS (
+            SELECT 1 FROM run_history AS r JOIN connections AS c ON c.id = g.source_id
+            WHERE r.id = ? AND r.goal_id = g.id AND r.scheduled_at = g.next_run_at
+              AND c.id = ? AND c.kind = 'ical' AND c.enabled = 1
+              AND c.encrypted_config IS NOT NULL AND c.config_revision = ?
+              AND (r.goal_revision IS NOT g.revision OR r.source_revision IS NOT c.config_revision)
+          )
+      `).bind(next, due.id, due.revision, due.next_run_at, id, CANVAS_CONNECTION_ID, due.config_revision).run();
+    }
+    return 'superseded';
+  }
   if (pending.created_at + dispatchWindow <= now && (pending.status === 'pending' || (pending.lease_until ?? 0) <= now)) {
     // The budget begins at first dispatch, not the old scheduled time after an outage.
     // The transaction rechecks the lease and revisions before retiring the occurrence.
