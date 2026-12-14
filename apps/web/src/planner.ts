@@ -185,7 +185,8 @@ function wireStudyBlocks(panel: HTMLElement, receive: (blocks: StudyBlock[]) => 
   exportReview.setAttribute('aria-label', 'Review the study block calendar file');
   const exportDetails = document.createElement('p');
   const exportHelp = document.createElement('p');
-  exportHelp.textContent = 'This file contains the title and times for one event. Nothing is sent to a calendar.';
+  exportHelp.textContent = 'This file contains the title and times for one event. ' +
+    'It doesn’t sync with your calendar. Importing it again can create a duplicate.';
   const exportDownload = document.createElement('a');
   exportDownload.id = 'study-block-calendar-download';
   exportDownload.textContent = 'Download study block calendar file';
