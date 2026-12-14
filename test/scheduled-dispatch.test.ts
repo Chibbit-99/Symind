@@ -62,7 +62,7 @@ test('a lost dispatch acknowledgement reuses the same pending identity and param
   } finally { sql.close(); }
 });
 
-test('dispatch retries without inserting another row and stops when the source revision changes', async () => {
+test('a replaced source skips its occupied slot without blocking the next weekday', async () => {
   const { db, sql } = setup();
   try {
     const ids: string[] = [];
@@ -76,8 +76,53 @@ test('dispatch retries without inserting another row and stops when the source r
     sql.exec("UPDATE connections SET config_revision = 2 WHERE id = 'canvas-pilot'");
     assert.equal(await dispatchDueDeadline(db, binding, due + 2000, due + 2000), 'superseded');
     assert.deepEqual(ids, [plannedId, plannedId]);
-    assert.equal(sql.prepare('SELECT count(*) AS n FROM run_history').get()?.n, 1);
+    const monday = 1805111100000;
+    assert.equal(sql.prepare('SELECT next_run_at FROM goals').get()?.next_run_at, monday);
+    assert.deepEqual({ ...sql.prepare('SELECT status, source_revision FROM run_history').get() },
+      { status: 'pending', source_revision: 1 });
+    assert.equal(await dispatchDueDeadline(db, binding, due + 3000, due + 3000), 'not_due');
+    const newIds: string[] = [];
+    assert.equal(await dispatchDueDeadline(db, {
+      async create({ id }) { newIds.push(id); },
+      async get() { throw new Error('unexpected lookup'); },
+    }, monday, monday), 'dispatched');
+    assert.deepEqual(newIds, [`canvas-school-day-${monday}`]);
+    assert.equal(sql.prepare('SELECT source_revision FROM run_history WHERE scheduled_at = ?').get(monday)?.source_revision, 2);
+    assert.equal(sql.prepare('SELECT count(*) AS n FROM inbox_items').get()?.n, 0);
   } finally { sql.close(); }
+});
+
+test('occupied-slot recovery does not override a concurrent pause or re-save', async () => {
+  for (const edited of [
+    { sql: "status = 'paused', next_run_at = NULL", next: null },
+    { sql: 'next_run_at = 1805197500000', next: 1805197500000 },
+  ]) {
+    const { db, sql } = setup();
+    try {
+      const wf = { async create() { throw new Error('unavailable'); },
+        async get() { throw new Error('not found'); } };
+      assert.equal(await dispatchDueDeadline(db, wf, due, due), 'retry');
+      sql.exec("UPDATE connections SET config_revision = 2 WHERE id = 'canvas-pilot'");
+      let raced = false;
+      const concurrent = {
+        ...db,
+        prepare(query: string) {
+          if (query.includes('UPDATE goals AS g SET next_run_at')) {
+            sql.exec(`UPDATE goals SET revision = revision + 1, ${edited.sql}`);
+            raced = true;
+          }
+          return db.prepare(query);
+        },
+      };
+      const noWorkflow = { async create() { assert.fail('unexpected dispatch'); },
+        async get() { assert.fail('unexpected lookup'); } };
+      assert.equal(await dispatchDueDeadline(concurrent, noWorkflow, due + 1000, due + 1000), 'superseded');
+      assert.equal(raced, true);
+      assert.deepEqual({ ...sql.prepare('SELECT revision, next_run_at FROM goals').get() },
+        { revision: 2, next_run_at: edited.next });
+      assert.equal(sql.prepare('SELECT count(*) AS n FROM run_history').get()?.n, 1);
+    } finally { sql.close(); }
+  }
 });
 
 test('terminal platform states do not block the next weekday, including complete without a commit', async () => {
