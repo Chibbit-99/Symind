@@ -17,36 +17,60 @@ service, AI key or fixture host is needed.
   `wrangler.rehearsal.local.jsonc` in the repository root. Build with `npm ci` and `npm run check` first.
 - In your Cloudflare account, [create the dedicated D1 database and apply the
   migrations](https://developers.cloudflare.com/d1/wrangler-commands/) using that
-  config and database name. Replace the placeholder database ID. Set two
-  independent, 32-byte base64url secrets, `OWNER_ACCESS_TOKEN` and
-  `CONNECTOR_ENCRYPTION_KEY`, through Cloudflare's secret configuration. Never put
-  either value in a repo, log or chat. Don't set `ALLOW_LOCAL_HTTP` on the hosted
-  Worker.
-- For the UI, follow the [owner-only HTTPS access guidance](owner-worker-runbook.md#first-install-separate-package-resources-and-access)
-  for this disposable Worker. A default `workers.dev` address is public unless
-  your access policy covers it; stop if you cannot verify that gate. Keep
-  Symind's own owner sign-in in place as a separate check and leave preview
-  URLs off. Enable [Workers invocation logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
-  for this brief rehearsal. Do not snapshot request bodies, full URLs or headers.
-- Schedule the rehearsal for a UTC weekday. Pick a near-future UTC transition
-  in the format `YYYY-MM-DDTHH:mm:00Z`, for example 12:30 UTC on the test day,
-  and set `SYMIND_SYNTHETIC_SWITCH_AT` to that value. The Worker only admits
-  test ticks from 24 hours before to 48 hours after the switch. Set
-  `CANVAS_SCHEDULE_ENABLED` to `"1"` and the sole Cron expression to
-  `*/15 * * * *` only for the explicitly approved rehearsal. Cron changes can
-  take [up to 15 minutes](https://developers.cloudflare.com/workers/configuration/cron-triggers/)
-  to take effect. Allow time for propagation before the first goal.
-- The owner deploys the disposable Worker manually using the private config.
-  Check both layers at the exact rehearsal address:
-  1. Without access through the outer policy, verify the request is denied or
-     challenged before it reaches Symind.
-  2. In an authorized browser that has passed that policy but is still signed
-     out of Symind, verify that `/api/health` includes
-     `X-Symind-Mode: synthetic-rehearsal`, `/api/owner/session` reports
-     `{"authenticated":false}`, and `/api/owner/inbox` returns Symind's
-     `401` JSON response. An outer-policy denial does not verify the app's
-     sign-in. Stop if either layer differs; do not disable the access gate
-     to run the app check.
+  config and database name. Replace the placeholder database ID, and give the
+  Worker and Workflow unique disposable names. Keep the rehearsal entry point,
+  the `DB` binding, and the `CANVAS_DEADLINES` binding and class from the
+  template. The [normal Worker ZIP](owner-worker-runbook.md#first-install-from-an-extracted-worker-zip)
+  is a separate recipe: it does not include this synthetic Worker or Workflow.
+- **Stage with no public address.** From the checked-out repository root,
+  keep `workers_dev: false`, `preview_urls: false`, an empty Cron list and
+  `CANVAS_SCHEDULE_ENABLED: "0"`. Do not add routes or custom domains. The
+  owner runs this command to create the Worker and Workflow:
+
+  ```sh
+  npx --no-install wrangler deploy --config wrangler.rehearsal.local.jsonc
+  ```
+
+  Confirm the exact Worker, Workflow and D1 in the dashboard and that no
+  hostname, preview or trigger is active. Use this same private config for
+  every subsequent deploy. Stop if the account or any resource name differs.
+- **Protect the staged Worker.** While the address is off, set independent
+  32-byte base64url `OWNER_ACCESS_TOKEN` and `CONNECTOR_ENCRYPTION_KEY`
+  values as [Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
+  on the exact disposable Worker. Never put either in a repo, log or chat.
+  Do not set `ALLOW_LOCAL_HTTP` remotely. In the Worker's Access tab, set
+  [Worker-level Access](https://developers.cloudflare.com/workers/configuration/cloudflare-access/#protect-one-worker)
+  to **All traffic** with only the owner's exact verified identity, not a
+  whole account or email domain. Confirm the policy covers the intended
+  default hostname. If you can't verify it with the hostname off, stop
+  and leave the rehearsal local.
+- **Open only the protected default hostname.** Change only `workers_dev`
+  to `true` and rerun the same deploy command. Leave previews and Cron off.
+  Verify both layers at the exact HTTPS address:
+  1. In a separate browser signed out of both, check `/`, `/api/health`
+     and `/api/owner/inbox`. Each must show the Access challenge or
+     denial, not Symind. A missing route or generic error isn't proof. If
+     Symind is reachable without Access, turn the hostname off immediately
+     and set `workers_dev` back to `false` in the private config.
+  2. After passing Access but before signing in to Symind, `/api/health`
+     must include `X-Symind-Mode: synthetic-rehearsal`,
+     `/api/owner/session` must show `{"authenticated":false}`, and
+     `/api/owner/inbox` must return Symind's `401` JSON. Sign in through
+     Symind and check that the session becomes authenticated and Inbox
+     loads. Stop if either boundary differs; don't turn off a sign-in.
+- **Arm only the approved timed test.** Enable
+  [Workers invocation logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
+  with sampling sufficient to see this brief test. Do not capture request
+  bodies, full URLs or headers. Pick a UTC weekday and set
+  `SYMIND_SYNTHETIC_SWITCH_AT` to a future `YYYY-MM-DDTHH:mm:00Z`.
+  The Worker admits ticks only from 24 hours before to 48 hours after
+  the switch. Set `CANVAS_SCHEDULE_ENABLED` to `"1"` and enable the sole
+  Cron expression `*/15 * * * *` in that same private config. Recheck
+  the hostname, Access, disabled previews and exact bindings, then rerun
+  the deploy command. Allow [up to 15 minutes for Cron propagation](https://developers.cloudflare.com/workers/configuration/cron-triggers/).
+  Confirm an idle scheduled invocation in the disposable Worker's logs
+  before saving the first goal. If no invocation appears, verify deployed
+  triggers and logging before attempting the computer-off test.
 
 ## Test the whole loop
 
