@@ -4983,7 +4983,14 @@ try {
       await prepareWeekCalendar.dispatchEvent('click');
       assert.equal(await downloadWeekCalendar.count(), 0);
       await prepareWeekCalendar.press('Enter');
-      await week.locator('#manual-week-saved-status').getByText(/Prepared 2 saved study session.*using UTC/).waitFor();
+      const savedCalendarHelp = week.locator('#manual-week-saved-status');
+      await savedCalendarHelp.getByText(
+        'Prepared 2 saved study session(s) using UTC. Review the sessions above before downloading. ' +
+        'No calendar was changed. This file does not sync with your calendar. ' +
+        'Importing it again can create duplicate events.',
+        { exact: true },
+      ).waitFor({ state: 'visible' });
+      assert.equal(await downloadWeekCalendar.getAttribute('aria-describedby'), 'manual-week-saved-status');
       const [savedWeekDownload] = await Promise.all([weekPage.waitForEvent('download'), downloadWeekCalendar.press('Enter')]);
       assert.equal(savedWeekDownload.suggestedFilename(), 'symind-saved-study-sessions.ics');
       const calendar = await readFile(await savedWeekDownload.path(), 'utf8');

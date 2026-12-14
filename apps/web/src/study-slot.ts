@@ -593,7 +593,8 @@ export function wireManualStudyWeek(panel: HTMLElement, save: SaveWeek, findSave
       downloadCalendar.download = 'symind-saved-study-sessions.ics';
       downloadCalendar.hidden = discardCalendar.hidden = false;
       savedStatus.textContent = `Prepared ${savedSessions.length} saved study session(s) using ${calendar.timeZone}. ` +
-        'Review the sessions above and download the file if you want to import it yourself. No calendar was changed.';
+        'Review the sessions above before downloading. No calendar was changed. ' +
+        'This file does not sync with your calendar. Importing it again can create duplicate events.';
     } catch {
       savedStatus.textContent = 'Could not prepare the saved sessions calendar file. No calendar was changed.';
     }
