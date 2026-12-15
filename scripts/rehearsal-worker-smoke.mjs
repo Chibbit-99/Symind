@@ -455,8 +455,7 @@ async function trigger(at) {
   assert.equal(result.outcome, 'ok', JSON.stringify(result));
 }
 
-async function runAt(at, expected) {
-  setDue(at);
+async function expectRunAt(at, expected) {
   await trigger(at);
   for (let attempt = 0; attempt < 125; attempt++) {
     const run = db.prepare('SELECT status, summary FROM run_history WHERE scheduled_at = ?').get(at);
@@ -468,6 +467,11 @@ async function runAt(at, expected) {
     await delay(150);
   }
   assert.fail('The exact rehearsal Workflow did not finish in local Workerd.');
+}
+
+async function runAt(at, expected) {
+  setDue(at);
+  await expectRunAt(at, expected);
 }
 
 async function witnessPausedOccurrence(db, missedAt, expectedSource) {
@@ -1661,8 +1665,31 @@ try {
   assert.equal(sessions.get().n, 0);
 
   const movedAt = switchAt + quarter;
+  setDue(movedAt);
+  const goal = db.prepare("SELECT status, revision, next_run_at FROM goals WHERE id = 'canvas-school-day'");
+  const beforeDue = () => ({
+    goal: goal.get(),
+    runs: db.prepare('SELECT * FROM run_history ORDER BY id').all(),
+    inbox: db.prepare('SELECT * FROM inbox_items ORDER BY id').all(),
+    cache: db.prepare('SELECT * FROM canvas_working_cache ORDER BY connection_id').all(),
+    sessions: sessions.get().n,
+  });
+  const stillWaiting = beforeDue();
+  assert.equal(stillWaiting.goal.status, 'active');
+  assert.equal(stillWaiting.goal.next_run_at, movedAt);
+  assert.equal(stillWaiting.sessions, 0);
+  assert.equal(stillWaiting.runs.length, 1);
+  assert.equal(stillWaiting.cache.length, 1);
+  assert.deepEqual(stillWaiting.inbox, []);
   localBrowser.assertStopped();
-  await runAt(movedAt, 'deadline_moved');
+  // The fixture changes at switchAt, but this Cron tick is one quarter early.
+  // Even though CI's wall clock is later, the scheduled tick must govern eligibility.
+  await trigger(switchAt);
+  localBrowser.assertStopped();
+  assert.deepEqual(beforeDue(), stillWaiting, 'An early local Cron must not claim, publish or change the due occurrence.');
+  console.log('Local Workerd left the armed synthetic occurrence and prior snapshot unchanged one Cron tick before due.');
+  // Do not reset next_run_at: the now-due Cron must consume the same occurrence.
+  await expectRunAt(movedAt, 'deadline_moved');
   await trigger(movedAt);
   await runAt(switchAt + 2 * quarter, 'no_change');
   localBrowser.assertStopped();
