@@ -22,13 +22,27 @@ service, AI key or fixture host is needed.
   (real connector) or `wrangler.scheduler-test.jsonc` (local fixtures).
   Copy the rehearsal template to the ignored
   `wrangler.rehearsal.local.jsonc` in the repository root. Build with `npm ci` and `npm run check` first.
-- In your Cloudflare account, [create the dedicated D1 database and apply the
-  migrations](https://developers.cloudflare.com/d1/wrangler-commands/) using that
-  config and database name. Replace the placeholder database ID, and give the
-  Worker and Workflow unique disposable names. Keep the rehearsal entry point,
-  the `DB` binding, and the `CANVAS_DEADLINES` binding and class from the
-  template. The [normal Worker ZIP](owner-worker-runbook.md#first-install-from-an-extracted-worker-zip)
-  is a separate recipe: it does not include this synthetic Worker or Workflow.
+- **Match the disposable D1 target before running migrations.** Create a fresh
+  database in the intended account. Verify the account selected by Wrangler and
+  match the database name and UUID in that account's dashboard to the `DB`
+  binding in `wrangler.rehearsal.local.jsonc`. Stop on any mismatch. Give the
+  Worker and Workflow unique disposable names, and keep the rehearsal entry
+  point, `DB` binding, and `CANVAS_DEADLINES` binding and class.
+- **Apply the schema to that hosted database, then verify it.** From the
+  repository root, the owner runs:
+
+  ```sh
+  npx --no-install wrangler d1 migrations apply DB --remote --config wrangler.rehearsal.local.jsonc
+  npx --no-install wrangler d1 migrations list DB --remote --config wrangler.rehearsal.local.jsonc
+  ```
+
+  Check that Apply succeeded before running List. Stop before Worker staging
+  if any migrations are pending or either command fails. Keep `--remote` on
+  both commands: a successful local migration does not initialize hosted D1.
+  Neither command is a target probe: both can initialize the migration ledger,
+  and Apply can do so before its confirmation prompt. The
+  [normal Worker ZIP](owner-worker-runbook.md#first-install-from-an-extracted-worker-zip)
+  is a separate recipe and does not include this synthetic Worker or Workflow.
 - **Stage with no public address.** From the checked-out repository root,
   keep `workers_dev: false`, `preview_urls: false`, an empty Cron list and
   `CANVAS_SCHEDULE_ENABLED: "0"`. Do not add routes or custom domains. The
