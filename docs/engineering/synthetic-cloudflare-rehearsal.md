@@ -60,8 +60,15 @@ service, AI key or fixture host is needed.
      loads. Stop if either boundary differs; don't turn off a sign-in.
 - **Arm only the approved timed test.** Enable
   [Workers invocation logs](https://developers.cloudflare.com/workers/observability/logs/workers-logs/)
-  with sampling sufficient to see this brief test. Do not capture request
-  bodies, full URLs or headers. Pick a UTC weekday and set
+  with sampling sufficient to see this brief test. Do not add application logs
+  for request bodies, URLs, or headers. Cloudflare’s built-in Fetch invocation
+  logs can nevertheless retain request URL/query and header metadata after
+  heuristic redaction. Filtering the dashboard to Cron does not prevent that
+  collection. Keep this Worker synthetic-only, and record only the scheduled
+  time, Workflow step status, row counts, and timings needed for the receipt;
+  do not export raw invocation details. If HTTP metadata must not be collected,
+  stop before enabling invocation logs and verify a separate minimal Cron-only
+  receipt first. Pick a UTC weekday and set
   `SYMIND_SYNTHETIC_SWITCH_AT` to a future `YYYY-MM-DDTHH:mm:00Z`.
   The Worker admits ticks only from 24 hours before to 48 hours after
   the switch. Set `CANVAS_SCHEDULE_ENABLED` to `"1"` and enable the sole
