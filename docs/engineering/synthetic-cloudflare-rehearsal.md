@@ -8,6 +8,13 @@ service, AI key or fixture host is needed.
 
 ## Set up a separate test environment
 
+- **Check Access before creating resources.** [Worker-level Access requires Zero Trust](https://developers.cloudflare.com/workers/configuration/cloudflare-access/#before-you-start)
+  on the intended account. Confirm you can restrict it to your exact verified
+  identity before creating D1 or running Wrangler. This is separate from Workers
+  Free: [Zero Trust Free signup](https://developers.cloudflare.com/cloudflare-one/setup/#2-create-a-zero-trust-organization)
+  asks for payment details even though the Free plan itself doesn’t charge. If
+  Access is unavailable or you prefer not to enroll, keep the rehearsal local.
+  Do not bypass either sign-in or switch to a paid plan for this test.
 - Use the Free plan, a fresh D1 database, a new Worker name, and a dedicated
   Workflow. Do not reuse a real database, production Worker, or credentials.
   Review existing account usage in the dashboard first; limits are shared.
